@@ -1,0 +1,86 @@
+# Keyboard and mouse
+
+Press `?` on an empty prompt for a short version.
+
+## Composer
+
+| Key | Action |
+| --- | --- |
+| Enter | Send. While a turn runs, steer or queue it ([`/enter`](guide.md#while-a-turn-runs)) |
+| Shift+Enter, Alt+Enter, Ctrl+Enter, Ctrl+J | New line |
+| ↑ / ↓ | Move between lines, then through prompt history. ↑ first brings back queued prompts and pending steers |
+| `@` | Complete a file or directory: ↑/↓ choose, Tab or Enter inserts, Esc closes |
+| `/` | Complete a command or skill: Tab completes, Enter runs |
+| Ctrl+G | Edit the prompt in `$VISUAL`, `$EDITOR` or `vi` |
+| Ctrl+V | Attach the clipboard image (on Linux with `wl-paste` or `xclip`). Paste text with your terminal's own key |
+| Backspace on an empty prompt | Remove the last attachment |
+| Ctrl+P | Show the collapsed paste next to the cursor |
+| Ctrl+S | Put the prompt aside; on an empty prompt, bring it back |
+| Ctrl+R | Search prompt history |
+
+### Editing
+
+| Key | Action |
+| --- | --- |
+| Home / End, Ctrl+A / Ctrl+E | Start or end of the line |
+| Ctrl+← / →, Alt+← / →, Alt+B / Alt+F | Move by word |
+| Ctrl+W, Alt+Backspace, Ctrl+Backspace | Delete the previous word |
+| Ctrl+U / Ctrl+K | Delete to the start or end of the line |
+| Ctrl+D | Delete the next character |
+| Ctrl+Y | Put back what was last deleted |
+| Ctrl+_, Ctrl+Shift+- | Undo |
+
+## Session
+
+| Key | Action |
+| --- | --- |
+| Esc | Interrupt the running turn or `/compact`. When idle, twice clears the prompt, which stays in history |
+| Ctrl+C | Close the dialog or clear the prompt. On an empty prompt, interrupt the turn, or twice to quit |
+| Ctrl+D twice on an empty prompt | Quit |
+| Ctrl+Z | Suspend to the shell; `fg` returns. A running turn continues |
+| Shift+Tab | Next reasoning effort |
+| Alt+G | Toggle plan mode |
+| Alt+P | Next permission preset |
+
+Alt+G and Alt+P need a terminal that sends Option as Alt. If yours does not, try Ctrl+Shift+G and Ctrl+Shift+P, set `macos-option-as-alt` in Ghostty, or use `/plan` and `/permissions`.
+
+## Transcript
+
+| Key | Action |
+| --- | --- |
+| PgUp / PgDn, Shift+↑ / ↓ | Scroll |
+| Ctrl+Home / Ctrl+End | Top, or back to the live end |
+| Esc | Back to the live end |
+| Ctrl+F | Find. Enter or Ctrl+N goes to the next match, Shift+Enter or Ctrl+P to the previous one |
+| Ctrl+O | Toggle the detailed view |
+| Ctrl+T | Choose a tool call to expand; again for the list of tool runs |
+
+## Dialogs
+
+| Where | Keys |
+| --- | --- |
+| Everywhere | ↑/↓ and PgUp/PgDn move, Enter chooses, Esc goes back. Typing filters lists |
+| Tool approval | ↑/↓ choose Yes or No, Enter confirms, Esc cancels, PgUp/PgDn scroll a long command |
+| Questions | `1`–`9` pick an option, Space toggles when several are allowed, Esc dismisses |
+| `/sessions` | Ctrl+S or → shows a session's subagents; Ctrl+S, ← or Esc goes back |
+| `/older` | `[` and `]` change the page, `L` jumps to the latest events |
+| `/work` | `k` interrupts a subagent; in a job, `k` twice, one to three seconds apart, stops it |
+| A schedule in `/work` | `p` pauses or resumes it; `k` twice, one to three seconds apart, deletes it. Other sessions' schedules are read-only |
+| A subagent's conversation | `t` folds or shows its reasoning, Ctrl+O folds tool activity, `n` and `p` switch subagent, `i` shows its facts, End follows the newest again. Esc goes back and never interrupts |
+| `/settings`, `/providers`, `/sessions <text>`, `/turns`, `/older` | F5 refreshes |
+
+The provider editor has [its own keys](custom-providers.md#keys).
+
+## Mouse
+
+| Action | Effect |
+| --- | --- |
+| Click | Choose a row, press a key hint, place the cursor, or open what the title and footer show |
+| Click a tool summary, a call's icon, a `+N lines` row or a thought's `✻` | Open or close it |
+| Click a link | Open it in the browser; over SSH, copy it |
+| Drag | Select text and copy it on release |
+| Double-click | Copy a word |
+| Shift+drag | Your terminal's own selection |
+| Wheel | Scroll what is under the pointer |
+
+`/settings` → **Interface** limits the mouse to the wheel or turns it off. An approval ignores clicks for the first 200 ms, so a click meant for something else cannot answer it.

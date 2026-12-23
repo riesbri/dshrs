@@ -1,0 +1,91 @@
+# Third-party notices
+
+## DeepSeek Harness — new-session whale
+
+- Source: https://github.com/deepseek-ai/deepseek-harness
+- Commit: 22a53e17f6b4c38096bfa655da76c46f2f9887b3 (0.3.0-rc.4)
+- Upstream file: `packages/client/ui-brand-official/src/client/assets/breach-atlas.webp`
+  — SHA-256 `6ab7c778b7085b0248525bd5640933eee2891c836ba33129a1bd6bbae80eaf63`
+- Adapted into: `src/whale/breach.bin`. The package's home background atlas
+  (derived upstream from the orca video credited in its README) is converted
+  to monochrome dot intensities, packed by frame and rendered as terminal
+  cells. Playback, scaling, shading and the resting pose are local to dshrs.
+  No sidebar or wordmark artwork is included.
+
+DeepSeek Harness is distributed under the MIT License:
+
+```text
+MIT License
+
+Copyright (c) 2026 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## DSHLINE
+
+This project includes adapted material from DSHLINE, the TypeScript terminal
+frontend for DeepSeek Harness.
+
+- Source: https://github.com/riesbri/dshline
+- Commit: 4bf8a200718ee43b1f186dabe292c6fe9452b6c6 (2026-11-19)
+- Adapted into: `src/bridge/dshrs-bridge.mjs` (Work activity folding,
+  assistant-attempt framing, bounded output-tail helpers, and the
+  non-consuming job-output observation pattern)
+- Upstream files:
+  - `packages/dshline/src/work/activity.ts` — SHA-256
+    `95d82b9133f1382a1f2e96691abe738008a2f97d7d9674fd3ccdb49ec0c0979b`
+  - `packages/dshline/src/work/jobs.ts` — SHA-256
+    `183db6299572ff61e6dd92a94f49a7d383c0ed697dcd64caf24faff56df3874d`
+  - `packages/dshline/src/activity.ts` — SHA-256
+    `e368b9b123241f5edab768e55a3eb381fd369694c90940f471ea660a49c5330b`
+  - `packages/dshline/src/assistant-attempt-gate.ts` — SHA-256
+    `b9f8992f42e629c8df72a692b603241abb7ab2a467a3efcb23b16f53db9f0e64`
+- Also ported: the color palettes in `src/theme.rs`
+- Modifications: rewritten as dependency-free ES modules inside the embedded
+  Harness bridge; TypeScript types and dshline renderer/runtime dependencies
+  removed; seeds bounded; wire framing and lifecycle integration written for
+  this bridge. No upstream release workflows, credentials, native artifacts, or
+  unrelated source were copied.
+
+DSHLINE is distributed under the MIT License:
+
+```text
+MIT License
+
+Copyright (c) 2026 Ricardo Esteve Brines
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

@@ -1,0 +1,6 @@
+# Opt in to Harness's content index when the first full-text search is requested.
+# A patch replaces the plugin config, so include the required SQLite path.
+- id: session-query-sqlite
+  config:
+    path: ':memory:'
+    openAt: first-search

@@ -1,0 +1,6 @@
+# Optional Harness capabilities for /turns and its changed-file comparisons.
+- insert:
+    - id: session-turn-outline
+      name: '@deepseek-ai/dsh-session-turn-outline'
+    - id: workspace-changes
+      name: '@deepseek-ai/dsh-workspace-changes'

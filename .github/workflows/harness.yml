@@ -1,0 +1,93 @@
+name: Harness
+
+# dshrs against the real, pinned DeepSeek Harness, with a local mock model and
+# no credentials. release.yml runs the same jobs before it publishes.
+on:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - distribution/**
+      - scripts/**
+      - src/**
+      - tests/**
+      - .github/workflows/harness.yml
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DSHRS_PINNED_RUNTIME: target/pinned
+
+jobs:
+  contracts:
+    name: Contracts (Node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported Node.js and the newer supported major.
+        node: ['24.22.3', '26.x']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: rustup toolchain install stable --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y python3-pexpect python3-pyte
+      - run: scripts/install-pinned-harness.sh "$DSHRS_PINNED_RUNTIME"
+      - run: cargo build --locked --release
+      - name: Contract suites
+        run: node --test tests/*-harness.mjs tests/share-providers.mjs
+      - name: Upgrade gate
+        run: |
+          node tests/harness-gate.mjs --runtime "$DSHRS_PINNED_RUNTIME" \
+            --binary target/release/dshrs --runs 3 --out target/harness-gate.json
+      - name: Warm start
+        run: |
+          /usr/bin/python3 tests/spare-harness.py "$PWD/target/release/dshrs" \
+            "$PWD/$DSHRS_PINNED_RUNTIME/node_modules/.bin/dsh"
+
+  terminal:
+    name: Terminal (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.3'
+      - run: rustup toolchain install stable --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y python3-pexpect python3-pyte python3-zstandard
+      - run: scripts/install-pinned-harness.sh "$DSHRS_PINNED_RUNTIME"
+      # The replay suite reads fixtures from the pinned Harness source.
+      - name: Check out the pinned Harness source
+        run: |
+          git init -q target/pty-upstream
+          git -C target/pty-upstream fetch -q --depth=1 https://github.com/deepseek-ai/deepseek-harness \
+            "$(jq -r .harness_source_commit distribution/compatibility.json)"
+          git -C target/pty-upstream checkout -q --detach FETCH_HEAD
+      - run: cargo build --locked
+      - run: /usr/bin/python3 tests/test_pty_zstd.py
+      - run: /usr/bin/python3 tests/pty-settings-pinned.py target/debug/dshrs
+      - run: /usr/bin/python3 tests/pty-subagent-view.py target/debug/dshrs
+      - run: /usr/bin/python3 tests/pty-schedules.py target/debug/dshrs
+      - run: /usr/bin/python3 tests/pty-resume-model.py target/debug/dshrs
+      - run: |
+          /usr/bin/python3 tests/pty-harness.py target/debug/dshrs \
+            --runtime "$DSHRS_PINNED_RUNTIME" --upstream target/pty-upstream

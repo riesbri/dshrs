@@ -1,0 +1,22 @@
+# Changelog
+
+This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.1.0] - 2026-12-23
+
+The first release. It supports DeepSeek Harness 0.3.0-rc.4 on macOS (Apple silicon) and Linux (x86_64 and ARM64).
+
+### Added
+
+- **Terminal UI** for DeepSeek Harness with live streaming, Markdown, summarized tool runs, inline diffs, local search, four color themes and mouse support.
+- **Prompts** with `@` file and `/` command completion, history, images, file attachments and an external editor. Enter during a turn steers it or queues the next one.
+- **Sessions:** browse, resume, switch and search them, and page through older history. `dshrs -c` continues the latest one.
+- **Permissions:** approvals that show the whole command or edit, and quick switching between Harness's presets.
+- **`/work`**, a live view of subagents, workflows, background jobs and schedules. Enter on a subagent opens its conversation, also after it has finished. Open a schedule to pause, resume or delete it from its session.
+- **Models and providers:** sign-in, API keys, custom providers, reasoning effort, and `/update-catalog` for newer models.
+- **Subagent models:** `/settings` → **Subagents** chooses allowed models and a default. Stale or overridden selections are rejected without changing the profile.
+- **DeepSeek Harness desktop app** support on macOS: dshrs uses its Harness and shares its sessions, credentials and models. Without the app, `dshrs setup` installs a managed Harness.
+- **Voice dictation** (experimental) through Deepgram.
+- **Warm start:** one idle Harness is kept ready so the next window in the same directory opens sooner. `DSHRS_WARM_START=off` turns it off.
+- **Welcome whale:** the DeepSeek Harness whale breaches once on an empty launch or `/new`. Turn it off in `/settings` → **Interface**.
+- **One-command install**, `dshrs update`, `dshrs rollback` and `dshrs doctor`. Release archives are checked by SHA-256 and carry build-provenance attestations.

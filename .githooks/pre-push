@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Optional: run the full native check before pushing from a Mac.
+# Enable once per clone: git config core.hooksPath .githooks
+# Skip once: SKIP_NATIVE_CHECK=1 git push   (or git push --no-verify)
+set -euo pipefail
+[[ "$(uname -s)" == Darwin && -z "${SKIP_NATIVE_CHECK:-}" ]] || exit 0
+root="$(git rev-parse --show-toplevel)"
+[[ -x "$root/scripts/check-native.sh" ]] || exit 0
+# Nothing to validate when only deleting refs.
+while read -r _ local_sha _ _; do
+  [[ "$local_sha" =~ ^0+$ ]] || exec "$root/scripts/check-native.sh"
+done

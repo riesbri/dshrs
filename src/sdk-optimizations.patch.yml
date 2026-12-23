@@ -1,0 +1,62 @@
+# dshrs native frontend profile: optimizations applied over Harness's official
+# `sdk` profile. Keep this overlay small and configuration-only. It must never
+# set `config` on a provider or settings-owned row: an overlay replaces the
+# whole row config and makes Harness's editable settings refuse later writes.
+# User `--patch` layers follow this one, and the embedded bridge patch stays last.
+#
+# This overlay removes service stacks the stdio SDK/bridge surface does not
+# consume:
+# - typert* / remote-access serve the Remote/Typert gateway, not stdio SDK.
+#   Upstream disables typert-loader in its SDK source checkout
+#   (apps/cli/src/sdk-source.cordis.patch.yml).
+# - otel / session-telemetry-otel capture explicit feedback telemetry; dshrs
+#   does not expose Harness feedback, and this matches DSH_TELEMETRY_DISABLED.
+# - workspace indexes historical workspaces at boot; dshrs has no workspace
+#   archive/grouping UI and every SDK-profile consumer is optional.
+# - session-projection-cache eagerly loads every stored projection record at
+#   boot (scaling with session history). The bridge treats it as an optional
+#   title hint; exact titles still hydrate on demand and all other features
+#   work without the cache, so a large home does not pay that load on launch.
+# - connection / file-upload are the browser RPC/upload transport; stdio SDK
+#   prompts carry no upload receipts, and dshrs uses its own bridge socket.
+# - action-cards (and creation-/plugin-recommendations, which need it) publish
+#   Web UI action cards through remote-access; with remote-access disabled they
+#   would stay pending and Harness would warn on every launch.
+#
+# The official SDK profile disables session-title-llm, leaving the
+# deterministic first-prompt fallback. Keep the base maxTitleBytes and allow
+# more of the prompt (12 words / 80 bytes instead of 5 words / 40 bytes) so
+# session pickers show readable titles without adding a model call. This row
+# is not a provider or editable settings row; its whole config is repeated
+# because a patch layer replaces the row config.
+- id: session-title
+  config:
+    fallbackMaxWords: 12
+    fallbackMaxBytes: 80
+    maxTitleBytes: 80
+- id: typert-loader
+  disabled: true
+- id: typert
+  disabled: true
+- id: typert-gateway
+  disabled: true
+- id: remote-access
+  disabled: true
+- id: otel
+  disabled: true
+- id: session-telemetry-otel
+  disabled: true
+- id: workspace
+  disabled: true
+- id: session-projection-cache
+  disabled: true
+- id: connection
+  disabled: true
+- id: file-upload
+  disabled: true
+- id: action-cards
+  disabled: true
+- id: creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true

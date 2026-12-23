@@ -1,0 +1,18 @@
+target/
+dist/
+__pycache__/
+[.]DS[_]Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Local worktrees and agent state
+.worktrees/
+.claude/
+
+# Local credentials; .env.example is the template
+.env
+.env.*
+!.env.example

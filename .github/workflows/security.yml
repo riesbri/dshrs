@@ -1,0 +1,55 @@
+name: Security
+
+# Dependency advisories, licenses and sources (cargo-deny, configured in
+# deny.toml) and unused dependencies (cargo-machete).
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - deny.toml
+      - .github/workflows/**
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cargo-deny:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny
+        run: |
+          curl --connect-timeout 10 --max-time 120 --retry 3 --proto '=https' -sSfLo "$RUNNER_TEMP/cargo-deny.tar.gz" \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-aarch64-unknown-linux-musl.tar.gz
+          echo "7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cargo-deny"
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP/cargo-deny" --strip-components=1
+      - run: '"$RUNNER_TEMP/cargo-deny/cargo-deny" --all-features check advisories bans licenses sources'
+  cargo-machete:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-machete
+        run: |
+          curl --connect-timeout 10 --max-time 120 --retry 3 --proto '=https' -sSfLo "$RUNNER_TEMP/cargo-machete.tar.gz" \
+            https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-aarch64-unknown-linux-musl.tar.gz
+          echo "32271da65eee1b52af60aad7ed34c0466d05b58988fbaeadda510bcef5765282  $RUNNER_TEMP/cargo-machete.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cargo-machete"
+          tar -xzf "$RUNNER_TEMP/cargo-machete.tar.gz" -C "$RUNNER_TEMP/cargo-machete" --strip-components=1
+      - run: '"$RUNNER_TEMP/cargo-machete/cargo-machete"'

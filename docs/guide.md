@@ -1,0 +1,131 @@
+# Guide
+
+How to use dshrs day to day. For keys see [keyboard and mouse](keybindings.md), and for setup and problems [install, update and troubleshooting](install.md).
+
+## Start
+
+| Command | Effect |
+| --- | --- |
+| `dshrs` | New session in the current directory |
+| `dshrs "prompt"` | New session that starts with this prompt |
+| `dshrs -c`, `--continue` | Continue the latest session of this directory; add a prompt to send it there |
+| `dshrs --resume [SESSION]` | Reopen a session by ID with its saved model and effort, or choose one from the list |
+| `dshrs --model PROVIDER/MODEL` | Use this model for new sessions (a reopened session keeps its saved model) |
+| `dshrs --help` | All options |
+
+A prompt that begins with `-` goes after `--`.
+
+On an empty launch or after `/new`, the Harness whale scales to the terminal, breaches once and disappears. You can type immediately. Sending a prompt clears it early. It never appears on resume. Toggle it in **`/settings` → Interface → Welcome whale**; turning it on in an empty session plays it when you close the menu. Small windows, High contrast and Plain (`NO_COLOR`) omit it.
+
+### Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `DEEPGRAM_API_KEY` | Enables [voice](#voice) |
+| `DSHRS_MODEL` | Default model for new sessions, over the one saved by `dshrs setup` |
+| `DSHRS_HARNESS`, `DSHRS_DESKTOP_APP`, `DSHRS_DSH` | [Which Harness to use](install.md#which-harness-dshrs-uses) |
+| `DSHRS_WARM_START=off` | No [warm start](#warm-start) |
+| `DSHRS_THEME` | `tide`, `ember`, `paper` or `contrast`, over the saved `/theme` |
+| `NO_COLOR` | Start without color |
+| `DSHRS_SMOOTH_SCROLL=0` | PageUp and PageDown jump instead of gliding |
+| `DSHRS_WHALE` | `static` for the still without motion, `off` or `0` to hide the whale |
+| `DSHRS_VOICE_MODEL` | Deepgram model (default `nova-3`) |
+| `DSHRS_STARTUP_REPORT` | Write a [startup report](startup-report.md) to this new file |
+| `VISUAL`, `EDITOR` | Editor for Ctrl+G (default `vi`) |
+
+Provider keys such as `DEEPSEEK_API_KEY` are passed on to Harness. dshrs does not load `.env` files itself; [`.env.example`](../.env.example) is a template for `set -a; . ./.env; set +a`.
+
+## Prompts
+
+- **`@`** completes files and directories of the session's directory. The path is inserted as text.
+- **`/`** completes commands and the skills you can invoke. `/skills` browses them.
+- **Pastes** of several lines or at least 256 bytes collapse into a block. Ctrl+P next to a block shows it, and the full text is sent.
+- **Images:** Ctrl+V attaches the one on the clipboard, `/image <path>` one from disk (PNG, JPEG, WebP or GIF, up to 50 MiB each and 20 per message).
+- **Files:** `/attach <path>` attaches any file as it is. `/detach` removes what is staged.
+
+### While a turn runs
+
+Enter **steers**: Harness adds your message to the running turn at its next step. `/enter queue` makes Enter queue a new turn instead. A message with attachments is always queued. The footer says which will happen.
+
+A steer or queued prompt stays above the composer until Harness takes it. ↑ on the first line brings waiting text prompts back for editing, and `/queue clear` withdraws the queued ones.
+
+Esc interrupts the turn. `/compact` shortens the context, `/plan` enters plan mode, and `/goal <objective>` sets a goal; these are Harness's own commands.
+
+## Permissions
+
+When a tool needs your approval, a panel shows the whole command or edit. Enter allows it once, ↓ then Enter rejects it, and Esc cancels. Keys and clicks made before the panel appeared are ignored, so they cannot approve it.
+
+`/permissions` chooses among Harness's presets, and Alt+P cycles through them, also during a turn. The footer shows the preset in effect.
+
+## Reading the transcript
+
+Consecutive tool calls fold into one summary row, such as `● Searched for 2 patterns, read 3 files · 1 failed`. Click the summary to open it, or a call's icon to see its arguments and output.
+
+| Command | Choices |
+| --- | --- |
+| `/view` | `normal` summarizes tool runs, `focus` also folds interim replies, `detailed` opens everything. Ctrl+O toggles `detailed` |
+| `/thinking` | `collapsed` shows the first line of each thought, `full` all of it, `hidden` none |
+| `/diffs` | `on` shows the change each edit applied, `off` hides it |
+| `/theme` | Tide, Ember, Paper (for light terminals) or High contrast |
+
+These choices, and `/enter`, are remembered.
+
+`/find` or Ctrl+F searches the recent transcript. New output never moves the page while you read back; Esc returns to the live end.
+
+## Sessions
+
+- **`/sessions`** lists past sessions, latest first. Type to filter by title, directory or ID, and press Enter to open one. The previous session is selected, so `/sessions` then Enter switches back and forth. Ctrl+S or → shows a session's subagents.
+- **`/new`** starts a session, and **`/resume <id>`** reopens one with the model and reasoning effort saved for it.
+- **`/clear`** clears only the screen. Harness keeps the session.
+- **`/cd <path>`** changes the session's directory.
+- **`/older`** pages through saved events that are no longer in the transcript.
+- **`/session`**, **`/usage`**, **`/context`** and **`/cache`** show the session's details, tokens, context window and prompt cache. **`/todos`** shows the agent's task list.
+
+Unsent drafts stay with their session until you quit.
+
+Two features need an optional Harness plugin, which you load with `--patch FILE`:
+
+- [`turn-review.patch.yml`](../examples/turn-review.patch.yml) enables `/turns`, a list of turns with the files and diffs of each.
+- [`session-search.patch.yml`](../examples/session-search.patch.yml) enables `/sessions <text>`, which searches the content of sessions.
+
+## Subagents and jobs
+
+`/work` shows the subagents, workflows and background jobs of this session. Enter on a subagent opens its conversation, read-only and followed live: what it was told, its reasoning, replies and tool calls. Finished subagents are listed under **Other subagents** and can be read too. Enter on a job follows its output.
+
+`k` interrupts a running subagent; Esc only goes back. To stop a job, open it and press `k` twice, between one and three seconds apart.
+
+[`/settings` → **Subagents**](settings.md#subagents) chooses the models subagents may run on.
+
+### Schedules and watching
+
+`/work` lists schedules that have not ended, with this session's first. Enter shows the next run and the prompt. From a session the schedule belongs to, press `p` to pause or resume it, or `k` twice, one to three seconds apart, to delete it. The transcript shows when a schedule is created and when it starts a turn.
+
+Schedules run only while Harness is open. Separate windows do not see each other's changes, so manage a schedule from one window. For a watch without a set interval, the agent is encouraged to use a background job that wakes it only when something changes. The job ends with the session. See [ADR 0022](adr/0022-schedules-and-watching.md).
+
+## Models and providers
+
+`/model` lists the models of every active provider; `/model PROVIDER/MODEL [effort]` selects one directly. It changes the current session, and `/new` keeps the choice. Reopening a session restores the model and reasoning effort saved with that session rather than the launch route; `/reasoning` or Shift+Tab changes the reasoning effort.
+
+`/providers` lists the providers Harness supports. There you can sign in, set or clear an API key, and activate or remove a provider. On a remote machine, choose the device-code sign-in, or open the link elsewhere and paste the redirect address back. For a gateway or local server see [custom providers](custom-providers.md).
+
+`/update-catalog` adds models published after your Harness was built. It downloads model data from npm for the next launch and changes neither Harness nor the desktop app. `/update-catalog rollback` undoes it. After a Harness update, run it again if you need to.
+
+## Voice
+
+Voice transcribes speech with [Deepgram](https://deepgram.com) and puts the text at the cursor. It never sends the prompt for you. It is experimental.
+
+1. Set `DEEPGRAM_API_KEY` in the environment that starts dshrs.
+2. `/voice on`, then hold Space to talk. With `/voice tap`, Space starts and stops.
+3. `/voice off` turns it off, and `/voice status` shows its state.
+
+Holding Space needs a terminal that reports key releases (the Kitty keyboard protocol); otherwise use `/voice tap`. dshrs records from the default microphone of the machine it runs on, so over SSH that is the remote machine's.
+
+Release builds include voice. When you build from source, add `--features voice`.
+
+## Warm start
+
+When a window is ready, dshrs starts one more Harness for the next window, so that opening dshrs again in the same directory skips most of the startup.
+
+The spare uses about 240 MB of memory and ends after four hours. While it waits, its MCP servers run and it refreshes the model list, as in an open window. If the directory, environment, settings, dshrs or Harness differ, it is not used and dshrs starts normally. None is kept while Harness has active reminders, or for launches with `--dsh`, `--patch`, `--no-bridge` or another `--profile`.
+
+`dshrs doctor` shows whether a spare is waiting and why the last launch did not use one. `DSHRS_WARM_START=off` turns warm start off. The design is in [ADR 0020](adr/0020-spare-harness.md).

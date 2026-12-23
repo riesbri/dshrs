@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "description": "Compact Harness-upgrade compatibility gate: expected contract snapshot, absolute budgets, regression ratios and seed baseline.",
+  "contract": {
+    "provider": {
+      "provider": "mock-gw",
+      "displayName": "Mock Gateway",
+      "model": "mock/alpha",
+      "credentialRef": "MOCK_GW_API_KEY",
+      "api": "openai-completions",
+      "state": "active",
+      "custom": true,
+      "models": [
+        "mock/alpha"
+      ]
+    },
+    "tools": [
+      "apply_patch",
+      "ask_user_question",
+      "bash",
+      "cordis_inspect",
+      "create_goal",
+      "edit",
+      "get_goal",
+      "glob",
+      "grep",
+      "job_kill",
+      "job_list",
+      "job_output",
+      "list_agents",
+      "plugin_manager",
+      "present",
+      "read",
+      "read_image",
+      "schedule_create",
+      "schedule_edit",
+      "schedule_list",
+      "schedule_view",
+      "send_message",
+      "skill",
+      "subagent",
+      "subagent_fork",
+      "todo_write",
+      "update_goal",
+      "wait_agent",
+      "web_fetch",
+      "workflow",
+      "write"
+    ],
+    "permissions": {
+      "initialCurrent": "workspace-write",
+      "options": [
+        {
+          "value": "read-only",
+          "sandbox": "read-only",
+          "approval": "ask"
+        },
+        {
+          "value": "workspace-write",
+          "sandbox": "workspace-write",
+          "approval": "ask"
+        },
+        {
+          "value": "danger-full-access",
+          "sandbox": "danger-full-access",
+          "approval": "never"
+        }
+      ],
+      "transition": {
+        "command": "/permission read-only",
+        "preset": "read-only",
+        "sandbox": "read-only",
+        "resultText": "preset read-only"
+      },
+      "restore": {
+        "command": "/permission workspace-write",
+        "preset": "workspace-write",
+        "sandbox": "workspace-write",
+        "resultText": "preset workspace-write"
+      }
+    },
+    "approvals": {
+      "preset": "workspace-write",
+      "approvalPolicy": "ask",
+      "toolName": "bash",
+      "escalationTarget": "danger-full-access",
+      "outcomes": [
+        "rejected",
+        "allowed-once"
+      ],
+      "rejectedErrorCode": "SANDBOX_ESCALATION_REJECTED",
+      "rejectedExecuted": false,
+      "allowedExecuted": true
+    },
+    "questions": {
+      "toolName": "ask_user_question",
+      "requestMethod": "user-question/ask",
+      "questionId": "gate-q1",
+      "optionLabels": [
+        "Yes",
+        "No"
+      ],
+      "answerSelected": [
+        "Yes"
+      ]
+    },
+    "resume": {
+      "sessionId": "gate-resume-session",
+      "historyPromptOccurrences": 1,
+      "historyReplyOccurrences": 1,
+      "followupContainsPriorPrompt": true,
+      "followupContainsPriorReply": true,
+      "followupContainsNewPrompt": true
+    },
+    "cancellation": {
+      "interruptMethod": "session/interrupt",
+      "turnEndReasonKinds": [
+        "aborted",
+        "cancelled",
+        "stopped"
+      ],
+      "providerRequestRetries": 0,
+      "pidReaped": true,
+      "scratchRemoved": true
+    },
+    "benchmark": {
+      "scenarios": [
+        "startup",
+        "turn"
+      ],
+      "required_startup_metrics": [
+        "first_frame_ms",
+        "ready_frame_ms"
+      ],
+      "required_phase_metrics": [
+        "phase_main_start_ms",
+        "phase_bridge_prepare_done_ms",
+        "phase_child_spawned_ms",
+        "phase_initialize_queued_ms",
+        "phase_first_frame_submitted_ms",
+        "phase_bridge_ready_ms",
+        "phase_initialize_acked_ms",
+        "phase_ready_emitted_ms",
+        "phase_ready_applied_ms"
+      ],
+      "required_turn_metrics": [
+        "ready_frame_ms",
+        "prompt1_first_reply_frame_ms",
+        "prompt1_reply_frame_ms",
+        "prompt1_idle_frame_ms",
+        "prompt2_first_reply_frame_ms",
+        "prompt2_reply_frame_ms",
+        "prompt2_idle_frame_ms",
+        "provider_requests"
+      ],
+      "required_memory_samples": [
+        "frontend.peak_kib",
+        "runtime.peak_kib"
+      ]
+    }
+  },
+  "budgets": {
+    "startup.first_frame_ms": 5000,
+    "startup.ready_frame_ms": 15000,
+    "first_prompt.prompt1_reply_frame_ms": 5000,
+    "first_prompt.prompt1_idle_frame_ms": 5000,
+    "first_prompt.prompt2_reply_frame_ms": 5000,
+    "first_prompt.prompt2_idle_frame_ms": 5000,
+    "memory.frontend_peak_kib": 131072,
+    "memory.runtime_peak_kib": 2097152
+  },
+  "regression": {
+    "default_ratio": 1.5,
+    "ratios": {
+      "startup.ready_frame_ms": 1.5,
+      "startup.first_frame_ms": 2.0,
+      "first_prompt.prompt1_reply_frame_ms": 2.5,
+      "first_prompt.prompt1_idle_frame_ms": 2.5,
+      "first_prompt.prompt2_reply_frame_ms": 2.5,
+      "first_prompt.prompt2_idle_frame_ms": 2.5,
+      "memory.frontend_peak_kib": 2.0,
+      "memory.runtime_peak_kib": 1.5
+    }
+  },
+  "baseline_metrics": {
+    "startup.first_frame_ms": 9.284,
+    "startup.ready_frame_ms": 834.817,
+    "first_prompt.prompt1_reply_frame_ms": 167.69,
+    "first_prompt.prompt1_idle_frame_ms": 169.61,
+    "first_prompt.prompt2_reply_frame_ms": 27.46,
+    "first_prompt.prompt2_idle_frame_ms": 27.46,
+    "memory.frontend_peak_kib": 3184,
+    "memory.runtime_peak_kib": 177012.5
+  },
+  "seed_provenance": {
+    "seeded_from": "local pinned-runtime run with tests/harness-gate.mjs --runs 3 (npm-deduped 0.3.0-rc.4 runtime, native overlay)",
+    "runtime_path": "isolated npm install of the manifest-pinned @deepseek-ai/dsh after npm dedupe",
+    "runtime_version": "0.3.0-rc.4",
+    "node_version": "v26.14.0",
+    "python_version": "3.14.5",
+    "os": "darwin 27.2.0 arm64",
+    "cpus": 14,
+    "binary_sha256": "0ab5beb8cbfa2469ca24bb37ecbccda63c5e8d1859ee34f18ea9d106d77b6b60",
+    "binary_bytes": 3070384,
+    "note": "baseline_metrics are medians from 3 local runs on the npm-deduped pinned runtime with the native frontend overlay applied to contract checks; absolute budgets are generous headroom over observed values.",
+    "overlay_sha256": "a0378491adcf3d062722757b095de7db96768b3f6aeb6170ad85640a904c21ea"
+  }
+}

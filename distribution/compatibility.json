@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "github_repository": "riesbri/dshrs",
+  "frontend_version": "0.1.0",
+  "harness_package": "@deepseek-ai/dsh",
+  "harness_version": "0.3.0-rc.4",
+  "harness_source_commit": "22a53e17f6b4c38096bfa655da76c46f2f9887b3",
+  "node_requirement": ">=24.22.3 <25.0.0 || >=26.13.1 <27.0.0",
+  "node_minimum": "24.22.3",
+  "supported_platforms": [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "sdk_bridge_compatibility": "harness-0.3.0-rc.4-bridge-v5",
+  "release_channel": "preview"
+}
