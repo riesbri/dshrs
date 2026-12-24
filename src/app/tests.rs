@@ -17139,3 +17139,39 @@ fn continue_opens_the_session_last_used_here() {
         "with nothing to continue, the prompt starts a session"
     );
 }
+
+#[test]
+fn ctrl_p_and_ctrl_n_step_through_history_without_a_block() {
+    let mut app = app();
+    for text in ["older", "a\nb\nc\nd\ne", "newest"] {
+        let mut prompt = Composer::default();
+        prompt.paste_text(text);
+        app.remember_input(Prompt::of(&prompt));
+    }
+    type_text(&mut app, "draft");
+    // Stepping past a recalled block does not open it.
+    for expected in ["newest", "a\nb\nc\nd\ne", "older"] {
+        control(&mut app, 'p');
+        assert_eq!(app.draft.text(), expected);
+    }
+    for expected in ["a\nb\nc\nd\ne", "newest", "draft"] {
+        control(&mut app, 'n');
+        assert_eq!(app.draft.text(), expected);
+    }
+    control(&mut app, 'p');
+    control(&mut app, 'p');
+    press(&mut app, KeyCode::Left);
+    control(&mut app, 'p');
+    assert!(app.paste_editor.is_some(), "after another key it does");
+}
+
+#[test]
+fn ctrl_p_and_ctrl_n_move_in_the_completion_menu() {
+    let mut app = app();
+    type_text(&mut app, "/");
+    control(&mut app, 'n');
+    assert_eq!(app.popup, 1);
+    control(&mut app, 'p');
+    assert_eq!(app.popup, 0);
+    assert_eq!(app.draft.text(), "/");
+}

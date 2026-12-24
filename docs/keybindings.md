@@ -14,7 +14,8 @@ Press `?` on an empty prompt for a short version.
 | Ctrl+G | Edit the prompt in `$VISUAL`, `$EDITOR` or `vi` |
 | Ctrl+V | Attach the clipboard image, or paste its text (on Linux with `wl-paste` or `xclip`). Over SSH this is the remote machine's clipboard: paste text with your terminal's own key |
 | Backspace on an empty prompt | Remove the last attachment |
-| Ctrl+P | [Edit the collapsed paste](#pasted-text) nearest the cursor. |
+| Ctrl+P | [Edit the collapsed paste](#pasted-text) nearest the cursor. Without one, or while stepping through history with it, same as ↑ |
+| Ctrl+N | Same as ↓ |
 | Ctrl+S | Put the prompt aside; on an empty prompt, bring it back |
 | Ctrl+R | Search prompt history, also inside pasted blocks. Enter or Tab recalls |
 

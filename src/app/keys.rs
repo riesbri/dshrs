@@ -591,6 +591,7 @@ impl App {
         {
             return None;
         }
+        let key = self.step_chord(key);
         let suggestions = self.suggestions();
         if !suggestions.is_empty() {
             if key.code == KeyCode::BackTab
@@ -644,6 +645,27 @@ impl App {
         }
 
         self.composer_key(key, now, clear_armed)
+    }
+
+    /// Ctrl-P and Ctrl-N are Up and Down, except that Ctrl-P opens a block
+    /// when the prompt has one. Stepping on through history with it does not
+    /// stop at a recalled prompt's block.
+    fn step_chord(&mut self, key: KeyEvent) -> KeyEvent {
+        let stepping = std::mem::take(&mut self.stepping) && self.showing_history_entry();
+        let code = match key.code {
+            _ if key.modifiers != KeyModifiers::CONTROL => return key,
+            KeyCode::Char('p') if stepping || self.draft.collapsed_pastes().is_empty() => {
+                KeyCode::Up
+            }
+            KeyCode::Char('n') => KeyCode::Down,
+            _ => return key,
+        };
+        self.stepping = true;
+        KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            ..key
+        }
     }
 
     /// A key for the interaction in front: an approval, question or sign-in
@@ -856,8 +878,6 @@ impl App {
             KeyCode::Char('p') if control => {
                 if let Some(block) = self.draft.nearest_block() {
                     self.open_paste_editor(block);
-                } else {
-                    self.notify("No pasted block in the prompt", Tone::Info);
                 }
             }
             KeyCode::Char('f') if control => self.open_find(""),

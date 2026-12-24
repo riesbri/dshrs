@@ -523,6 +523,8 @@ pub struct App {
     paste_editors: u64,
     /// The panel whose text is in the external editor.
     editing_paste: Option<u64>,
+    /// The previous key was Ctrl-P or Ctrl-N used as Up or Down.
+    stepping: bool,
     /// A Ctrl-V whose clipboard is still being read.
     pasting: Option<clipboard::Pasting>,
     /// The Ctrl-C now held down copied a selection.
@@ -698,6 +700,7 @@ impl App {
             paste_editor: None,
             paste_editors: 0,
             editing_paste: None,
+            stepping: false,
             pasting: None,
             copy_held: false,
             kills: KillRing::default(),
