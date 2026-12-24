@@ -86,6 +86,7 @@ jobs:
       - run: /usr/bin/python3 tests/test_pty_zstd.py
       - run: /usr/bin/python3 tests/pty-settings-pinned.py target/debug/dshrs
       - run: /usr/bin/python3 tests/pty-subagent-view.py target/debug/dshrs
+      - run: /usr/bin/python3 tests/pty-shell.py target/debug/dshrs
       - run: /usr/bin/python3 tests/pty-schedules.py target/debug/dshrs
       - run: /usr/bin/python3 tests/pty-resume-model.py target/debug/dshrs
       - run: |
