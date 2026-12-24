@@ -71,15 +71,20 @@ impl LiveTool {
 fn row_end(text: &str, width: usize) -> Option<usize> {
     let (mut used, mut word) = (0, 0);
     for (at, grapheme) in text.grapheme_indices(true) {
+        let space = grapheme.chars().all(char::is_whitespace);
         used += grapheme.width();
         if used > width {
+            // The space after a word that fills the row ends that word too.
+            if space && at > 0 {
+                return Some(at);
+            }
             return Some(match (word, at) {
                 (0, 0) => grapheme.len(),
                 (0, at) => at,
                 (word, _) => word,
             });
         }
-        if grapheme.chars().all(char::is_whitespace) {
+        if space {
             word = at + grapheme.len();
         }
     }
@@ -194,6 +199,15 @@ mod tests {
             live.push(Stream::Reasoning(text.into()));
             assert_eq!(live.thought_row(width), row, "{text:?} at {width}");
         }
+    }
+
+    #[test]
+    fn a_word_that_fills_the_thought_row_stays_on_it() {
+        let mut live = Live::default();
+        live.push(Stream::Reasoning("ab cd".into()));
+        assert_eq!(live.thought_row(5), "ab cd");
+        live.push(Stream::Reasoning(" ef".into()));
+        assert_eq!(live.thought_row(5), "ef");
     }
 
     #[test]

@@ -9323,10 +9323,10 @@ fn a_collapsed_thought_shows_what_is_being_written() {
         assert!(before.contains("✻ Then its callers"), "{before}");
         // A line longer than the row continues on it, at a word.
         app.apply(Update::Stream(Stream::Reasoning(
-            " and whoever else reads the tokens it returns today".into(),
+            " and whoever else reads the tokens that it has returned today".into(),
         )));
         let frame = screen(&mut app, 60, 16);
-        assert!(frame.contains("returns today"), "{frame}");
+        assert!(frame.contains("returned today"), "{frame}");
         assert!(!frame.contains("Then its callers"), "{frame}");
     }
 }
