@@ -1,7 +1,7 @@
 //! Which text of a cell find can match, and where each match lies.
 
 use super::{Cell, ToolFacts};
-use crate::find::Needle;
+use crate::{find::Needle, shell::State};
 
 /// Which committed field a find match points into. Reasoning, notices
 /// (subagent starts and settlements included), summaries and status rows are
@@ -11,7 +11,9 @@ pub enum FindField {
     Prompt,
     Reply,
     ToolName,
+    /// Also the text of a shell command.
     ToolTarget,
+    /// Also the output of a shell command.
     ToolResult,
 }
 
@@ -37,6 +39,7 @@ pub(crate) fn find_fields(cell: &Cell) -> &'static [FindField] {
             FindField::ToolTarget,
             FindField::ToolResult,
         ],
+        Cell::Shell(_) => &[FindField::ToolTarget, FindField::ToolResult],
         Cell::Header(_)
         | Cell::Thinking(_)
         | Cell::Todos(_)
@@ -358,6 +361,13 @@ pub(crate) fn for_each_field_match(
         (Cell::Tool(tool), FindField::ToolResult) => {
             if let Some(output) = &tool.output {
                 for_each_result_match(output, needle, f);
+            }
+        }
+        (Cell::Shell(shell), FindField::ToolTarget) => needle.for_each(&shell.command, f),
+        (Cell::Shell(shell), FindField::ToolResult) => {
+            // What a running command shows changes too often to point into.
+            if let State::Done(done) = &shell.state {
+                for_each_result_match(&done.output, needle, f);
             }
         }
         _ => {}

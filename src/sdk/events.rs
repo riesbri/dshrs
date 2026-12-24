@@ -373,6 +373,14 @@ impl SdkSession {
                 (Control::CompleteAfterTouch(read), Some(error)) => {
                     self.emit(read.failed(error.to_string()))
                 }
+                (Control::ShellAfterTouch { run, command }, None) => self.bridge_call(
+                    "session/shell/run",
+                    json!({"sessionId": self.session, "run": run, "command": command}),
+                    BridgeCall::Shell { run },
+                ),
+                (Control::ShellAfterTouch { run, .. }, Some(error)) => {
+                    self.shell_failed(run, &error)
+                }
                 (Control::AttachAfterTouch { path }, None) => self.bridge_call(
                     "files/attach",
                     json!({"sessionId": self.session, "path": path}),
@@ -457,6 +465,20 @@ impl SdkSession {
                     outcome: SubagentOutcome::from_stop_reason(source["stopReason"].as_str()),
                 });
             }
+        }
+    }
+
+    /// Shows a finished shell command the transcript does not have: one from
+    /// before a resume, or that ended while another session was open.
+    fn emit_shell(&mut self, message: &Value) {
+        if let Some((run, command, state)) = crate::shell::recorded(message)
+            && self.shells.insert(run)
+        {
+            self.emit(Update::ShellRecorded {
+                run,
+                command,
+                state,
+            });
         }
     }
 
@@ -612,6 +634,9 @@ impl SdkSession {
                         self.emit(update);
                     }
                 }
+                for entry in data["inserted"].as_array().into_iter().flatten() {
+                    self.emit_shell(entry);
+                }
                 self.emit_subagent_settlements(data);
             }
             "subagent/catalog" => {
@@ -718,6 +743,8 @@ impl SdkSession {
                     self.emit(Update::Notice(format!("Goal: {objective}")));
                 }
             }
+            // The page of history may begin after its insertion.
+            "user/message" if data["source"]["kind"] == "user-shell" => self.emit_shell(data),
             "user/message" if data["source"]["kind"] == "schedule" => {
                 for run in schedules::runs(&content_text(&data["content"])) {
                     self.emit(Update::Notice(run));

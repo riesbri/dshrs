@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     attachments::Image,
-    custom_wire, phase, settings,
+    custom_wire, phase, settings, shell,
     transport::{
         AuthPrompt, Catalog, FileMatch, ProviderReadError, ProviderRow, QueueClear, QueueRecall,
         RecallFailure, SignIn, Update,
@@ -101,6 +101,18 @@ impl SdkSession {
                 && let Some(stream) = self.provisional.frame(params)
             {
                 self.emit(Update::Stream(stream));
+            }
+            return Ok(());
+        }
+        if frame["method"] == "session/shell-output" {
+            let params = &frame["params"];
+            if params["sessionId"] == self.session.as_str()
+                && let (Some(run), Some(text)) = (params["run"].as_u64(), params["text"].as_str())
+            {
+                self.emit(Update::Shell {
+                    run,
+                    state: shell::State::Running(shell::plain(text)),
+                });
             }
             return Ok(());
         }
@@ -386,6 +398,21 @@ impl SdkSession {
                     request_id,
                     result: Ok(files),
                 });
+            }
+            (BridgeCall::Shell { run }, Some(error)) => self.shell_failed(run, error),
+            (BridgeCall::Shell { run }, None) => self.emit(Update::Shell {
+                run,
+                state: shell::State::finished(
+                    result,
+                    result["output"].as_str().unwrap_or_default(),
+                ),
+            }),
+            (BridgeCall::StopShell, error) => {
+                if let Some(error) = error {
+                    self.emit(Update::Failed(format!(
+                        "Could not stop the command: {error}"
+                    )));
+                }
             }
             (BridgeCall::RecallQueue, error) => {
                 let texts: Option<Vec<String>> = result["texts"]

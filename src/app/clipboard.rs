@@ -254,7 +254,8 @@ impl App {
 
     /// Pastes into the draft, over the selected range if there is one.
     pub(super) fn paste_draft(&mut self, text: &str, over: Option<Range<usize>>) {
-        let insert = |draft: &mut Composer| draft.paste_text(text);
+        let insert =
+            |draft: &mut Composer| paste_into_command(draft, text) || draft.paste_text(text);
         let inserted = match over {
             // Some terminals report an empty paste for a clipboard image.
             Some(_) if text.is_empty() => true,
@@ -270,6 +271,17 @@ impl App {
         self.popup = 0;
         self.track_completion();
     }
+}
+
+/// A paste into a shell command stays readable when the composer can show it
+/// exactly: only text on screen can run. False when nothing was inserted.
+fn paste_into_command(draft: &mut Composer, text: &str) -> bool {
+    const LONGEST: usize = 4096;
+    let text = text.trim_end_matches(['\n', '\r']).replace("\r\n", "\n");
+    draft.is_shell_command()
+        && draft.position().1 > 0
+        && text.len() <= LONGEST
+        && draft.paste_exact(&text)
 }
 
 #[cfg(test)]

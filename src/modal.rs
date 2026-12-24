@@ -20,13 +20,14 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-pub const SHORTCUTS: [(&str, &str); 22] = [
+pub const SHORTCUTS: [(&str, &str); 23] = [
     ("enter", "send prompt"),
     ("shift+enter · ctrl+j", "new line"),
     ("↑ · ↓", "move between lines, then prompt history"),
     ("ctrl+r", "search prompt history"),
     ("/", "commands and skills"),
     ("@", "files"),
+    ("!", "run a shell command"),
     ("ctrl+g · ctrl+p", "edit in $EDITOR · edit a paste"),
     ("ctrl+v", "paste clipboard image or text"),
     ("ctrl+s", "stash prompt · restore it"),

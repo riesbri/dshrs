@@ -186,7 +186,7 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
             .present(frame.buffer_mut(), &[], theme::get().selected());
         return activity_frames;
     }
-    let queued = app.queued().count().min(QUEUE_ROWS);
+    let queued = app.waiting().count().min(QUEUE_ROWS);
     let chips = u16::from(!app.staged.is_empty());
     let voice_rows =
         u16::from(app.voice_mode != crate::voice::Mode::Disabled || app.voice_error.is_some());
@@ -866,7 +866,7 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
                 t.accent().add_modifier(Modifier::BOLD),
             ));
         }
-        Connection::Ready if app.busy() || app.compacting.is_some() => {
+        Connection::Ready if app.busy() || app.compacting.is_some() || app.shell_running() => {
             let working = app.working_verb();
             // The status row carries no status dot: live dots belong to
             // the transcript's runs only.
@@ -883,6 +883,8 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
                     }
                 }
                 _ if app.stopping => "Stopping…".into(),
+                _ if app.shell_stopping() && !app.busy() => "Stopping…".into(),
+                _ if app.shell_running() && !app.busy() => "Running".into(),
                 // Preparing a call reads as `Working` here: the transcript
                 // names the call and its size, so the status row does not.
                 _ => working.map_or("Working", Verb::label).to_owned(),
@@ -905,6 +907,8 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
             detail(&mut spans, format_duration(elapsed_ms as u64));
             if !has_nav && app.running && app.bridge && !app.stopping {
                 detail(&mut spans, "Esc interrupt".into());
+            } else if !has_nav && app.shell_running() && !app.shell_stopping() {
+                detail(&mut spans, "Esc stop".into());
             } else if !has_nav && app.cancellable_compaction().is_some() {
                 detail(&mut spans, "Esc cancel".into());
             }
@@ -1115,9 +1119,9 @@ fn pending_steers(app: &App, frame: &mut Frame, area: Rect) {
 fn queue_rows(app: &App, frame: &mut Frame, area: Rect) {
     let t = theme::get();
     let width = usize::from(area.width).saturating_sub(12);
-    let total = app.queued().count();
+    let total = app.waiting().count();
     let mut lines: Vec<_> = app
-        .queued()
+        .waiting()
         .take(QUEUE_ROWS)
         .map(|prompt| {
             Line::from(vec![
@@ -1169,7 +1173,7 @@ impl From<&App> for PromptState {
             }
             Connection::Ready if app.admitting => Self::Sending,
             Connection::Ready if app.steering() => Self::Steer,
-            Connection::Ready if app.running => Self::Queue,
+            Connection::Ready if app.running || app.holds_prompts() => Self::Queue,
             Connection::Ready => Self::Idle,
         }
     }
@@ -1301,12 +1305,16 @@ fn find_bar(app: &App, frame: &mut Frame, area: Rect) {
     }
 }
 
-/// What is special about the next prompt, for the composer's top left: plan
-/// mode. What Enter does stays in the footer alone. `None` when plan mode is
-/// off, or when the box is too narrow to say so beside the model.
+/// What is special about the next prompt, for the composer's top left: shell
+/// or plan mode. What Enter does stays in the footer alone. `None` when both
+/// are off, or when the box is too narrow to say so beside the model.
 fn composer_label(app: &App, width: u16) -> Option<&'static str> {
     const MODEL_ROOM: usize = 12;
-    let label = app.plan_mode.then_some("Plan")?;
+    let label = if app.shell_draft() {
+        "Shell"
+    } else {
+        app.plan_mode.then_some("Plan")?
+    };
     (label.width() + 3 + MODEL_ROOM + 4 <= usize::from(width)).then_some(label)
 }
 
@@ -1334,6 +1342,7 @@ fn composer_box(
     // The composer has the keyboard: a bright border.
     let active = ready && app.find.is_none() && !app.viewport.showing_history();
     let label = composer_label(app, area.width);
+    let shell = app.shell_draft();
     let route_title = match &app.effort {
         Some(effort) => format!("{} · {effort}", app.info.model),
         None => app.info.model.clone(),
@@ -1396,6 +1405,9 @@ fn composer_box(
             t.accent()
         } else if !active {
             t.chrome()
+        } else if shell {
+            // Red: Enter runs this on the user's machine.
+            t.fg(t.bad)
         } else if app.plan_mode {
             t.fg(t.warn)
         } else {
@@ -1413,7 +1425,7 @@ fn composer_box(
     if let Some(label) = label {
         block = block.title_top(Line::styled(
             format!(" {label} "),
-            recede(t.fg(t.warn).add_modifier(Modifier::BOLD)),
+            recede(if shell { t.fg(t.bad) } else { t.fg(t.warn) }.add_modifier(Modifier::BOLD)),
         ));
     }
     let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 0));
@@ -1446,7 +1458,7 @@ fn composer_box(
     let prompt = Span::styled(
         "› ",
         if active {
-            t.accent().add_modifier(Modifier::BOLD)
+            if shell { t.fg(t.bad) } else { t.accent() }.add_modifier(Modifier::BOLD)
         } else {
             recede(t.muted())
         },
@@ -1454,7 +1466,7 @@ fn composer_box(
     let mut lines = Vec::new();
     if app.draft.is_empty() {
         let (primary, mut extra) = state.placeholder(!app.staged.is_empty());
-        if extra.is_empty() && app.queued().next().is_some() {
+        if extra.is_empty() && app.waiting().next().is_some() {
             extra = " · ↑ to edit queued";
         }
         let room = usize::from(inner.width.saturating_sub(2));
@@ -1547,7 +1559,7 @@ fn footer_line(
     }
     // The composer names plan mode; the footer does only where that box is
     // too narrow for its label.
-    if app.plan_mode && composer_label(app, area.width).is_none() {
+    if app.plan_mode && !app.shell_draft() && composer_label(app, area.width).is_none() {
         if !left.is_empty() {
             left.push(Span::styled(" • ", t.chrome()));
         }
@@ -1629,7 +1641,9 @@ fn footer_line(
         }
         (None, None) => {
             hints = left.len();
-            let enter = if completing {
+            let enter = if completing && app.shell_draft() {
+                Some("insert")
+            } else if completing || app.shell_draft() {
                 Some("run")
             } else {
                 state.enter_action()

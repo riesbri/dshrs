@@ -11,6 +11,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **More editing keys:** redo, Alt+Y to swap in an earlier deletion, and ⌘ shortcuts on terminals that pass them on. See the [key bindings](docs/keybindings.md#editing).
 - **Edit a pasted block:** Ctrl+P opens it in a panel with the prompt's editing keys. Ctrl+P and Ctrl+N also step through prompt history.
 - **Prompt history across sessions:** ↑ and Ctrl+R also bring back prompts and commands sent from the same directory before. They are saved as plain text in files only you can read; the [guide](docs/guide.md#prompts) says how to forget them.
+- **Shell mode:** start a prompt with `!` to run a shell command. The output appears in the transcript, and the model sees it with your next prompt.
 - **Subagent limit:** `/settings` → **Subagents** → **Active at once** sets how many subagents a session may run at the same time.
 
 ### Changed

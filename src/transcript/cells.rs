@@ -2,10 +2,12 @@
 
 use super::{
     Cell, FindField, FindMatch, Hit, Info, Level, Presentation, RenderedContent, Thinking, Toggle,
-    ToolFacts, preview_row, render_tool, row_has_highlight, thought_level, truncate, window_text,
+    ToolFacts, preview_row, render_tool, row_has_highlight, shell::render_shell, thought_level,
+    truncate, window_text,
 };
 use crate::{
     attachments, highlight, markdown,
+    shell::State,
     stopwatch::whole_seconds,
     theme,
     transport::{SubagentOutcome, TodoStatus},
@@ -200,6 +202,11 @@ impl Cell {
             }
             Cell::Thinking(thought) => thought.text.len(),
             Cell::Tool(tool) => tool.arguments.len() + tool.output.as_ref().map_or(0, String::len),
+            Cell::Shell(shell) => match &shell.state {
+                State::Running(output) => output.len(),
+                State::Done(done) => done.output.len(),
+                State::Failed(_) => 0,
+            },
             Cell::SubagentSettled { summary, .. } => summary.len(),
             Cell::Header(_) | Cell::Todos(_) | Cell::SubagentStarted { .. } => 0,
         }
@@ -292,6 +299,9 @@ impl Cell {
                 presentation.expanded,
             ),
             Cell::Tool(tool) => render_tool(tool, facts, width, presentation),
+            Cell::Shell(shell) => {
+                render_shell(shell, width, presentation.level, presentation.reveal)
+            }
             Cell::Todos(todos) => {
                 let done = todos
                     .iter()

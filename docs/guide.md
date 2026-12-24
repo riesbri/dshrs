@@ -47,6 +47,19 @@ Provider keys such as `DEEPSEEK_API_KEY` are passed on to Harness. dshrs does no
 - **Ctrl+G** edits the whole prompt in your editor. Blocks you leave alone stay collapsed.
 - **Files:** `/attach <path>` attaches any file as it is. `/detach` removes what is staged.
 
+### Shell commands
+
+Start the prompt with `!` to run a shell command yourself, such as `!git status`. The composer turns red. It runs in the session's directory, outside the agent's sandbox and permissions, and its output appears in the transcript.
+
+**The model is not asked.** It sees the command and its output with your next prompt.
+
+- Esc or Ctrl+C stops the command; there is no time limit. If a turn is running too, the first press stops the turn.
+- During a turn, commands wait above the composer and run when it ends. A prompt entered after a command waits for it and then sends itself, so the model sees the output. ↑ brings the last one back.
+- Text pasted into a command stays readable, up to 4 KiB. A collapsed paste cannot run.
+- Tab completes from earlier commands, or else a path in the session's directory.
+- A long output shows its first and last lines, or only the last ones if the command failed. Click it, or press Ctrl+O, to see more. Ctrl+F searches it too.
+- Commands run in `bash`, without your aliases, and cannot ask for input. `cd` lasts for one command (`/cd` changes the session's directory), and variables that look like credentials are removed.
+
 ### While a turn runs
 
 Enter **steers**: Harness adds your message to the running turn at its next step. `/enter queue` makes Enter queue a new turn instead. A message with attachments is always queued. The footer says which will happen.

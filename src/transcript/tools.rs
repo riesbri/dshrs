@@ -77,6 +77,64 @@ pub(super) fn matched_excerpt(drawn: usize, total: usize) -> String {
     )
 }
 
+/// Draws an opened output with the find match in it: in place when the rows
+/// reach it, else a bounded excerpt around it.
+pub(super) fn push_result_match(
+    content: &mut RenderedContent,
+    rows: &[&str],
+    style: ratatui::style::Style,
+    width: usize,
+    indent: usize,
+    budget: usize,
+    found: (usize, usize, usize),
+) {
+    let muted = theme::get().muted();
+    let (match_line, _, end) = found;
+    // A match far past the inline row cap (or beyond the columns a single line
+    // can occupy inside it) can never be reached by the full expansion: skip
+    // building that temp layout and go straight to the bounded excerpt.
+    let inline_columns = width
+        .saturating_sub(indent + RESULT_GUTTER)
+        .max(1)
+        .saturating_mul(budget);
+    let inline_reachable =
+        match_line < budget && end <= take_prefix_width(rows[match_line], inline_columns);
+    if inline_reachable {
+        let mut temp = RenderedContent::new();
+        let (cut, find_row, reached) =
+            push_result_find_rows(&mut temp, rows, style, width, indent, budget, Some(found));
+        if reached && find_row.is_some() {
+            let drawn = temp.lines.len();
+            let offset = content.lines.len();
+            content.lines.extend(temp.lines);
+            content.copy.extend(temp.copy);
+            content.find_row = find_row.map(|row| offset + row);
+            let text = if cut {
+                format!(
+                    "▴ collapse · truncated at {drawn} rows of {}",
+                    line_count(rows.len())
+                )
+            } else {
+                format!("▴ collapse · {}", line_count(rows.len()))
+            };
+            content.push_status(indent, width, " ", &text, muted, true);
+            return;
+        }
+    }
+    let before = content.lines.len();
+    let row = push_result_excerpt(content, rows, style, width, indent, found, 24.min(budget));
+    if let Some(row) = row {
+        content.find_row = Some(row);
+    }
+    let drawn = content.lines.len() - before;
+    let text = if drawn == 0 {
+        diff_used_all_rows(rows.len())
+    } else {
+        matched_excerpt(drawn, rows.len())
+    };
+    content.push_status(indent, width, " ", &text, muted, true);
+}
+
 /// Pretty `key  value` rows for an expanded call's arguments.
 fn argument_rows(arguments: &str) -> Vec<String> {
     let mut rows = Vec::new();
@@ -570,74 +628,14 @@ pub(super) fn render_tool(
                     );
                     return content;
                 }
-                // A match far past the inline row cap (or beyond the columns a
-                // single line can occupy inside it) can never be reached by the
-                // full expansion: skip building that temp layout and go straight
-                // to the bounded excerpt.
-                let inline_columns = width
-                    .saturating_sub(indent + RESULT_GUTTER)
-                    .max(1)
-                    .saturating_mul(output_budget);
-                let inline_reachable = match_line < output_budget
-                    && end <= take_prefix_width(rows[match_line], inline_columns);
-                if inline_reachable {
-                    let mut temp = RenderedContent::new();
-                    let (cut, find_row, reached) = push_result_find_rows(
-                        &mut temp,
-                        &rows,
-                        style,
-                        width,
-                        indent,
-                        output_budget,
-                        Some((match_line, start, end)),
-                    );
-                    if reached && find_row.is_some() {
-                        let drawn = temp.lines.len();
-                        let offset = content.lines.len();
-                        content.lines.extend(temp.lines);
-                        content.copy.extend(temp.copy);
-                        content.find_row = find_row.map(|row| offset + row);
-                        status(
-                            &mut content,
-                            " ",
-                            &if cut {
-                                format!(
-                                    "▴ collapse · truncated at {drawn} rows of {}",
-                                    line_count(rows.len())
-                                )
-                            } else {
-                                format!("▴ collapse · {}", line_count(rows.len()))
-                            },
-                            t.muted(),
-                            true,
-                        );
-                        return content;
-                    }
-                }
-                let before = content.lines.len();
-                let row = push_result_excerpt(
+                push_result_match(
                     &mut content,
                     &rows,
                     style,
                     width,
                     indent,
+                    output_budget,
                     (match_line, start, end),
-                    24.min(output_budget),
-                );
-                if let Some(row) = row {
-                    content.find_row = Some(row);
-                }
-                let drawn = content.lines.len() - before;
-                status(
-                    &mut content,
-                    " ",
-                    &if drawn == 0 {
-                        diff_used_all_rows(rows.len())
-                    } else {
-                        matched_excerpt(drawn, rows.len())
-                    },
-                    t.muted(),
-                    true,
                 );
                 return content;
             } else {

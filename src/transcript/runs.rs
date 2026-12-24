@@ -530,6 +530,15 @@ impl Transcript {
             next[index] = Presentation {
                 level: match &entry.cell {
                     Cell::Thinking(_) => thought_level(view.thinking, entry.expanded),
+                    Cell::Shell(_)
+                        if entry.expanded
+                            || view.display == Display::Detailed
+                            || view.find.is_some_and(|m| {
+                                m.cell == entry.id && m.field == FindField::ToolResult
+                            }) =>
+                    {
+                        Level::Full
+                    }
                     _ => Level::Line,
                 },
                 expanded: entry.expanded,

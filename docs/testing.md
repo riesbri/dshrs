@@ -29,10 +29,11 @@ export DSHRS_PINNED_RUNTIME="$PWD/target/pinned"
 
 | Command | Covers |
 | --- | --- |
-| `node --test tests/*-harness.mjs` | The bridge against real Harness services: settings, subagent models, limits and conversations, schedules, custom providers, compaction, queue, context, saved-route restore and model data |
+| `node --test tests/*-harness.mjs` | The bridge against real Harness services: settings, subagent models, limits and conversations, schedules, custom providers, compaction, queue, shell mode, context, saved-route restore and model data |
 | `node --test tests/share-providers.mjs` | Sharing custom providers with the desktop app's profile |
 | `python3 tests/pty-settings-pinned.py target/debug/dshrs` | `/settings` end to end |
 | `python3 tests/pty-subagent-view.py target/debug/dshrs` | A subagent's conversation in `/work` end to end |
+| `python3 tests/pty-shell.py target/debug/dshrs` | Shell mode end to end, with no model request |
 | `python3 tests/pty-schedules.py target/debug/dshrs` | Schedules in the transcript and `/work` end to end |
 | `python3 tests/pty-resume-model.py target/debug/dshrs` | Resume restores the saved model and effort in the UI and provider requests |
 | `python3 tests/pty-harness.py target/debug/dshrs --runtime "$DSHRS_PINNED_RUNTIME" --upstream ../deepseek-harness` | The [PTY gate](../tests/pty-harness.md) |

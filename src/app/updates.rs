@@ -10,7 +10,7 @@ use crate::{
     modal::{Modal, PickerKind},
     picker::Item,
     review_ui::Review,
-    transcript::Cell,
+    transcript::{Cell, Shell},
     transport::{
         AppliedDiffs, Approval, Compaction, CompactionOutcome, ProviderReadError, Questions,
         SessionCatalog, Todo, Update,
@@ -45,6 +45,7 @@ impl App {
         self.restore_conversation(now);
         self.restore_paste_editor();
         self.advance_launch();
+        self.advance_shell();
         self.track_verb(now);
         self.hold_waiting_calls(now);
     }
@@ -240,6 +241,21 @@ impl App {
                     outcome,
                 });
             }
+            Update::Shell { run, state } => self.shell_changed(run, state),
+            Update::ShellRecorded {
+                run,
+                command,
+                state,
+            } => {
+                if self.replaying {
+                    self.remember_replayed_shell(&command);
+                }
+                self.push(Cell::Shell(Shell {
+                    run,
+                    command: safe_text_owned(command),
+                    state,
+                }));
+            }
             Update::QueueCleared(outcome) => self.queue_cleared(outcome),
             Update::Approval(approval) => self.approval_requested(approval),
             Update::ApprovalSettled { ticket } => {
@@ -377,6 +393,8 @@ impl App {
         self.session_live = false;
         self.sessions_refreshing = false;
         self.connection = Connection::Lost;
+        let unrun = self.leave_shell();
+        self.report_unrun(unrun);
         self.teardown_attachment(ProviderReadError::RuntimeDisconnected);
         self.cwd_pending = false;
         self.restore_lifted_command();

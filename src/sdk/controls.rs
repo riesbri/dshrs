@@ -74,6 +74,11 @@ pub(super) enum Control {
     SkillsAfterTouch,
     /// The session exists in Harness now; read completions for it.
     CompleteAfterTouch(FileQuery),
+    /// The session exists in Harness now; run this command in it.
+    ShellAfterTouch {
+        run: u64,
+        command: String,
+    },
     /// The session exists in Harness now; store this file for it.
     AttachAfterTouch {
         path: String,
@@ -274,6 +279,7 @@ impl SdkSession {
                 self.emit(Update::Failed(format!("Could not list skills: {reason}")))
             }
             Control::CompleteAfterTouch(read) => self.emit(read.failed(reason.into())),
+            Control::ShellAfterTouch { run, .. } => self.shell_failed(run, reason),
             Control::AttachAfterTouch { path } => {
                 self.emit(Update::Failed(format!("Could not attach {path}: {reason}")))
             }

@@ -402,6 +402,37 @@ impl Transport for SdkSession {
                 }
                 return Ok(());
             }
+            Operation::RunShell { run, command } => {
+                self.shells.insert(run);
+                if self.session_unready() {
+                    self.shell_failed(run, "No session is ready");
+                } else if !self.bridge.as_ref().is_some_and(Bridge::connected) {
+                    self.shell_failed(run, "The Harness bridge is not connected");
+                } else {
+                    self.touch(Control::ShellAfterTouch { run, command }, TOUCH_TIMEOUT);
+                }
+                return Ok(());
+            }
+            Operation::StopShell { run } => {
+                // One that still waits for its session is simply not sent.
+                let unsent = self.controls.iter().find_map(|(&id, pending)| {
+                    matches!(pending.call, Control::ShellAfterTouch { run: waiting, .. } if waiting == run)
+                        .then_some(id)
+                });
+                if let Some(id) = unsent {
+                    self.controls.remove(&id);
+                    self.shell_failed(run, "Stopped before it started");
+                    return Ok(());
+                }
+                if !self.bridge.as_ref().is_some_and(Bridge::connected) {
+                    return Ok(());
+                }
+                (
+                    "session/shell/stop",
+                    json!({"run": run}),
+                    BridgeCall::StopShell,
+                )
+            }
             Operation::RecallQueue { steers } => {
                 let refused = if self.bridge_calls.values().any(|pending| {
                     matches!(

@@ -630,7 +630,8 @@ impl App {
                 }
                 // Esc closes the menu before it can mean interrupt or clear.
                 KeyCode::Esc if matches!(suggestions[0].accept, Accept::File(_)) => {
-                    self.files.dismissed = self.draft.mention().map(|mention| mention.range.start);
+                    self.files.dismissed = self.lookup().map(|word| word.range.start);
+                    self.files.shell = None;
                     return None;
                 }
                 _ => {}
@@ -712,8 +713,8 @@ impl App {
         }
     }
 
-    /// Ctrl+C: closes what is open, else interrupts the turn, else clears the
-    /// draft, else quits on the second press.
+    /// Ctrl+C: closes what is open, else interrupts the turn, else stops the
+    /// shell command, else clears the draft, else quits on the second press.
     fn interrupt_key(&mut self, now: Instant) -> Option<Effect> {
         if matches!(self.modal, Some(Modal::Work(_))) {
             self.quit_armed = None;
@@ -725,6 +726,9 @@ impl App {
         }
         if self.running && self.bridge && !self.stopping {
             return self.interrupt();
+        }
+        if self.shell_running() && !self.shell_stopping() {
+            return self.stop_shell();
         }
         if !self.draft.is_empty() {
             self.clear_draft();
@@ -759,6 +763,8 @@ impl App {
             format!("Still stopping · press {key} again to quit")
         } else if self.running {
             format!("A turn is running · press {key} again to quit")
+        } else if self.shell_running() {
+            format!("A shell command is running · press {key} again to quit")
         } else {
             format!("Press {key} again to quit")
         };
@@ -864,7 +870,7 @@ impl App {
             Edited::Done | Edited::Ignored => {}
             Edited::Refused(reason) => self.notify(reason, Tone::Warning),
             Edited::Above => {
-                if self.browsing.is_some() || !self.recall_queue() {
+                if self.browsing.is_some() || !(self.recall_shell() || self.recall_queue()) {
                     self.recall(-1);
                 }
                 return;
@@ -893,12 +899,22 @@ impl App {
             {
                 return self.cancel_sign_in(active.id);
             }
+            // Esc leaves shell mode before it stops anything.
+            KeyCode::Esc if self.draft.text() == "!" => self.close_command(),
             // Esc closes the slash menu together with the command that opened it.
             KeyCode::Esc if !self.suggestions().is_empty() => self.close_command(),
-            KeyCode::Esc if self.running && self.bridge => {
+            KeyCode::Tab if self.shell_draft() => self.complete_shell(),
+            KeyCode::Esc
+                if self.running && self.bridge && !(self.stopping && self.shell_running()) =>
+            {
                 // The repeats of a press that closed something stop nothing.
                 return (key.kind == KeyEventKind::Press)
                     .then(|| self.interrupt())
+                    .flatten();
+            }
+            KeyCode::Esc if self.shell_running() => {
+                return (key.kind == KeyEventKind::Press)
+                    .then(|| self.stop_shell())
                     .flatten();
             }
             KeyCode::Esc if self.cancellable_compaction().is_some() => {

@@ -3394,12 +3394,12 @@ fn shortcut_layout_breakpoints_and_height_report_clipping() {
         assert!(wide.contains(key), "{key}: {wide}");
     }
     let short = screen(&mut app, 80, 10);
-    assert!(short.contains("18 more shortcuts"), "{short}");
+    assert!(short.contains("19 more shortcuts"), "{short}");
     assert!(short.contains("esc close"), "{short}");
     // 73 columns is the widest sheet with a single column; it must
     // report the clipping.
     let boundary = screen(&mut app, 73, 14);
-    assert!(boundary.contains("16 more shortcuts"), "{boundary}");
+    assert!(boundary.contains("17 more shortcuts"), "{boundary}");
     assert!(boundary.contains("esc close"), "{boundary}");
     let tiny = screen(&mut app, 40, 6);
     assert!(tiny.contains("shortcut"), "{tiny}");
@@ -9596,4 +9596,95 @@ fn a_running_call_shows_its_time_without_the_wait_for_an_approval() {
     assert_eq!(next_second(&mut app, 60, 24, at(90)), None);
     app.display = Display::Detailed;
     shows(&mut app, 90, "❯ Bash make · 9s");
+}
+
+#[test]
+fn shell_mode_shows_the_command_and_its_output() {
+    use crate::{
+        shell::State,
+        transcript::{Cell, Shell},
+    };
+    let mut app = App::new(Info::default());
+    app.apply(Update::Ready);
+    app.apply(Update::Bridge(true));
+    app.whale_enabled = false;
+    for ch in "!make".chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    let typing = screen(&mut app, 80, 24);
+    assert!(
+        typing.contains(" Shell ") && typing.contains("Enter run"),
+        "{typing}"
+    );
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let running = screen(&mut app, 80, 24);
+    assert!(running.contains(" ! make"), "{running}");
+    assert!(
+        running.contains("⎿ running…") && running.contains("Esc stop"),
+        "{running}"
+    );
+    let output: String = (1..=20).map(|line| format!("line {line}\n")).collect();
+    let show = |app: &mut App, result: serde_json::Value| {
+        app.transcript.clear();
+        app.transcript.push(Cell::Shell(Shell {
+            run: 1,
+            command: "make".into(),
+            state: State::finished(&result, &output),
+        }));
+        screen(app, 80, 40)
+    };
+    let passed = show(&mut app, serde_json::json!({"exitCode": 0}));
+    assert!(
+        passed.contains("⎿ line 1\n") && passed.contains("… 8 lines") && passed.contains("line 20"),
+        "{passed}"
+    );
+    assert!(!passed.contains("exit code"), "{passed}");
+    // A failure explains itself at the end.
+    let failed = show(
+        &mut app,
+        serde_json::json!({"exitCode": 2, "unrecorded": true}),
+    );
+    assert!(failed.contains("⎿ … 8 earlier lines"), "{failed}");
+    assert!(
+        failed.contains("line 20") && failed.contains("exit code 2"),
+        "{failed}"
+    );
+    assert!(failed.contains("the model will not see it"), "{failed}");
+    // Ctrl+O shows all of it.
+    app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    let open = screen(&mut app, 80, 40);
+    assert!(
+        open.contains("line 1\n") && open.contains("line 20"),
+        "{open}"
+    );
+}
+
+#[test]
+fn the_composer_is_red_only_in_shell_mode() {
+    for id in ["tide", "ember", "paper", "contrast"] {
+        crate::theme::with_test_palette(id, || {
+            let mut app = App::new(Info::default());
+            app.apply(Update::Ready);
+            app.apply(Update::Bridge(true));
+            let red = crate::theme::get().bad;
+            // The colors of the box's corner and of its prompt marker.
+            let colors = |app: &mut App| {
+                let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+                terminal.draw(|frame| render(app, frame)).unwrap();
+                let buffer = terminal.backend().buffer();
+                ["╰", "›"].map(|symbol| {
+                    let cell = buffer
+                        .content()
+                        .iter()
+                        .rfind(|cell| cell.symbol() == symbol);
+                    cell.unwrap().fg
+                })
+            };
+            assert!(!colors(&mut app).contains(&red));
+            app.key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
+            assert_eq!(colors(&mut app), [red, red]);
+            app.key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+            assert!(!colors(&mut app).contains(&red));
+        });
+    }
 }
