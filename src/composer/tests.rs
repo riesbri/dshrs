@@ -1576,6 +1576,61 @@ fn typing_beside_a_block_never_reaches_into_it() {
     }
 }
 
+/// Every click and drag maps to places in the text, in order, and can be
+/// typed over.
+#[test]
+fn the_mouse_maps_exactly_beside_what_is_drawn_apart() {
+    for (before, after) in [
+        ("", "\u{301}a"),
+        ("", "\u{301}"),
+        ("\u{600}", "\u{200d}é\tb"),
+    ] {
+        let mut c = Composer::default();
+        c.paste_text(before);
+        assert!(c.paste_collapsed("1\n2\n3\n4"));
+        for ch in after.chars() {
+            c.insert(ch);
+        }
+        let text = c.text().to_owned();
+        let edge = c.collapsed[0].end;
+        for width in [7, 80] {
+            let layout = c.layout(width);
+            let points: Vec<_> = (0..layout.rows.len())
+                .flat_map(|row| (0..=width).map(move |col| Point { row, col }))
+                .collect();
+            let mut last = 0;
+            for &point in &points {
+                let at = layout.source_at(point).unwrap();
+                assert!(
+                    last <= at && text.is_char_boundary(at),
+                    "{text:?} {point:?}"
+                );
+                last = at;
+            }
+            for (index, &from) in points.iter().enumerate() {
+                for &to in &points[index..] {
+                    let Some(range) = layout.selection_range(from, to) else {
+                        continue;
+                    };
+                    let range = range.source;
+                    assert!(range.start <= range.end, "{text:?} {from:?} {to:?}");
+                    assert!(text.get(range.clone()).is_some(), "{text:?} {range:?}");
+                    let cuts = |at| before.len() < at && at < edge;
+                    assert!(!cuts(range.start) && !cuts(range.end), "{range:?}");
+                    let mut edited = c.clone();
+                    edited.type_over(range, 'k');
+                    assert_sound(&edited, "after typing over a drag");
+                }
+            }
+        }
+        let layout = c.layout(80);
+        let col = before.width() + "[Pasted text 1: 4 lines".len();
+        assert_eq!(layout.source_at(Point { row: 0, col }), Some(edge));
+        let end = Point { row: 0, col: 80 };
+        assert_eq!(layout.source_at(end), Some(text.len()));
+    }
+}
+
 #[test]
 fn a_block_ending_in_a_carriage_return_stays_when_the_newline_after_it_goes() {
     let mut c = Composer::default();
