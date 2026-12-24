@@ -340,7 +340,7 @@ def running_turn(binary):
         tui.shows("Working")
         tui.send(ESC)
         tui.hides(PICKER)
-        tui.send("\x03")
+        tui.send("\x15")  # Ctrl+C would interrupt the turn.
         tui.shows("Enter steer")
         tui.line("/permissions read-only")
         tui.wait(lambda: tui.has_badge("read-only"), "effective read-only during the turn")

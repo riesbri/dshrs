@@ -518,6 +518,8 @@ pub struct App {
     pub interactions: VecDeque<Interaction>,
     pub toast: Option<(String, Tone, Instant)>,
     quit_armed: Option<Instant>,
+    /// The running turn was asked to stop and has not ended yet.
+    pub stopping: bool,
     /// A first Esc on a draft; the second clears it.
     clear_armed: Option<Instant>,
     /// A prompt reached Harness in this session.
@@ -702,6 +704,7 @@ impl App {
             interactions: VecDeque::new(),
             toast: None,
             quit_armed: None,
+            stopping: false,
             clear_armed: None,
             prompted: false,
             paste_editor: None,

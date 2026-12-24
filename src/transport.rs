@@ -291,6 +291,8 @@ pub enum Update {
     CwdFailed(String),
     /// A control request failed; the message is for the transcript.
     Failed(String),
+    /// The turn may not have been interrupted; the user may ask again.
+    InterruptFailed(String),
     /// Provisional live model output; replaced by committed messages.
     Stream(Stream),
     /// A live `/work` projection, detail read, output push, or action result.

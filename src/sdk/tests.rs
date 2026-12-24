@@ -7493,7 +7493,7 @@ fn native_command_prompt_receipt_is_not_acknowledged_as_command() {
     );
     assert_eq!(
         sdk.pending.pop_front(),
-        Some(Update::Failed(
+        Some(Update::InterruptFailed(
             "Interrupt needs the Harness bridge, which is not connected.".into()
         ))
     );
@@ -7762,7 +7762,7 @@ fn bridge_calls_never_block_when_the_plugin_stops_reading() {
     let updates: Vec<_> = sdk.pending.drain(..).collect();
     assert!(
             updates.iter().any(|update| matches!(update,
-                Update::Failed(message) if message.starts_with("Interrupt not sent: The Harness bridge is not accepting requests"))),
+                Update::InterruptFailed(message) if message.starts_with("Interrupt not sent: The Harness bridge is not accepting requests"))),
             "a full queue refuses later calls unsent: {updates:?}"
         );
     assert!(
@@ -7833,7 +7833,7 @@ fn bridge_write_failure_retires_the_bridge_once() {
     });
     let lost = position("bridge loss", &|update| *update == Update::Bridge(false));
     let interrupt = position("interrupt", &|update| {
-        matches!(update, Update::Failed(message)
+        matches!(update, Update::InterruptFailed(message)
                 if message == "Interrupt needs the Harness bridge, which is not connected.")
     });
     assert!(action < lost && models < lost && turns < lost && watch < lost);
@@ -7887,7 +7887,7 @@ fn an_oversized_bridge_line_retires_the_bridge_once() {
     assert!(
         updates
             .iter()
-            .any(|update| matches!(update, Update::Failed(message)
+            .any(|update| matches!(update, Update::InterruptFailed(message)
             if message == "Interrupt needs the Harness bridge, which is not connected."))
     );
     let mut rest = Vec::new();
@@ -7956,9 +7956,12 @@ fn retirement_separates_unsent_from_possibly_sent_calls() {
         updates.contains(&Update::Bridge(false))
     });
     assert_eq!(
-        count(&updates, |update| matches!(update, Update::Failed(message)
+        count(
+            &updates,
+            |update| matches!(update, Update::InterruptFailed(message)
                 if message.starts_with("Interrupt not confirmed")
-                    && message.ends_with("It may already have been applied."))),
+                    && message.ends_with("It may already have been applied."))
+        ),
         1,
         "a written interrupt stays uncertain: {updates:?}"
     );
@@ -8005,8 +8008,11 @@ fn partial_frame_is_uncertain_and_calls_behind_it_are_unsent() {
         "{updates:?}"
     );
     assert_eq!(
-        count(&updates, |update| matches!(update, Update::Failed(message)
-                if message.starts_with("Interrupt not sent:"))),
+        count(
+            &updates,
+            |update| matches!(update, Update::InterruptFailed(message)
+                if message.starts_with("Interrupt not sent:"))
+        ),
         1,
         "{updates:?}"
     );
@@ -8031,7 +8037,7 @@ fn expired_queued_call_is_never_written() {
     let updates = drain_poll(&mut sdk);
     assert_eq!(
         updates,
-        [Update::Failed(
+        [Update::InterruptFailed(
             "Interrupt not sent: Timed out before the Harness bridge accepted the request.".into()
         )]
     );
@@ -8158,7 +8164,7 @@ fn sdk_close_withdraws_queued_session_calls_before_reporting() {
     assert!(
         matches!(updates.as_slice(), [
                 Update::Rejected(steer),
-                Update::Failed(interrupt),
+                Update::InterruptFailed(interrupt),
                 Update::PermissionRejected(permission),
                 Update::Disconnected(_),
             ] if steer == unsent
@@ -8255,7 +8261,7 @@ fn full_queue_refuses_each_path_cleanly() {
     let updates: Vec<_> = sdk.pending.drain(..).collect();
     assert!(
         matches!(updates.as_slice(), [
-            Update::Failed(interrupt),
+            Update::InterruptFailed(interrupt),
             Update::PermissionRejected(permission),
             Update::Rejected(steer),
         ] if interrupt.starts_with("Interrupt not sent:")
@@ -8494,7 +8500,7 @@ fn bridge_disconnect_fails_every_pending_call() {
             "interrupt",
             updates.iter().any(|update| {
                 matches!(update,
-                    Update::Failed(message) if message.starts_with("Interrupt not confirmed")
+                    Update::InterruptFailed(message) if message.starts_with("Interrupt not confirmed")
                     && message.ends_with("It may already have been applied."))
             }),
         ),
@@ -8966,7 +8972,7 @@ fn timed_out_mutations_are_uncertain_and_not_retried() {
                      been applied; reopen /providers to check"
                     .into()
             ),
-            Update::Failed(
+            Update::InterruptFailed(
                 "Interrupt not confirmed: Timed out waiting for the Harness bridge. \
                      It may already have been applied."
                     .into()

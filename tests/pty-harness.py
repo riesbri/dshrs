@@ -421,7 +421,9 @@ def resume_interrupt(gate):
             "initial session did not persist by exact id")
 
     ready = root / "model-hanging"
-    override = [{"kind": "hang", "readyFile": str(ready)}, reply_entry("PTY_LIVE_AFTER_INTERRUPT")]
+    again = root / "model-hanging-again"
+    override = [{"kind": "hang", "readyFile": str(ready)}, {"kind": "hang", "readyFile": str(again)},
+                reply_entry("PTY_LIVE_AFTER_INTERRUPT")]
     with gate.open(root, "resume", resume=session, override=override) as tui:
         tui.shows("History restored from Harness")
         tui.shows("PTY_DURABLE_OLD_PROMPT")
@@ -434,7 +436,14 @@ def resume_interrupt(gate):
         tui.send("\x1b")  # Esc: interrupt the turn, not the Harness process.
         tui.shows("Interrupted.")
         tui.ready()
-        tui.line("PTY_NEW_LIVE_PROMPT")
+        tui.line("PTY_SECOND_TURN")
+        tui.wait(again.exists, "provider suspended again")
+        tui.send("PTY_NEW_")
+        tui.shows("PTY_NEW_")
+        tui.send("\x03")  # Ctrl+C: the same, and what was typed stays.
+        tui.wait(lambda: tui.text().count("Interrupted.") == 2, "the second interrupt")
+        tui.ready()
+        tui.line("LIVE_PROMPT")
         tui.shows("● PTY_LIVE_AFTER_INTERRUPT")
         tui.ready()
         require(tui.reply_count("SDK snapshot OK") == tui.reply_count("PTY_LIVE_AFTER_INTERRUPT") == 1,
@@ -641,6 +650,7 @@ def compact_auto(gate):
         require(text.count("✓ Context compacted") == 1 and "Compaction failed" not in text,
                 f"expected one automatic success notice\n{text}")
         require(f"› {draft}" in text, f"the draft typed during compaction was lost\n{text}")
+        tui.ready()  # Before the turn settles, Ctrl+C would interrupt it.
         tui.send("\x03")
         tui.wait(lambda: f"› {draft}" not in tui.text(), "draft cleared")
         tui.ready()
@@ -2565,7 +2575,8 @@ def completion(gate):
         tui.wait(lambda: "queued  PTY" not in tui.text(), "the queue rows leave with their prompts")
         rows = [line.strip("│ ›") for line in tui.text().splitlines() if line.startswith("│")]
         require(rows == ["PTY_QUEUED_ONE", "PTY_QUEUED_TWO", "typed"], f"recalled draft: {rows}")
-        tui.send("\x03")
+        # Ctrl+C would interrupt the turn: from the last line, delete each one.
+        tui.send("\x1b[B" * 3 + "\x05" + "\x15" * 6)
         tui.shows("Enter queue")
         tui.line("/enter steer")
         tui.shows("Enter steers the running turn")

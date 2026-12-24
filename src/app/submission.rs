@@ -1,6 +1,6 @@
 //! Submitting the draft: attachments, prompt history and admission outcomes.
 
-use super::{App, Connection, Effect, HISTORY, TOAST, Tone};
+use super::{App, Connection, Effect, HISTORY, Tone};
 use crate::{
     attachments::{self, Image},
     commands::{self, Command},
@@ -116,13 +116,10 @@ impl App {
         if key.kind != KeyEventKind::Press {
             return None;
         }
-        let armed = self.quit_armed.take().is_some_and(|at| now < at + TOAST);
-        if armed || self.connection == Connection::Lost {
+        if self.connection == Connection::Lost {
             return Some(Effect::Quit);
         }
-        self.quit_armed = Some(now);
-        self.notify("Press ctrl+d again to quit", Tone::Warning);
-        None
+        self.quit_key("ctrl+d", now)
     }
 
     /// Clears the draft and keeps it in prompt history, where Up finds it.

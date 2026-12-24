@@ -46,8 +46,8 @@ pub const SHORTCUTS: [(&str, &str); 22] = [
         "ctrl+w · ctrl+u · ctrl+k",
         "delete word · to line start · to line end",
     ),
-    ("esc", "close dialog · press twice to clear prompt"),
-    ("ctrl+c", "copy selection · clear prompt · twice to quit"),
+    ("esc", "interrupt · close dialog · twice to clear prompt"),
+    ("ctrl+c", "copy · interrupt · clear prompt · twice to quit"),
     ("ctrl+d", "delete next · press twice to quit"),
 ];
 
