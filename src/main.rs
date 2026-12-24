@@ -886,8 +886,9 @@ fn run(
         if applied {
             redraw = true;
             herdr_dirty = true;
-            save_prompts(prompts, app);
         }
+        // Prompts Harness just took, and commands run by the last key.
+        save_prompts(prompts, app);
         // Not before: two Harnesses booting at once would slow this one down.
         if app.connection == app::Connection::Ready
             && let Some(spare) = spare.take()

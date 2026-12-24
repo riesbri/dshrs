@@ -186,6 +186,8 @@ def prompt_history(home):
     tui.shows("Allow bash?")
     tui.send("\x1b")
     tui.wait(lambda: "Allow bash?" not in tui.text(), "the approval to close")
+    tui.send("/enter queue\r")
+    tui.shows("Enter queues")
     tui.send("never sent")
     tui.shows("never sent")
     tui.close()
@@ -194,11 +196,13 @@ def prompt_history(home):
     tui.shows("ready")
     assert "clean up" not in tui.text(), tui.text()
     tui.send("\x1b[A")
+    tui.shows("› /enter queue")
+    tui.send("\x1b[A")
     tui.shows("› clean up")
     tui.close()
     saved, = Path(home).rglob("prompts/*.jsonl")
     assert saved.stat().st_mode & 0o777 == 0o600
-    assert [json.loads(line)["text"] for line in saved.read_text().splitlines()] == ["clean up"]
+    assert [json.loads(line)["text"] for line in saved.read_text().splitlines()] == ["clean up", "/enter queue"]
 
 
 for case in (approvals, edit_approval, editor, suspend, preferences, prompt_history):

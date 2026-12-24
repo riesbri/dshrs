@@ -97,7 +97,7 @@ impl App {
             );
             return None;
         }
-        self.drop_command();
+        self.drop_command(command);
         match command {
             Command::Find => self.open_find(&argument),
             Command::Help => self.modal = Some(Modal::Help),

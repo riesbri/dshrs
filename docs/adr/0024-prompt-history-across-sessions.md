@@ -10,7 +10,7 @@
 
 dshrs saves sent prompts in its own state directory, one file per launch directory.
 
-- **Saved:** prompts and Harness commands that Harness accepted, with their pasted blocks. Not saved: cleared drafts, commands dshrs runs itself, and prompts over 1 MiB.
+- **Saved:** prompts and commands that Harness accepted or dshrs ran, with their pasted blocks. Not saved: cleared drafts, refused commands, `/quit`, and prompts over 1 MiB.
 - **Order:** this session's prompts come first on ↑, then earlier ones from the same launch directory. Other directories' prompts never appear.
 - **Private:** the folder is `0700` and the files `0600`. Prompts never reach logs or diagnostics.
 - **Bounded:** history shows 100 prompts. A file over 4 MiB is trimmed to its newest 100, at most about 2 MiB.

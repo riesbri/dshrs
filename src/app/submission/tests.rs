@@ -621,3 +621,39 @@ fn a_resumed_sessions_prompts_come_first_and_only_once() {
     assert!(app.history[1].is_known(), "it keeps its block");
     assert!(app.take_unsaved_prompts().is_empty());
 }
+
+#[test]
+fn history_keeps_the_commands_dshrs_runs() {
+    let mut app = app();
+    type_text(&mut app, "/enter queue");
+    press(&mut app, KeyCode::Enter);
+    // The menu completes a partial name; history gets the whole one.
+    type_text(&mut app, "/stat");
+    press(&mut app, KeyCode::Enter);
+    // Refused: it stays in the prompt instead.
+    type_text(&mut app, "/enter sideways");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.draft.text(), "/enter sideways");
+    app.draft.clear();
+    type_text(&mut app, "/quit");
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(Effect::Quit));
+    assert_eq!(app.history, ["/enter queue", "/status"]);
+    assert_eq!(app.take_unsaved_prompts(), ["/enter queue", "/status"]);
+}
+
+#[test]
+fn a_command_over_a_history_entry_is_kept_and_the_draft_returns() {
+    let mut app = app();
+    say(&mut app, "sent");
+    app.apply(Update::Running(false));
+    type_text(&mut app, "draft");
+    press(&mut app, KeyCode::Up);
+    control(&mut app, 'u');
+    type_text(&mut app, "/enter steer");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.draft.text(), "draft");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "/enter steer");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.draft.text(), "draft");
+}

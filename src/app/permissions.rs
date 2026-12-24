@@ -2,6 +2,7 @@
 
 use super::{App, Connection, Effect, InfoFor, Tone};
 use crate::{
+    commands::Command,
     display::safe_text,
     modal::{Modal, PickerKind},
     picker::{Item, Picker},
@@ -341,7 +342,7 @@ impl App {
             return;
         };
         if self.draft.text() == origin {
-            self.drop_command();
+            self.drop_command(Command::Permission);
         }
     }
 

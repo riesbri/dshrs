@@ -158,13 +158,25 @@ impl App {
     }
 
     /// A command typed over a history entry is done with: the draft that the
-    /// entry replaced comes back, or the prompt is left empty.
-    pub(super) fn drop_command(&mut self) {
-        self.draft.clear();
+    /// entry replaced comes back, or the prompt is left empty. History keeps
+    /// the command, unless a click ran it or it quits.
+    pub(super) fn drop_command(&mut self, command: Command) {
+        let typed = std::mem::take(&mut self.draft);
         if let Some(browsing) = self.browsing.take() {
             self.draft = browsing.saved;
         }
         self.popup = 0;
+        if typed.is_empty() || command == Command::Quit {
+            return;
+        }
+        // The menu runs a command from the first letters of its name.
+        let whole = commands::exact(typed.text()).is_some_and(|input| input.command == command);
+        let text = if whole {
+            typed.text().trim()
+        } else {
+            command.name()
+        };
+        self.remember_sent(Prompt::new(text.to_owned(), Shape::default()));
     }
 
     /// Esc on the slash menu. An edited history entry keeps the command.
@@ -392,7 +404,7 @@ impl App {
         std::mem::take(&mut self.unsaved_prompts)
     }
 
-    /// Harness took the prompt: later sessions can recall it too.
+    /// The prompt was sent, or the command run: later sessions can recall it too.
     fn remember_sent(&mut self, prompt: Prompt) {
         let repeated = self
             .past
