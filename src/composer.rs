@@ -78,10 +78,10 @@ pub struct Composer {
     last_edit: Option<(Edit, usize, usize)>,
 }
 
-/// What a collapsed paste's marker shows, fixed when the paste is inserted.
-/// A collapsed range's text never changes: insertions only shift it, and any
-/// removal that touches it drops it whole, so the line count stays exact
-/// without rescanning the payload on every layout.
+/// What a collapsed paste's marker shows. Only `replace_block` changes a
+/// collapsed range's text, and counts its lines again: insertions shift the
+/// range, and any removal that touches it drops it whole. So the line count
+/// stays exact without rescanning the payload on every layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Paste {
     id: usize,
