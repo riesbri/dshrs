@@ -66,16 +66,17 @@ impl LiveTool {
 }
 
 /// Where the first row of `text` ends when it does not fit in `width`: after
-/// its last whole word, or inside a word wider than the row.
+/// its last whole word, or inside a word wider than the row. A row has at
+/// least one character, even one wider than it.
 fn row_end(text: &str, width: usize) -> Option<usize> {
     let (mut used, mut word) = (0, 0);
     for (at, grapheme) in text.grapheme_indices(true) {
         used += grapheme.width();
         if used > width {
-            return Some(if word > 0 {
-                word
-            } else {
-                at.max(grapheme.len())
+            return Some(match (word, at) {
+                (0, 0) => grapheme.len(),
+                (0, at) => at,
+                (word, _) => word,
             });
         }
         if grapheme.chars().all(char::is_whitespace) {
@@ -116,9 +117,10 @@ impl Live {
         loop {
             let rest = &text[start.min(text.len())..];
             start += rest.len() - rest.trim_start().len();
-            match row_end(rest.trim_start(), width) {
-                Some(end) => start += end,
-                None => break,
+            let rest = rest.trim_start();
+            match row_end(rest, width) {
+                Some(end) if end < rest.len() => start += end,
+                _ => break,
             }
         }
         self.row = (width, start);
@@ -176,6 +178,23 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thought_row_never_ends_inside_a_character() {
+        let family = "👩\u{200d}👩\u{200d}👧";
+        for (text, width, row) in [
+            ("a漢", 2, "漢".to_owned()),
+            ("aa漢", 3, "漢".to_owned()),
+            (&format!("a{family}"), 2, family.to_owned()),
+            (&format!("{family}{family}"), 3, family.to_owned()),
+            // Wider than the row on its own: shown rather than nothing.
+            ("漢字", 1, "字".to_owned()),
+        ] {
+            let mut live = Live::default();
+            live.push(Stream::Reasoning(text.into()));
+            assert_eq!(live.thought_row(width), row, "{text:?} at {width}");
+        }
+    }
 
     #[test]
     fn the_thought_row_is_the_same_however_the_text_arrives() {
