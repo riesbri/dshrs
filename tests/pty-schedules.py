@@ -97,6 +97,8 @@ def run(binary):
             tui.shows("Scheduled run: Check the two pull requests.", "Nothing new.", "● ready")
             view.snap(tui, "transcript")
             tui.send("/work" + ENTER)
+            tui.shows("Toggle subagents", "Dashboard")
+            tui.send("\x1b[B" + ENTER)
             tui.shows("SCHEDULES", "Watch both PRs · in 4m", "every 5 minutes, 24 times")
             view.snap(tui, "overview")
             tui.send(ENTER)

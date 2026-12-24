@@ -77,6 +77,8 @@ pub enum Target {
     /// Press the key a hint names.
     Key(KeyEvent),
     Open(Chip),
+    /// Open a row of the subagent list under the prompt, by its Work key.
+    Agent(String),
     Link(String),
 }
 
@@ -244,7 +246,7 @@ impl Mouse {
                 .filter_map(|(area, target)| match target {
                     Target::Row { index, id } => Some((*area, *index, *id)),
                     Target::Key(_) => Some((*area, usize::MAX, 0)),
-                    Target::Open(_) | Target::Link(_) => None,
+                    Target::Open(_) | Target::Agent(_) | Target::Link(_) => None,
                 })
                 .collect();
             let look = id((decision, choices));
@@ -269,7 +271,11 @@ impl Mouse {
         if let Some((area, target)) = self.pointer.and_then(|at| self.find(at)) {
             let t = crate::theme::get();
             let style = match target {
-                Target::Row { .. } | Target::Link(_) if !t.reverse_selection() => t.band(),
+                Target::Row { .. } | Target::Agent(_) | Target::Link(_)
+                    if !t.reverse_selection() =>
+                {
+                    t.band()
+                }
                 Target::Link(_) => Style::default().add_modifier(Modifier::BOLD),
                 _ => Style::default().add_modifier(Modifier::UNDERLINED),
             };

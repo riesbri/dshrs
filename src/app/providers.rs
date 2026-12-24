@@ -15,7 +15,6 @@ use crate::{
         SignInOutcome,
     },
     whale::Whale,
-    work::model::WorkSummary,
 };
 use crossterm::event::KeyEvent;
 
@@ -518,7 +517,7 @@ impl App {
         if let Some(Modal::Work(ui)) = &mut self.modal {
             ui.disconnect();
         }
-        self.work_summary = WorkSummary::default();
+        self.reset_work();
     }
 
     pub(super) fn cancel_sign_in(&mut self, attempt: u64) -> Option<Effect> {

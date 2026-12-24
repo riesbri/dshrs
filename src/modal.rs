@@ -276,6 +276,7 @@ pub enum PickerKind {
     Models,
     Context,
     Cache,
+    Work,
     Efforts,
     ThinkingModes,
     DisplayModes,

@@ -12,7 +12,6 @@ use crate::{
     transport::{Control, ModelChange},
     voice,
 };
-use std::time::Instant;
 
 impl App {
     pub(super) fn run(&mut self, command: Command) -> Option<Effect> {
@@ -207,7 +206,7 @@ impl App {
             }
             Command::Turns => return self.open_review(Review::turns()),
             Command::Older => return self.open_review(Review::older(self.older_anchor)),
-            Command::Work => return self.open_work(Instant::now()),
+            Command::Work => self.open_work_picker(),
             Command::Sessions if !argument.is_empty() => {
                 return self.open_review(Review::search(argument));
             }

@@ -30,8 +30,9 @@ Timers are deadlines, computed each turn and passed to the wait. With none activ
 | Time of a streaming thought or a running call, each second (`App::next_second`) | its row is in view and wide enough to show it, and no dialog or decision is open |
 | Page glide or wheel burst (8 ms), token count catch-up (16 ms) | the view is still moving |
 | Work spinner (120 ms) and clocks (1 s) | the dashboard shows one |
+| Times in the subagent list, each second, or each minute from an hour on (`AgentList::render`) | the list shows them and no dialog or decision is open |
 | Toasts and confirmations (`App::deadline`) | one is visible or pending |
-| Work refresh and retry (`WorkUi::deadline`) | a refresh is due |
+| Work refresh and retry (`WorkUi::deadline`, `AgentList::deadline`) | a refresh is due |
 | Voice hold (350 ms) | Space is held |
 | Selection auto-scroll (60 ms) | a drag is at the edge |
 | Approval input idle (20 ms) | an approval is visible but not armed |

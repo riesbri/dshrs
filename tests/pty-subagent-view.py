@@ -13,12 +13,13 @@ import re
 import sys
 import tempfile
 import threading
+import time
 
 import fake_clipboard  # noqa: F401
 import pexpect
 import pyte
 
-ENTER, ESC = "\r", "\x1b"
+ENTER, ESC, DOWN = "\r", "\x1b", "\x1b[B"
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -78,7 +79,9 @@ class Terminal:
         return "\n".join(line.rstrip() for line in self.screen.display)
 
     def shows(self, *wanted, absent=()):
-        for _ in range(200):
+        # Time, not reads: an animation can fill any number of them.
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
             text = self.text()
             if all(part in text for part in wanted) and not any(part in text for part in absent):
                 return text
@@ -134,7 +137,26 @@ def run(binary):
             tui.shows("● ready", "Type a message")
             tui.send("ROLE:root go" + ENTER)
             tui.shows("Subagent", "scout", "critic")
+            # The list under the prompt: Down enters it, Enter opens one.
+            listed = tui.shows("  scout   ", "  critic  ", "↓ 2 subagents").splitlines()
+            prompt = next(i for i, line in enumerate(listed) if "╰" in line)
+            assert any("  scout " in line for line in listed[prompt + 1:]), "\n".join(listed)
+            footer = next(i for i, line in enumerate(listed) if "● ready" in line or "↓ 2 subagents" in line)
+            assert footer == prompt + 1, "\n".join(listed)
+            snap(tui, "list")
+            tui.send(DOWN)
+            tui.shows("Enter open", "Esc prompt")
+            assert re.search("› (scout|critic)", tui.text()), tui.text()
+            snap(tui, "list-focused")
+            tui.send(ENTER)
+            tui.shows("of 2 · ", "● running", "esc back")
+            tui.send(ESC)
+            tui.shows("↑↓ select", absent=("SUBAGENTS",))
+            tui.send(ESC)
+            tui.shows("↓ 2 subagents", absent=("› scout", "› critic"))
             tui.send("/work" + ENTER)
+            tui.shows("Toggle subagents", "Dashboard")
+            tui.send(DOWN + ENTER)
             tui.shows("SUBAGENTS", "scout", "critic")
             tui.send(ENTER)
             if "· critic" in tui.shows("of 2 · "):
@@ -159,6 +181,8 @@ def run(binary):
             Model.release["critic"].set()
             tui.shows("● ready", "All right.")
             tui.send("/work" + ENTER)
+            tui.shows("Toggle subagents", "Dashboard")
+            tui.send(DOWN + ENTER)
             tui.shows("OTHER SUBAGENTS", "critic · finished")
             tui.send(ENTER)
             tui.shows("of 2 · ", "is done.")

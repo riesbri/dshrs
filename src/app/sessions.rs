@@ -15,7 +15,6 @@ use crate::{
         SessionEntry,
     },
     whale::Whale,
-    work::model::WorkSummary,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::Instant;
@@ -956,7 +955,7 @@ impl App {
         self.files.answered = None;
         self.files.files.clear();
         self.recalling = None;
-        self.work_summary = WorkSummary::default();
+        self.reset_work();
         if matches!(self.modal, Some(Modal::Work(_))) {
             // The old watch dies with the old attachment in the transport.
             self.modal = None;

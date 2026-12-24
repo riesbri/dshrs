@@ -279,7 +279,7 @@ test('subagent epochs stay keyed by runId and only resolved local agents get act
   )
 
   assert.deepEqual((await bridge.call('work/interrupt', { sessionId: 's', runId: 'run-ext' })).result, {
-    sessionId: 's', runId: 'run-ext', status: 'requested', message: 'Interrupt requested.',
+    sessionId: 's', runId: 'run-ext', status: 'requested', message: 'Stopping · the main agent will be told.',
   })
   assert.deepEqual(interrupted, [['exec', { kind: 'user' }]])
   assert.equal((await bridge.call('work/interrupt', { sessionId: 's', runId: 'run-missing' })).result.status, 'unsupported')

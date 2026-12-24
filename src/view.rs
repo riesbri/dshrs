@@ -10,6 +10,7 @@ use crate::{
     transcript::truncate,
     transport::ModelChange,
     viewport::Geometry,
+    work::model::WorkCounts,
 };
 use ratatui::{
     Frame,
@@ -39,6 +40,8 @@ const PENDING_STEER_MIN_TEXT: usize = 6;
 /// ending never changes the transcript page. The status line owns the row
 /// whenever it has something to show; the divider borrows it when free.
 const ACTIVITY_ROWS: u16 = 1;
+/// Transcript rows the subagent list leaves on a short terminal.
+const AGENTS_MIN_TRANSCRIPT: u16 = 4;
 /// Terminals at least this tall leave a blank row under the transcript.
 const TRANSCRIPT_GAP_HEIGHT: u16 = 20;
 
@@ -142,6 +145,7 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
     let help = matches!(app.modal, Some(crate::modal::Modal::Help));
     if let Some(interaction) = app.interactions.front() {
         app.composer_selection.invalidate();
+        app.agent_list.hide();
         let min_panel = if interaction.is_approval() { 5 } else { 3 };
         let height = interaction
             .height(area.width)
@@ -198,6 +202,10 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
         .saturating_add(chips)
         .saturating_add(voice_rows)
         .saturating_add(find_rows);
+    let agents = app
+        .agent_list
+        .height(area.height.saturating_sub(fixed + AGENTS_MIN_TRANSCRIPT));
+    let fixed = fixed.saturating_add(agents);
     // The inspection panel takes its rows from the transcript viewport, never
     // from the composer or footer; on very short terminals the transcript
     // yields first and the panel falls back to fewer framed/compact rows.
@@ -241,6 +249,9 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
         Constraint::Length(rows as u16 + 2),
         Constraint::Length(1),
     ]);
+    if agents > 0 {
+        constraints.push(Constraint::Length(agents));
+    }
     let areas = Layout::vertical(constraints).split(area);
     let mut next = areas.iter().copied();
     let history = next.next().unwrap_or_default();
@@ -257,6 +268,11 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
     };
     let [activity, queue, staged, voice, find_area, composer, footer] =
         std::array::from_fn(|_| next.next().unwrap_or_default());
+    let agents_area = if agents > 0 {
+        next.next().unwrap_or(empty)
+    } else {
+        empty
+    };
     let page = transcript_page(history, area.height);
     let pulsing = transcript(app, frame, page, now, pulse);
     pending_steers(app, frame, steer_area);
@@ -294,6 +310,11 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
         prompt_state,
         suggestions.is_empty(),
     );
+    if let Some(next) = app.agent_list.render(frame, agents_area, now)
+        && app.modal.is_none()
+    {
+        activity_frames.at(next);
+    }
     let mut footer_text = Default::default();
     let mut footer_tokens = footer_line(
         app,
@@ -766,6 +787,16 @@ fn activity_clock_step_ms(elapsed: Duration) -> u64 {
     }
 }
 
+/// The key that stops what runs. In the subagent list, Esc only returns to
+/// the prompt.
+fn stop_key(app: &App) -> &'static str {
+    if app.agent_list.focused() {
+        "Ctrl+C"
+    } else {
+        "Esc"
+    }
+}
+
 /// Draws the status line and returns its animation hints. `None` leaves the
 /// row available for the divider.
 fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Option<ActivityFrames> {
@@ -906,9 +937,9 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
             }
             detail(&mut spans, format_duration(elapsed_ms as u64));
             if !has_nav && app.running && app.bridge && !app.stopping {
-                detail(&mut spans, "Esc interrupt".into());
+                detail(&mut spans, format!("{} interrupt", stop_key(app)));
             } else if !has_nav && app.shell_running() && !app.shell_stopping() {
-                detail(&mut spans, "Esc stop".into());
+                detail(&mut spans, format!("{} stop", stop_key(app)));
             } else if !has_nav && app.cancellable_compaction().is_some() {
                 detail(&mut spans, "Esc cancel".into());
             }
@@ -1340,7 +1371,8 @@ fn composer_box(
     };
     let flashing = app.reasoning_flash.is_some();
     // The composer has the keyboard: a bright border.
-    let active = ready && app.find.is_none() && !app.viewport.showing_history();
+    let active =
+        ready && app.find.is_none() && !app.agent_list.focused() && !app.viewport.showing_history();
     let label = composer_label(app, area.width);
     let shell = app.shell_draft();
     let route_title = match &app.effort {
@@ -1504,6 +1536,7 @@ fn composer_box(
     frame.render_widget(Paragraph::new(lines), inner);
     if app.modal.is_none()
         && app.find.is_none()
+        && !app.agent_list.focused()
         && inner.height > 0
         && (start == caret_top || (start..start + page).contains(&layout.cursor.0))
     {
@@ -1575,22 +1608,38 @@ fn footer_line(
     // can outlive its roster.
     let work_style = t.accent().add_modifier(Modifier::BOLD);
     let mut compact_work = None;
-    if let Some(counts) = app.work_summary.counts.label() {
+    // What the list below shows is named once, by the hint that enters it.
+    let mut counts = app.work_summary.counts;
+    let mut listed = None;
+    if app.agent_list.visible() {
+        let unlisted = WorkCounts {
+            subagents: 0,
+            workflows: 0,
+            ..counts
+        };
+        listed = WorkCounts {
+            jobs: 0,
+            schedules: 0,
+            ..std::mem::replace(&mut counts, unlisted)
+        }
+        .label();
+    }
+    if let Some(label) = counts.label() {
         let marker = if left.is_empty() { "◆ " } else { " ◆ " };
         let shown = 2
             + left.iter().map(|span| span.content.width()).sum::<usize>()
             + marker.width()
-            + counts.width();
+            + label.width();
         if width >= 56 && shown <= width {
             left.push(Span::styled(marker, t.accent()));
-            left.push(Span::styled(counts, work_style));
+            left.push(Span::styled(label, work_style));
             if width >= 78 && shown + " · /work".width() <= width {
                 left.push(Span::styled(" · /work", t.subdued()));
             }
         } else {
             // Placed after the right side is fitted, so it can never
             // displace connection state, context, permission, cwd or tokens.
-            let total = app.work_summary.counts.total();
+            let total = counts.total();
             compact_work = Some((left.len(), marker, total.to_string()));
         }
     }
@@ -1650,12 +1699,17 @@ fn footer_line(
             };
             let mut used = prefix;
             let mut gap = separator;
+            let focused = app.agent_list.focused() && !completing;
+            let listed = listed.as_deref().filter(|_| !focused && !completing);
             for (key, action) in [
-                ("Enter", enter),
-                ("?", Some("shortcuts")),
+                ("↑↓", focused.then_some("select")),
+                ("Enter", if focused { Some("open") } else { enter }),
+                ("Esc", focused.then_some("prompt")),
+                ("↓", listed),
+                ("?", (!focused).then_some("shortcuts")),
                 (
                     "Ctrl+P",
-                    (!app.draft.collapsed_pastes().is_empty()).then_some("edit paste"),
+                    (!focused && !app.draft.collapsed_pastes().is_empty()).then_some("edit paste"),
                 ),
             ] {
                 let Some(action) = action else { continue };
@@ -1760,6 +1814,12 @@ fn footer_line(
         let chip = match &*span.content {
             _ if span.style == work_style => Chip::Work,
             " shortcuts" => Chip::Shortcuts,
+            text if listed
+                .as_deref()
+                .is_some_and(|label| text.trim_start() == label) =>
+            {
+                Chip::Work
+            }
             _ => return None,
         };
         Some((index, false, chip))

@@ -5,6 +5,7 @@
 //! and a bounded observation of one job's output.
 
 use super::conversation::{Conversation, Target};
+use super::list::AgentList;
 use super::model::{
     ActionStatus, JobItem, JobOutput, JobState, OutputChannel, OutputChunk, SubagentItem, WorkCall,
     WorkDetail, WorkEvent, WorkKey, WorkKind, WorkSnapshot, WorkSummary, WorkflowMember,
@@ -16,6 +17,8 @@ use std::time::{Duration, Instant};
 
 mod render;
 mod schedules;
+
+pub(super) use render::flat;
 
 const STOP_WINDOW: Duration = Duration::from_secs(3);
 /// Minimum quiet time between the arming `k` and a confirming `k`.
@@ -38,7 +41,7 @@ const JOB_MAX_LINES: usize = 2_000;
 /// Process-wide request identity. A dashboard can be closed and reopened while
 /// a bridge reply is still in flight; starting every instance at 0 would let a
 /// stale reply consume a new request with the same local number.
-fn next_request_id() -> u64 {
+pub(super) fn next_request_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed) + 1
 }
@@ -80,19 +83,25 @@ struct ArmedStop {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-struct Clock {
+pub(super) struct Clock {
     base_ms: u64,
     at: Option<Instant>,
 }
 
 impl Clock {
-    fn set(&mut self, now_ms: u64, at: Instant) {
+    pub(super) fn set(&mut self, now_ms: u64, at: Instant) {
         self.base_ms = now_ms;
         self.at = Some(at);
     }
 
     fn now_ms(self) -> u64 {
-        let elapsed = self.at.map_or(0, |at| at.elapsed().as_millis() as u64);
+        self.ms_at(Instant::now())
+    }
+
+    pub(super) fn ms_at(self, now: Instant) -> u64 {
+        let elapsed = self
+            .at
+            .map_or(0, |at| now.saturating_duration_since(at).as_millis() as u64);
         self.base_ms.saturating_add(elapsed)
     }
 }
@@ -298,6 +307,9 @@ pub struct WorkUi {
     clock: Clock,
     opened_at: Instant,
     stages: Vec<StageFrame>,
+    /// The stage over the overview was opened from outside the dashboard, so
+    /// Esc there closes Work.
+    direct: bool,
     pending_snapshot: Option<Pending>,
     pending_detail: Option<PendingDetail>,
     pending_action: Option<Pending>,
@@ -340,6 +352,7 @@ impl WorkUi {
             clock: Clock::default(),
             opened_at: now,
             stages: vec![StageFrame::new(Stage::Overview)],
+            direct: false,
             pending_snapshot: None,
             pending_detail: None,
             pending_action: None,
@@ -1008,6 +1021,7 @@ impl WorkUi {
             self.close_conversation();
         }
         self.stages.pop();
+        self.direct &= self.stages.len() > 1;
         self.last_k_at = None;
         self.detail = None;
         self.pending_detail = None;
@@ -1021,9 +1035,30 @@ impl WorkUi {
         self.follow_conversation(target);
     }
 
-    /// Opens Work on one subagent's conversation.
-    pub fn show_conversation(&mut self, target: Target, now: Instant) {
+    /// Opens Work on one subagent's conversation; `direct` as it was before.
+    pub fn show_conversation(&mut self, target: Target, direct: bool, now: Instant) {
         self.open_conversation(target, now);
+        self.direct = direct;
+    }
+
+    /// Whether Esc leaves Work from the stage over the overview.
+    pub fn direct(&self) -> bool {
+        self.direct
+    }
+
+    /// Opens row `key` of the list under the prompt as Enter does here, from
+    /// the roster the list already has.
+    pub fn open_listed(&mut self, list: &AgentList, key: &str, now: Instant) {
+        let Some((snapshot, clock)) = list.roster() else {
+            return;
+        };
+        self.snapshot = Some(snapshot.clone());
+        self.clock = clock;
+        self.state = self.state_from_snapshot();
+        self.overview_order = overview_keys(snapshot);
+        self.top_mut().selected = Some(key.to_owned());
+        self.inspect(now);
+        self.direct = self.stages.len() > 1;
     }
 
     /// The subagent whose conversation is open, also under its facts.
@@ -1219,7 +1254,7 @@ impl WorkUi {
             None
         };
         if key.code == KeyCode::Esc || (control && key.code == KeyCode::Char('c')) {
-            if self.stages.len() <= 1 {
+            if self.stages.len() <= 1 || (self.direct && self.stages.len() == 2) {
                 return Action::Close;
             }
             self.pop(now);
@@ -1593,7 +1628,7 @@ impl WorkUi {
         };
         if !item.interruptible {
             self.notify(
-                "This subagent cannot be interrupted here.",
+                "This subagent cannot be stopped here.",
                 NoticeTone::Warning,
                 now,
             );

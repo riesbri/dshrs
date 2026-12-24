@@ -110,6 +110,7 @@ impl App {
                 // These scroll, or move a short list's selection, by key.
                 None => return self.handle_key_with_voice(arrow, now).is_none(),
             },
+            None if self.agent_list.contains(x, y) && self.agent_list.wheel(down) => {}
             None if self.mouse.over_surface(x, y) => {
                 let last = self.suggestions().len().saturating_sub(1);
                 self.popup = if down {
@@ -137,6 +138,10 @@ impl App {
         match target {
             Target::Link(url) => Some(Effect::OpenLink(url)),
             Target::Open(chip) => self.open_chip(chip, now),
+            Target::Agent(key) => {
+                self.open_agent(&key, now);
+                None
+            }
             Target::Key(key) if !self.interactions.is_empty() => self.interaction_key(key),
             Target::Key(key) => {
                 let effect = self.handle_key_with_voice(key, now);
@@ -174,6 +179,7 @@ impl App {
             }
             Chip::Context => return self.open_context_dashboard(),
             Chip::Cache => return self.open_cache_dashboard(),
+            Chip::Work => return self.open_work(now),
             Chip::Permissions => {
                 let effect = self.open_permissions(None);
                 if matches!(self.picker_kind(), Some(PickerKind::Permissions { .. })) {
@@ -185,7 +191,6 @@ impl App {
             Chip::Model => Command::Model,
             Chip::Reasoning => Command::Reasoning,
             Chip::Usage => Command::Usage,
-            Chip::Work => Command::Work,
             Chip::Shortcuts => Command::Help,
         };
         let draft = std::mem::take(&mut self.draft);
@@ -369,6 +374,9 @@ impl App {
 
     /// The presented region under this press owns the whole gesture.
     pub fn mouse_down_at(&mut self, x: u16, y: u16, now: Instant) -> bool {
+        if self.modal.is_none() && !self.agent_list.contains(x, y) {
+            self.agent_list.unfocus();
+        }
         if !self.mouse.down(x, y, now) {
             self.cancel_selection();
             return false;

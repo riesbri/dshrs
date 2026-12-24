@@ -2032,7 +2032,7 @@ class WorkTracker {
     }
     const mode = this.discovered.get(epoch.id)?.mode
     if (mode !== 'continuable' && mode !== 'external') {
-      return result('unsupported', 'This subagent cannot be interrupted here.')
+      return result('unsupported', 'This subagent cannot be stopped here.')
     }
     const subagents = this.service('subagents')
     if (subagents === undefined || typeof subagents.interrupt !== 'function') {
@@ -2040,9 +2040,12 @@ class WorkTracker {
     }
     try {
       subagents.interrupt(epoch.id, { kind: 'user' })
-      return result('requested', 'Interrupt requested.')
+      // Harness reports the end to whoever started it: the main agent, or a
+      // workflow's script.
+      const told = this.membershipOf(epoch.id, runId) === undefined
+      return result('requested', told ? 'Stopping · the main agent will be told.' : 'Stopping.')
     } catch (error) {
-      return result('failed', workText(`Interrupt failed: ${String(error?.message ?? error)}`))
+      return result('failed', workText(`Could not stop the subagent: ${String(error?.message ?? error)}`))
     }
   }
 

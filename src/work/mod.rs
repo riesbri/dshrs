@@ -5,5 +5,6 @@
 //! correlates, and draws them.
 
 pub mod conversation;
+pub mod list;
 pub mod model;
 pub mod ui;

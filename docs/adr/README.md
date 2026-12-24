@@ -23,3 +23,4 @@ Decisions that are durable, not obvious and expensive to reverse. Numbers are no
 - 0024 [Prompt history across sessions](0024-prompt-history-across-sessions.md)
 - 0025 [Workflows follow the subagent limit](0025-workflows-follow-subagent-limit.md)
 - 0026 [Shell mode runs commands without asking the model](0026-shell-mode.md)
+- 0027 [Running subagents under the prompt](0027-running-subagents-under-the-prompt.md)

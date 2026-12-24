@@ -2345,6 +2345,8 @@ def work_dashboard(gate):
         # Agent, so the footer's cheap summary observes it before /work opens.
         tui.wait(lambda: "1 job" in tui.text(), "footer work summary")
         tui.line("/work")
+        tui.shows("Toggle subagents")
+        tui.send("\x1b[B\r")
         tui.shows("JOBS")
         tui.shows("cargo test --work-fixture")
         tui.send("\r")
@@ -2366,6 +2368,8 @@ def work_dashboard(gate):
         # Work is transient: reopening observes a fresh snapshot, and Ctrl-C
         # closes it rather than interrupting any parent activity.
         tui.line("/work")
+        tui.shows("Toggle subagents")
+        tui.send("\x1b[B\r")
         tui.shows("No active workflows, subagents, jobs or schedules.")
         tui.send("\x03")
         tui.ready()

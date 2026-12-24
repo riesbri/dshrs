@@ -51,6 +51,12 @@ pub(crate) fn format_duration(ms: u64) -> String {
     }
 }
 
+/// Milliseconds until [`format_duration`] shows something else.
+pub fn next_change(ms: u64) -> u64 {
+    let step = if ms < 3_600_000 { 1_000 } else { 60_000 };
+    step - ms % step
+}
+
 /// `48s`, once there is a whole second to show.
 pub fn whole_seconds(elapsed: Duration) -> Option<String> {
     (elapsed >= Duration::from_secs(1)).then(|| format_duration(elapsed.as_millis() as u64))
