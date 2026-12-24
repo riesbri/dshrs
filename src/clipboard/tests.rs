@@ -98,21 +98,48 @@ fn an_endless_clipboard_is_cut_off() {
 
 #[test]
 fn a_silent_clipboard_owner_is_ended_with_its_children() {
+    let started = Instant::now();
+    let silent = |_: &Path| Ok(sh("sleep 30; true"));
     for (image, command) in [
         (
             no_image as fn(&Path) -> io::Result<Command>,
             (|| sh("sleep 30; true")) as fn() -> Command,
         ),
-        (|_| Ok(sh("sleep 30; true")), || sh("printf late")),
+        (silent, || sh("exit 1")),
     ] {
-        let started = Instant::now();
         let reader = Reader {
             timeout: Duration::from_millis(200),
             ..reader(image, command)
         };
         assert_eq!(text(reader.read(true)).unwrap_err(), SILENT);
-        assert!(started.elapsed() < Duration::from_secs(8));
     }
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn text_is_read_when_the_image_cannot_be() {
+    // The image uses up its own time, not the text's.
+    let silent = Reader {
+        timeout: Duration::from_secs(2),
+        ..reader(|_| Ok(sh("sleep 30; true")), || sh("printf words"))
+    };
+    assert_eq!(text(silent.read(true)).unwrap(), "words");
+    let broken = reader(|_| Err(io::Error::other("no space")), || sh("printf words"));
+    assert_eq!(text(broken.read(true)).unwrap(), "words");
+    let broken = reader(|_| Err(io::Error::other("no space")), || sh("exit 1"));
+    assert_eq!(
+        text(broken.read(true)).unwrap_err(),
+        "Could not read the clipboard: no space"
+    );
+}
+
+#[test]
+fn text_already_read_does_not_wait_for_a_lingering_tool() {
+    let reader = Reader {
+        timeout: Duration::from_secs(5),
+        ..reader(no_image, || sh("printf words; exec >&-; sleep 30; true"))
+    };
+    assert_eq!(text(reader.read(true)).unwrap(), "words");
 }
 
 /// A command that must be a plain function gets its path from the thread that

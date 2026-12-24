@@ -76,19 +76,24 @@ impl Reader {
         !self.cancelled.load(Ordering::Acquire)
     }
 
-    /// The image if there is one and `images` allows it, else the text.
+    /// The image if there is one and `images` allows it, else the text. Each
+    /// has its own time to answer. Without text, what kept the image is said.
     fn read(&self, images: bool) -> Result<Contents, String> {
-        let deadline = Instant::now() + self.timeout;
-        if images && let Some(image) = self.read_image(deadline)? {
-            return Ok(Contents::Image(image));
+        let nothing = if !images {
+            "The clipboard has no text, and no more images fit this message".into()
+        } else {
+            match self.read_image(Instant::now() + self.timeout) {
+                Ok(Some(image)) => return Ok(Contents::Image(image)),
+                Ok(None) => "The clipboard has no image or text".into(),
+                Err(reason) => reason,
+            }
+        };
+        if !self.wanted() {
+            return Err(SILENT.into());
         }
-        let text = self.read_text(deadline)?;
+        let text = self.read_text(Instant::now() + self.timeout)?;
         if text.is_empty() {
-            return Err(if images {
-                "The clipboard has no image or text".into()
-            } else {
-                "The clipboard has no text, and no more images fit this message".into()
-            });
+            return Err(nothing);
         }
         Ok(Contents::Text(text))
     }
@@ -148,8 +153,7 @@ impl Reader {
         if bytes.len() as u64 > limit {
             return Err("The clipboard text exceeds the composer limit".into());
         }
-        // An error here means "no text"; there is then no output either.
-        tool.finish(deadline, || self.wanted())?;
+        // A failed tool means "no text"; there is then no output either.
         String::from_utf8(bytes).map_err(|_| "The clipboard text is not UTF-8".into())
     }
 }
