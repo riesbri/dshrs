@@ -160,14 +160,14 @@ fn recalled_pasted_commands_can_be_edited_and_resubmitted() {
 }
 
 #[test]
-fn recalled_single_line_pasted_prompts_stay_atomic() {
+fn recalled_single_line_pasted_prompts_come_back_inline_and_exact() {
     let mut app = app();
     app.paste("ordinary prompt  ");
     assert!(matches!(app.submit(), Some(Effect::Submit(ref text)) if text == "ordinary prompt  "));
     app.apply(Update::Accepted);
     app.recall(-1);
     assert_eq!(app.draft.text(), "ordinary prompt  ");
-    assert_eq!(app.draft.collapsed_pastes().len(), 1);
+    assert_eq!(app.draft.collapsed_pastes().len(), 0);
     assert_eq!(
         press(&mut app, KeyCode::Enter),
         Some(Effect::Submit("ordinary prompt  ".into()))
@@ -2634,18 +2634,15 @@ fn replay_prompt_recall_tracks_history_eviction_and_resets_with_a_session() {
     assert_eq!(app.history.len(), HISTORY);
     assert_eq!(app.history[0], "prompt 12");
     let last = format!("prompt {}", HISTORY + 11);
-    assert_eq!(app.history.last().map(String::as_str), Some(last.as_str()));
-    assert_eq!(app.pasted_history, app.history);
-    // A non-pasted prompt evicts the oldest pasted entry and is not marked pasted.
-    app.remember_input("plain".into());
-    assert_eq!(app.history.last().map(String::as_str), Some("plain"));
-    assert_eq!(app.pasted_history.len(), HISTORY - 1);
-    assert!(!app.pasted_history.iter().any(|entry| entry == "plain"));
-    assert!(!app.pasted_history.iter().any(|entry| entry == "prompt 12"));
-    // Session reset clears both bounded recall lists.
+    assert_eq!(app.history.last().map(Prompt::text), Some(last.as_str()));
+    assert!(!app.history.iter().any(Prompt::is_known));
+    // A prompt from this session evicts the oldest and keeps its own shape.
+    app.remember_input(Prompt::new("plain".into(), Shape::default()));
+    assert_eq!(app.history.len(), HISTORY);
+    assert_eq!(app.history[0], "prompt 13");
+    assert!(app.history.last().is_some_and(Prompt::is_known));
     app.session_started("s2".into());
     assert!(app.history.is_empty());
-    assert!(app.pasted_history.is_empty());
 }
 
 #[test]

@@ -932,8 +932,9 @@ impl App {
         // composer, or text typed while a startup resume was in flight.
         // Nothing is cleared on attach.
         self.history.clear();
-        self.pasted_history.clear();
+        self.history_base = 0;
         self.browsing = None;
+        self.history_edits.clear();
         self.prompted = false;
         self.skills = SkillMenu::default();
         // A later answer for the old session no longer matches a request.

@@ -40,6 +40,7 @@ use crate::{
     modal::{Modal, PickerKind},
     mouse::Mouse,
     picker::{Item, Picker},
+    prompt_history::{Browsing, Prompt, Shape},
     review_ui::{Action as ReviewAction, Review},
     select::Selection,
     steer::SteerPresentation,
@@ -248,10 +249,13 @@ pub struct App {
     pub draft: Composer,
     /// The composer's text width as last drawn, for Up/Down by visual row.
     pub composer_width: usize,
-    pub history: Vec<String>,
-    browsing: Option<(usize, Composer)>,
-    pasted_history: Vec<String>,
-    submitted_pasted: bool,
+    pub history: Vec<Prompt>,
+    /// Entries dropped from the front of `history`: the number of its first.
+    history_base: usize,
+    browsing: Option<Browsing>,
+    /// Edited history entries by number, until a prompt is sent or cleared.
+    history_edits: Vec<(usize, Composer)>,
+    submitted_shape: Shape,
     pub modal: Option<Modal>,
     /// Local find over the retained transcript; presentation only.
     pub find: Option<Find>,
@@ -547,9 +551,10 @@ impl App {
             draft: Composer::default(),
             composer_width: 80,
             history: Vec::new(),
+            history_base: 0,
             browsing: None,
-            pasted_history: Vec::new(),
-            submitted_pasted: false,
+            history_edits: Vec::new(),
+            submitted_shape: Shape::default(),
             modal: None,
             find: None,
             tool_inspector: None,
@@ -1344,7 +1349,7 @@ impl App {
     }
 
     pub fn suggestions(&self) -> Vec<Suggestion> {
-        if self.modal.is_some() || self.find.is_some() {
+        if self.modal.is_some() || self.find.is_some() || self.showing_history_entry() {
             return Vec::new();
         }
         if self.draft.is_visible_single_line() {
@@ -1450,6 +1455,7 @@ impl App {
             || self.replaying
             || self.modal.is_some()
             || self.find.is_some()
+            || self.showing_history_entry()
             || !self.interactions.is_empty()
         {
             return;

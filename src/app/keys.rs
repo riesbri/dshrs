@@ -701,9 +701,9 @@ impl App {
                 };
                 return Some(Effect::Resume(session));
             }
-            Action::Recall(text) => {
-                self.restore_history(&text);
+            Action::Recall(index) => {
                 self.modal = None;
+                self.show_history(self.history_base + index, true);
             }
             Action::Picked(kind, value) => return self.picked(kind, value),
             Action::Secret { provider, key } => {
@@ -775,7 +775,7 @@ impl App {
             // Esc closes the slash menu together with the command that opened it.
             KeyCode::Esc if !self.suggestions().is_empty() => {
                 self.draft.clear();
-                self.browsing = None;
+                self.leave_history();
             }
             KeyCode::Esc if self.draft.is_empty() => {}
             KeyCode::Esc if clear_armed && key.kind == KeyEventKind::Press => self.clear_draft(),

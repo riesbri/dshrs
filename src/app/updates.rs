@@ -9,6 +9,7 @@ use crate::{
     interaction::Interaction,
     modal::{Modal, PickerKind},
     picker::Item,
+    prompt_history::Prompt,
     review_ui::Review,
     transcript::Cell,
     transport::{
@@ -294,14 +295,9 @@ impl App {
             Update::Echo(text) => self.push(Cell::User(safe_text_owned(text))),
             Update::HistoricalInput(text) => {
                 if self.replaying && !text.is_empty() {
-                    // Replay does not carry paste provenance. Treat its input as
-                    // pasted content on recall so exact bytes and atomic edits
-                    // survive; recognized single-line commands stay visible.
-                    if !self.pasted_history.contains(&text) {
-                        self.pasted_history.push(text.clone());
-                    }
+                    // Replay does not say what was pasted.
                     self.prompted = true;
-                    self.remember_input(text);
+                    self.remember_input(Prompt::unknown(text));
                 }
             }
             update @ (Update::Turns { .. }

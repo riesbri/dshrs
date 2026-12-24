@@ -4,8 +4,10 @@ use super::{App, Connection, Effect, HISTORY, TOAST, Tone};
 use crate::{
     attachments::{self, Image},
     commands::{self, Command},
-    composer::{Composer, Killed},
+    composer::{Composer, Killed, LIMIT},
     display::safe_text,
+    prompt_history::{Browsing, Prompt, Shape},
+    select::Point,
     steer::DraftRecoveryReport,
     transcript::Cell,
     transport::{Control, ModelChange, QueueClear, QueueRecall, Queued, RecallFailure},
@@ -20,7 +22,7 @@ pub(super) struct UncertainSubmission {
     pub(super) text: String,
     pub(super) images: usize,
     pub(super) image_ids: Vec<u64>,
-    pub(super) pasted: bool,
+    pub(super) shape: Shape,
     /// The admission was a shortcut command that owns no composer state.
     pub(super) shortcut: bool,
 }
@@ -117,39 +119,48 @@ impl App {
 
     /// Clears the draft and keeps it in prompt history, where Up finds it.
     pub(super) fn clear_draft(&mut self) {
-        let browsed = self.browsing.take();
-        let draft = self.draft.clone();
+        let browsed = self.browsing.as_ref().map(|browsing| browsing.entry);
+        self.leave_history();
+        self.history_edits.clear();
+        let draft = Prompt::of(&self.draft);
         // An edit rather than a reset, so undo brings the draft back too.
         self.draft.replace("");
-        if let Some((index, saved)) = browsed {
-            self.keep_in_history(&saved);
-            // An unchanged entry is already there.
-            if self
-                .history
-                .get(index)
-                .is_some_and(|entry| entry == draft.text())
-            {
-                return;
-            }
-        }
-        self.keep_in_history(&draft);
-    }
-
-    fn keep_in_history(&mut self, draft: &Composer) {
-        if draft.text().trim().is_empty() {
+        // An unchanged entry is already there.
+        if browsed
+            .and_then(|entry| self.history_entry(entry))
+            .is_some_and(|entry| entry.text() == draft.text())
+        {
             return;
         }
-        let text = draft.text().to_owned();
-        if draft.has_paste() && !self.pasted_history.contains(&text) {
-            self.pasted_history.push(text.clone());
-        }
-        self.remember_input(text);
+        self.keep_in_history(draft);
     }
 
+    fn keep_in_history(&mut self, prompt: Prompt) {
+        if !prompt.text().trim().is_empty() {
+            self.remember_input(prompt);
+        }
+    }
+
+    /// The history entry on screen is about to go, so there is no way back to
+    /// the draft it replaced: history keeps that instead.
+    pub(super) fn leave_history(&mut self) {
+        if let Some(browsing) = self.browsing.take() {
+            self.history_edits.clear();
+            self.keep_in_history(Prompt::of(&browsing.saved));
+        }
+    }
+
+    /// Takes back the last edit, or the recall that replaced the draft.
     pub(super) fn undo(&mut self) {
         if self.draft.undo() {
-            self.browsing = None;
             self.popup = 0;
+            if self.shows_entry_as_kept()
+                && let Some(browsing) = &mut self.browsing
+            {
+                browsing.shown = self.draft.revision();
+            }
+        } else if self.browsing.is_some() {
+            self.return_to_draft();
         } else {
             self.notify("Nothing to undo", Tone::Info);
         }
@@ -164,7 +175,7 @@ impl App {
 
     /// Ctrl-S puts the draft aside; on an empty prompt it brings one back.
     pub(super) fn stash_draft(&mut self) {
-        self.browsing = None;
+        self.leave_history();
         self.popup = 0;
         if !self.draft.is_empty() {
             self.stashed.push(std::mem::take(&mut self.draft));
@@ -181,7 +192,6 @@ impl App {
 
     /// The external editor's result: the new draft, or why it is unchanged.
     pub fn edited(&mut self, result: Result<String, String>) {
-        self.browsing = None;
         self.popup = 0;
         match result {
             Ok(text) if text == self.draft.text() => {}
@@ -228,6 +238,7 @@ impl App {
                 let mut text = format!("Queue not recalled: {}", safe_text(&failure.reason));
                 if failure.uncertain && !asked.is_empty() {
                     for prompt in asked {
+                        let prompt = self.known_prompt(prompt);
                         self.remember_input(prompt);
                     }
                     text.push_str(" · the prompts are kept in history (Ctrl+R)");
@@ -236,11 +247,11 @@ impl App {
                 return;
             }
         };
-        self.browsing = None;
+        self.leave_history();
         let count = recall.texts.len();
         if count > 0 {
-            // Typed prompts come back as text to edit; one that was pasted, or
-            // that the composer could not hold byte for byte, stays a block.
+            // Prompts from this session come back as they looked. Others are
+            // text to edit, or a block if the composer would change a byte.
             let mut recalled = Composer::default();
             let mut fits = true;
             for (index, text) in recall.texts.iter().enumerate() {
@@ -249,7 +260,10 @@ impl App {
                 }
                 let exact = text.chars().all(|ch| ch == '\n' || !ch.is_control());
                 let before = recalled.text().len();
-                if exact && !self.pasted_history.contains(text) {
+                let prompt = self.known_prompt(text.clone());
+                if prompt.is_known() {
+                    recalled.splice_recovered(before..before, &prompt.compose(), "", "");
+                } else if exact {
                     recalled.paste(text);
                 } else {
                     recalled.paste_collapsed(text);
@@ -259,6 +273,7 @@ impl App {
             let separator = if self.draft.is_empty() { "" } else { "\n" };
             if !fits || !self.draft.splice_recovered(0..0, &recalled, "", separator) {
                 for prompt in recall.texts {
+                    let prompt = self.known_prompt(prompt);
                     self.remember_input(prompt);
                 }
                 self.notify(
@@ -288,69 +303,149 @@ impl App {
         self.notify(text, tone);
     }
 
-    pub(super) fn remember_input(&mut self, text: String) {
-        let evicted = if self.history.last() != Some(&text) {
-            let evicted = if self.history.len() == HISTORY {
-                Some(self.history.remove(0))
-            } else {
-                None
-            };
-            self.history.push(text);
-            evicted
-        } else {
-            None
-        };
-        // `pasted_history` stays a subset of the last HISTORY prompts (unique
-        // entries, added only after `contains`). Only the evicted value can
-        // leave that subset, and only when no other copy remains.
-        if let Some(evicted) = evicted
-            && !self.history.iter().any(|entry| entry == &evicted)
-        {
-            self.pasted_history.retain(|entry| entry != &evicted);
+    pub(super) fn remember_input(&mut self, prompt: Prompt) {
+        if prompt.text().len() > LIMIT {
+            return;
         }
+        if let Some(last) = self.history.last_mut()
+            && last.text() == prompt.text()
+        {
+            if prompt.is_known() {
+                *last = prompt;
+            }
+            return;
+        }
+        self.history.push(prompt);
+        let mut bytes: usize = self.history.iter().map(|entry| entry.text().len()).sum();
+        while self.history.len() > HISTORY || bytes > LIMIT {
+            bytes -= self.history.remove(0).text().len();
+            self.history_base += 1;
+        }
+        // The edits of a dropped entry are out of reach too.
+        let oldest = self.history_base;
+        self.history_edits.retain(|(entry, _)| *entry >= oldest);
     }
 
-    pub(super) fn restore_history(&mut self, text: &str) {
-        if self.pasted_history.iter().any(|entry| entry == text) {
-            let mut restored = Composer::default();
-            // A recalled command stays visible so a deliberate Enter runs what
-            // the user can read. Other pasted entries remain one atomic block
-            // to preserve their exact bytes across recall.
-            let visible_command = commands::exact(text).is_some() && restored.paste_exact(text);
-            if visible_command || restored.paste_collapsed(text) {
-                self.draft = restored;
-            } else {
-                self.notify(
-                    "History entry exceeds composer limit · draft kept",
-                    Tone::Warning,
-                );
-            }
-        } else {
-            self.draft.set(text);
-        }
+    /// `text` as this session last showed it, if history still has it.
+    fn known_prompt(&self, text: String) -> Prompt {
+        self.history
+            .iter()
+            .rev()
+            .find(|entry| entry.is_known() && entry.text() == text)
+            .cloned()
+            .unwrap_or_else(|| Prompt::unknown(text))
+    }
+
+    fn history_entry(&self, entry: usize) -> Option<&Prompt> {
+        self.history.get(entry.checked_sub(self.history_base)?)
+    }
+
+    /// Whether the composer shows a history entry the user has not edited, or
+    /// whose edits undo has taken back.
+    /// Completion then leaves the arrows to history.
+    pub(super) fn showing_history_entry(&self) -> bool {
+        self.browsing
+            .as_ref()
+            .is_some_and(|browsing| browsing.shown == self.draft.revision())
+    }
+
+    /// Whether undo has brought the history entry back to how history keeps it.
+    fn shows_entry_as_kept(&self) -> bool {
+        self.browsing
+            .as_ref()
+            .and_then(|browsing| self.history_entry(browsing.entry))
+            .filter(|entry| entry.text() == self.draft.text())
+            .is_some_and(|entry| {
+                entry.compose().collapsed_pastes() == self.draft.collapsed_pastes()
+            })
     }
 
     /// Steps through prompt history; `direction` is -1 for older.
     pub(super) fn recall(&mut self, direction: isize) {
-        let len = self.history.len();
-        let index = match (&self.browsing, direction) {
-            (None, -1) if len > 0 => len - 1,
+        let end = self.history_base + self.history.len();
+        let (from, older) = match (&self.browsing, direction) {
+            (None, -1) => (end, true),
             (None, _) => return,
-            (Some((index, _)), -1) => index.saturating_sub(1),
-            (Some((index, _)), _) => index + 1,
+            (Some(browsing), direction) => (browsing.entry, direction == -1),
         };
-        if index >= len {
-            if let Some((_, saved)) = self.browsing.take() {
-                self.draft = saved;
+        if older {
+            if from > self.history_base {
+                self.show_history(from - 1, true);
             }
+        } else if from + 1 < end {
+            // The entry on screen may itself have been dropped since.
+            self.show_history((from + 1).max(self.history_base), false);
+        } else {
+            self.return_to_draft();
+        }
+    }
+
+    /// Shows a history entry in place of the draft, or of the entry before.
+    /// The caret enters at the end that `older` comes from, so the next press
+    /// of the same arrow walks through it.
+    pub(super) fn show_history(&mut self, entry: usize, older: bool) {
+        let edit = self
+            .history_edits
+            .iter()
+            .position(|(edited, _)| *edited == entry);
+        let next = match edit {
+            Some(index) => self.history_edits.remove(index).1,
+            None => match self.history_entry(entry) {
+                Some(prompt) => prompt.compose(),
+                None => return,
+            },
+        };
+        let previous = std::mem::replace(&mut self.draft, next);
+        let saved = match self.browsing.take() {
+            Some(browsing) => self.keep_edit(browsing, previous),
+            None => previous,
+        };
+        self.enter_draft(older);
+        self.popup = 0;
+        self.browsing = Some(Browsing {
+            entry,
+            saved,
+            shown: self.draft.revision(),
+            edited: edit.is_some(),
+        });
+    }
+
+    /// Puts back the draft that history replaced.
+    fn return_to_draft(&mut self) {
+        if let Some(browsing) = self.browsing.take() {
+            let shown = std::mem::take(&mut self.draft);
+            self.draft = self.keep_edit(browsing, shown);
+            self.popup = 0;
+        }
+    }
+
+    /// Keeps an entry's edits for when it is shown again, and hands back the
+    /// draft. History itself keeps the prompt as it was.
+    fn keep_edit(&mut self, browsing: Browsing, shown: Composer) -> Composer {
+        let edited = browsing.edited || browsing.shown != shown.revision();
+        if edited && browsing.entry >= self.history_base {
+            self.history_edits
+                .retain(|(entry, _)| *entry != browsing.entry);
+            self.history_edits.push((browsing.entry, shown));
+        }
+        browsing.saved
+    }
+
+    fn enter_draft(&mut self, at_end: bool) {
+        self.draft.place(self.draft.text().len());
+        let layout = self.draft.layout(self.composer_width);
+        if at_end || layout.rows.len() < 2 {
             return;
         }
-        let saved = match self.browsing.take() {
-            Some((_, saved)) => saved,
-            None => self.draft.clone(),
+        let end = Point {
+            row: 0,
+            col: usize::MAX,
         };
-        self.restore_history(&self.history[index].clone());
-        self.browsing = Some((index, saved));
+        self.draft.place(layout.source_at(end).unwrap_or(0));
+        // The end of a row split inside a word is drawn on the next one.
+        if self.draft.layout(self.composer_width).cursor.0 > 0 {
+            self.draft.left();
+        }
     }
 
     pub(super) fn submit(&mut self) -> Option<Effect> {
@@ -438,7 +533,7 @@ impl App {
             );
             return None;
         }
-        self.begin_submission(text.clone(), has_paste);
+        self.begin_submission(text.clone());
         if native_text.is_some() {
             // Harness answers a native command only when it has finished, which
             // for /compact can take a while; do not leave it, and the command
@@ -451,7 +546,6 @@ impl App {
             // row displays it. Retain it internally until the steer is
             // terminal so rejection/uncertain delivery restores exact metadata.
             let hidden = std::mem::take(&mut self.draft);
-            self.browsing = None;
             self.steers.begin_local(&text, hidden);
             Some(Effect::Control(Control::Steer { text }))
         } else {
@@ -539,15 +633,16 @@ impl App {
         true
     }
 
-    fn begin_submission(&mut self, text: String, has_paste: bool) {
-        self.browsing = None;
+    fn begin_submission(&mut self, text: String) {
+        self.leave_history();
+        self.history_edits.clear();
         self.admitting = true;
         self.shortcut_submission = false;
         self.submitted_images = self.staged.len();
         self.submitted_image_ids = self.staged_ids.clone();
         self.set_running(self.running);
         self.submitted = text;
-        self.submitted_pasted = has_paste;
+        self.submitted_shape = Shape::of(&self.draft);
     }
 
     /// Begin a shortcut-triggered native command without touching the composer.
@@ -559,7 +654,7 @@ impl App {
         self.submitted_images = 0;
         self.submitted_image_ids.clear();
         self.submitted = text;
-        self.submitted_pasted = false;
+        self.submitted_shape = Shape::default();
         self.set_running(self.running);
     }
 
@@ -568,17 +663,14 @@ impl App {
     /// stored. The current composer is never modified here.
     pub(super) fn stash_steer_recovery(&mut self, report: DraftRecoveryReport) -> bool {
         if report.changed {
-            self.browsing = None;
+            self.leave_history();
         }
         let mut stored = false;
         for fallback in report.fallbacks {
-            if fallback.text.is_empty() {
+            if fallback.text().is_empty() {
                 continue;
             }
-            if fallback.pasted && !self.pasted_history.contains(&fallback.text) {
-                self.pasted_history.push(fallback.text.clone());
-            }
-            self.remember_input(fallback.text);
+            self.remember_input(fallback);
             stored = true;
         }
         stored
@@ -619,7 +711,7 @@ impl App {
                 text: std::mem::take(&mut self.submitted),
                 images: self.submitted_images,
                 image_ids: std::mem::take(&mut self.submitted_image_ids),
-                pasted: self.submitted_pasted,
+                shape: std::mem::take(&mut self.submitted_shape),
                 shortcut,
             });
         }
@@ -666,12 +758,10 @@ impl App {
             {
                 self.consume_staged(pending.images);
             }
-            if pending.pasted && !self.pasted_history.contains(&pending.text) {
-                self.pasted_history.push(pending.text.clone());
-            }
-            self.remember_input(pending.text.clone());
+            let pasted = pending.shape.pasted;
+            self.remember_input(Prompt::new(pending.text.clone(), pending.shape));
             if self.draft.text() == pending.text
-                || (!pending.pasted && self.draft.text().trim_end() == pending.text)
+                || (!pasted && self.draft.text().trim_end() == pending.text)
             {
                 self.draft.clear();
             }
@@ -721,15 +811,14 @@ impl App {
         if !self.shortcut_submission {
             let sent = self.submitted_images.min(self.staged.len());
             self.consume_staged(sent);
-            if self.submitted_pasted && !self.pasted_history.contains(&self.submitted) {
-                self.pasted_history.push(self.submitted.clone());
-            }
-            self.remember_input(self.submitted.clone());
+            let shape = std::mem::take(&mut self.submitted_shape);
+            let pasted = shape.pasted;
+            self.remember_input(Prompt::new(self.submitted.clone(), shape));
             // A steer's draft was already hidden at dispatch; never
             // clear a newer draft that happens to match its text.
             if !steer
                 && (self.draft.text() == self.submitted
-                    || (!self.submitted_pasted && self.draft.text().trim_end() == self.submitted))
+                    || (!pasted && self.draft.text().trim_end() == self.submitted))
             {
                 self.draft.clear();
             }
@@ -960,3 +1049,6 @@ impl App {
         self.notify(text, tone);
     }
 }
+
+#[cfg(test)]
+mod tests;

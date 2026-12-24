@@ -8,7 +8,7 @@ Press `?` on an empty prompt for a short version.
 | --- | --- |
 | Enter | Send. While a turn runs, steer or queue it ([`/enter`](guide.md#while-a-turn-runs)) |
 | Shift+Enter, Alt+Enter, Ctrl+Enter, Ctrl+J | New line |
-| ↑ / ↓ | Move between lines, then through prompt history. ↑ first brings back queued prompts and pending steers |
+| ↑ / ↓ | Move between lines, then through [prompt history](guide.md#prompts). ↑ first brings back queued prompts and pending steers |
 | `@` | Complete a file or directory: ↑/↓ choose, Tab or Enter inserts, Esc closes |
 | `/` | Complete a command or skill: Tab completes, Enter runs |
 | Ctrl+G | Edit the prompt in `$VISUAL`, `$EDITOR` or `vi` |
@@ -16,7 +16,7 @@ Press `?` on an empty prompt for a short version.
 | Backspace on an empty prompt | Remove the last attachment |
 | Ctrl+P | Show the collapsed paste next to the cursor |
 | Ctrl+S | Put the prompt aside; on an empty prompt, bring it back |
-| Ctrl+R | Search prompt history |
+| Ctrl+R | Search prompt history, also inside pasted blocks. Enter or Tab recalls |
 
 ### Editing
 
@@ -28,7 +28,7 @@ Press `?` on an empty prompt for a short version.
 | Ctrl+U / Ctrl+K | Delete to the start or end of the line |
 | Ctrl+D | Delete the next character |
 | Ctrl+Y | Put back what was last deleted |
-| Ctrl+_, Ctrl+Shift+- | Undo |
+| Ctrl+_, Ctrl+Shift+- | Undo, also a recall that replaced your prompt |
 
 ## Session
 

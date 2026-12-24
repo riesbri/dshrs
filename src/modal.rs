@@ -2,6 +2,7 @@ use crate::{
     composer::Composer,
     inspection::Inspection,
     picker::{Choice, Picker},
+    prompt_history::Prompt,
     provider_editor::ProviderEditor,
     review_ui::Review,
     settings_ui::SettingsUi,
@@ -339,10 +340,14 @@ impl SessionsModal {
 pub enum Action {
     Stay,
     Close,
-    Recall(String),
+    /// Show the history entry at this position in the composer.
+    Recall(usize),
     Picked(PickerKind, String),
     RetryConflict(String),
-    Secret { provider: String, key: String },
+    Secret {
+        provider: String,
+        key: String,
+    },
 }
 
 /// Apply a standard read-only scroll key with the given page size. Returns
@@ -433,7 +438,7 @@ impl Modal {
         }
     }
 
-    pub fn key(&mut self, key: KeyEvent, history: &[String]) -> Action {
+    pub fn key(&mut self, key: KeyEvent, history: &[Prompt]) -> Action {
         if matches!(
             self,
             Self::Review(_)
@@ -512,10 +517,10 @@ impl Modal {
             Self::History { query, selected } => {
                 let count = matches(history, query.text()).count();
                 match key.code {
-                    KeyCode::Enter => {
+                    KeyCode::Enter | KeyCode::Tab => {
                         return matches(history, query.text())
                             .nth(*selected)
-                            .map_or(Action::Stay, |text| Action::Recall(text.clone()));
+                            .map_or(Action::Stay, |(index, _)| Action::Recall(index));
                     }
                     KeyCode::Up => *selected = selected.saturating_sub(1),
                     KeyCode::Down => *selected = (*selected + 1).min(count.saturating_sub(1)),
@@ -547,7 +552,7 @@ impl Modal {
     }
 
     #[cfg(test)]
-    pub fn render(&mut self, frame: &mut Frame, history: &[String]) {
+    pub fn render(&mut self, frame: &mut Frame, history: &[Prompt]) {
         self.render_at(frame, frame.area(), history, std::time::Instant::now());
     }
 
@@ -557,7 +562,7 @@ impl Modal {
         &mut self,
         frame: &mut Frame,
         dock: Rect,
-        history: &[String],
+        history: &[Prompt],
         now: std::time::Instant,
     ) {
         let standard = match self {
@@ -779,7 +784,9 @@ impl Modal {
                     frame.set_cursor_position((inner.x + 2 + cursor as u16, inner.y));
                 }
                 rows.push(Line::styled("─".repeat(room), t.chrome()));
-                let entries: Vec<_> = matches(history, query.text()).collect();
+                let entries: Vec<_> = matches(history, query.text())
+                    .map(|(_, entry)| entry.text())
+                    .collect();
                 let visible = budget.saturating_sub(2);
                 if entries.is_empty() {
                     rows.push(Line::styled("  No matching prompts", t.subdued()));
@@ -916,12 +923,15 @@ fn wrap_paste(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn matches<'a>(history: &'a [String], query: &str) -> impl Iterator<Item = &'a String> {
+/// Entries that contain `query`, also inside their pasted blocks, newest
+/// first and with their position in `history`.
+fn matches<'a>(history: &'a [Prompt], query: &str) -> impl Iterator<Item = (usize, &'a Prompt)> {
     let query = query.to_lowercase();
     history
         .iter()
+        .enumerate()
         .rev()
-        .filter(move |text| text.to_lowercase().contains(&query))
+        .filter(move |(_, entry)| entry.text().to_lowercase().contains(&query))
 }
 
 #[cfg(test)]

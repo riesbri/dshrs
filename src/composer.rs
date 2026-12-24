@@ -268,6 +268,25 @@ impl Composer {
         self.paste(text);
     }
 
+    /// A draft with exactly this text, `blocks` collapsed and the caret at the
+    /// end. The ranges must come from a composer that held the same text.
+    pub fn restored(text: &str, blocks: &[Range<usize>], pasted: bool) -> Self {
+        let paste = |(index, range): (usize, &Range<usize>)| Paste {
+            id: index + 1,
+            lines: line_count(&text[range.clone()]),
+        };
+        Self {
+            text: text.to_owned(),
+            cursor: text.len(),
+            collapsed: blocks.to_vec(),
+            pastes: blocks.iter().enumerate().map(paste).collect(),
+            next_paste_id: blocks.len(),
+            has_paste: pasted,
+            revision: 1,
+            ..Self::default()
+        }
+    }
+
     pub fn clear(&mut self) {
         *self = Self {
             revision: self.revision + 1,

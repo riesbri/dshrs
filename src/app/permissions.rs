@@ -342,7 +342,7 @@ impl App {
         };
         if self.draft.text() == origin {
             self.draft.clear();
-            self.browsing = None;
+            self.leave_history();
             self.popup = 0;
         }
     }
