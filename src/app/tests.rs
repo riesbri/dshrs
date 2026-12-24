@@ -18282,3 +18282,23 @@ fn ctrl_n_and_ctrl_p_move_in_the_subagent_list_too() {
     assert!(!app.agent_list.focused() && app.modal.is_none());
     assert!(screen_rows(&mut app, 120, 24)[20].contains("edit paste"));
 }
+
+#[test]
+fn every_key_for_the_prompt_takes_the_keyboard_from_the_subagent_list() {
+    use crate::voice::{Action, Mode};
+    let space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+    let mut app = agents_app(2, 0);
+    app.draft.set("ab");
+    app.draft.home();
+    press(&mut app, KeyCode::Down);
+    assert!(app.agent_list.focused());
+    control(&mut app, 'd');
+    assert_eq!(app.draft.text(), "b");
+    assert!(!app.agent_list.focused());
+    // Dictation takes Space before the prompt sees it.
+    app.voice_mode = Mode::Tap;
+    press(&mut app, KeyCode::Down);
+    assert!(app.agent_list.focused());
+    assert_eq!(app.voice_key(space, Instant::now()), Action::Start);
+    assert!(!app.agent_list.focused());
+}

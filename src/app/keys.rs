@@ -482,6 +482,13 @@ impl App {
         if self.focused_paste_editor().is_some() {
             return self.paste_editor_key(key, now);
         }
+        if self.agent_list.focused()
+            && self.modal.is_none()
+            && self.interactions.is_empty()
+            && self.agent_list_key(key, now)
+        {
+            return None;
+        }
         if control && key.code == KeyCode::Char('d') && !discovery_owns_ctrl_d {
             return self.delete_or_quit(key, now);
         }
@@ -509,13 +516,6 @@ impl App {
                 self.viewport.claim_escape(now);
                 return None;
             }
-        }
-        if self.agent_list.focused()
-            && self.modal.is_none()
-            && self.interactions.is_empty()
-            && self.agent_list_key(key, now)
-        {
-            return None;
         }
         if command {
             self.quit_armed = None;

@@ -32,10 +32,15 @@ impl App {
         if command_draft && key.kind != KeyEventKind::Release {
             return voice::Action::None;
         }
-        match self.voice_gate.event(key, self.voice_mode, now) {
+        let action = match self.voice_gate.event(key, self.voice_mode, now) {
             voice::Action::InsertSpace if command_draft => voice::Action::None,
             action => action,
+        };
+        if action != voice::Action::None {
+            // Dictation writes in the prompt, like typing.
+            self.agent_list.unfocus();
         }
+        action
     }
 
     pub fn voice_deadline(&self) -> Option<Instant> {
