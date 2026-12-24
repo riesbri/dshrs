@@ -548,3 +548,35 @@ fn escape_on_the_slash_menu_keeps_an_edited_entry() {
     control(&mut app, '_');
     assert_eq!(app.draft.text(), "/pl");
 }
+
+#[test]
+fn picking_a_skill_after_browsing_history_keeps_the_draft() {
+    let mut app = app();
+    say(&mut app, "sent");
+    app.apply(Update::Running(false));
+    type_text(&mut app, "important unsent");
+    press(&mut app, KeyCode::Up);
+    control(&mut app, 'u');
+    type_text(&mut app, "/skills");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.draft.text(), "important unsent");
+    app.picked(crate::modal::PickerKind::Skills, "review".into());
+    assert_eq!(app.draft.text(), "/review ");
+    app.undo();
+    app.undo();
+    assert_eq!(app.draft.text(), "important unsent");
+    app.redo();
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "important unsent", "also in history");
+}
+
+#[test]
+fn a_new_session_still_says_that_the_draft_was_stashed() {
+    let mut app = app();
+    say(&mut app, "sent");
+    type_text(&mut app, "important unsent");
+    press(&mut app, KeyCode::Up);
+    type_text(&mut app, " and edited");
+    app.session_started("s2".into());
+    assert!(app.toast.as_ref().unwrap().0.contains("stashed"));
+}

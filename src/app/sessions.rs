@@ -933,7 +933,7 @@ impl App {
         // a resumed session's restored stash, a fresh session's empty
         // composer, or text typed while a startup resume was in flight.
         // Nothing is cleared on attach.
-        self.settle_draft();
+        let stashed = self.settle_draft();
         self.history.clear();
         self.history_base = 0;
         self.history_edits.clear();
@@ -1004,6 +1004,10 @@ impl App {
         } else {
             self.whale = Whale::start();
             self.notify("New Harness session", Tone::Info);
+        }
+        // Said again: the messages above took its place.
+        if stashed {
+            self.notify_stashed();
         }
     }
 

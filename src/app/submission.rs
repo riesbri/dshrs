@@ -176,21 +176,27 @@ impl App {
 
     /// The prompt is about to be put away with its session, whose history goes:
     /// the draft goes with it, not a history entry shown in its place. An
-    /// edited entry goes too, and then the draft is what Ctrl-S brings back.
-    pub(super) fn settle_draft(&mut self) {
+    /// edited entry goes too, and then the draft is what Ctrl-S brings back: true.
+    pub(super) fn settle_draft(&mut self) -> bool {
         let edited = !self.showing_history_entry();
         let Some(browsing) = self.browsing.take() else {
-            return;
+            return false;
         };
         if self.draft.is_empty() || !(edited || browsing.edited) {
             self.draft = browsing.saved;
         } else if !browsing.saved.is_empty() {
             self.stashed.push(browsing.saved);
-            self.notify(
-                "Your draft is stashed · ctrl+s on an empty prompt restores it",
-                Tone::Info,
-            );
+            self.notify_stashed();
+            return true;
         }
+        false
+    }
+
+    pub(super) fn notify_stashed(&mut self) {
+        self.notify(
+            "Your draft is stashed · ctrl+s on an empty prompt restores it",
+            Tone::Info,
+        );
     }
 
     /// Takes back the last edit, or the recall that replaced the draft.

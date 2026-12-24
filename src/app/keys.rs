@@ -234,7 +234,9 @@ impl App {
             }
             PickerKind::Skills => {
                 self.modal = None;
-                self.draft.set(&format!("/{value} "));
+                // The draft can be back behind the picker: history keeps it.
+                self.clear_draft();
+                self.draft.replace(&format!("/{value} "));
                 None
             }
             PickerKind::Themes { .. } => {
