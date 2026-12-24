@@ -62,10 +62,12 @@ When a tool needs your approval, a panel shows the whole command or edit. Enter 
 
 Consecutive tool calls fold into one summary row, such as `● Searched for 2 patterns, read 3 files · 1 failed`. Click the summary to open it, or a call's icon to see its arguments and output.
 
+While a turn runs, the last line of the run says what is happening now, below any diffs: the thought being written, the call being prepared or the command running. Thoughts and calls that take a second or longer show their time, without the time a call waited for your approval.
+
 | Command | Choices |
 | --- | --- |
 | `/view` | `normal` summarizes tool runs, `focus` also folds interim replies, `detailed` opens everything. Ctrl+O toggles `detailed` |
-| `/thinking` | `collapsed` shows the first line of each thought, `full` all of it, `hidden` none |
+| `/thinking` | `collapsed` shows one line of each thought, the latest while it streams and then the first, `full` all of it, `hidden` none |
 | `/diffs` | `on` shows the change each edit applied, `off` hides it |
 | `/theme` | Tide, Ember, Paper (for light terminals) or High contrast |
 
