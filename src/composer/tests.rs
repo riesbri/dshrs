@@ -1511,3 +1511,277 @@ fn measure_editing_a_large_text() {
         }
     }
 }
+
+/// The plain text around `at` up to the blocks beside it, and `at` in it.
+/// Blocks are drawn apart, so graphemes never reach across their edges.
+fn plain_around(c: &Composer, at: usize) -> (&str, usize) {
+    let blocks = c.collapsed_pastes();
+    let from = blocks.iter().map(|b| b.end).filter(|&end| end <= at).max();
+    let to = blocks.iter().map(|b| b.start).filter(|&s| s >= at).min();
+    let from = from.unwrap_or(0);
+    (&c.text()[from..to.unwrap_or(c.text().len())], at - from)
+}
+
+fn assert_sound(c: &Composer, context: &str) {
+    let mut at = 0;
+    assert_eq!(c.collapsed.len(), c.pastes.len(), "{context}");
+    for (block, paste) in c.collapsed.iter().zip(&c.pastes) {
+        assert!(at <= block.start && block.start < block.end, "{context}");
+        let text = c.text.get(block.clone());
+        let text = text.unwrap_or_else(|| panic!("{context}: a block cuts a character"));
+        assert_eq!(paste.lines, line_count(text), "{context}");
+        at = block.end;
+    }
+    let cursor = c.cursor;
+    assert!(
+        !c.collapsed
+            .iter()
+            .any(|b| b.start < cursor && cursor < b.end),
+        "{context}: caret {cursor} is inside a block"
+    );
+    let (plain, at) = plain_around(c, cursor);
+    assert!(
+        at == plain.len() || plain.grapheme_indices(true).any(|(stop, _)| stop == at),
+        "{context}: caret {cursor} is inside a grapheme"
+    );
+}
+
+#[test]
+fn typing_beside_a_block_never_reaches_into_it() {
+    // Each block starts with a character that joins the one before it.
+    for first in ["\u{301}", "\u{1f3fd}", "\u{fe0f}", "\u{200d}", "\u{e33}"] {
+        let block = format!("{first}a\nb\nc\né");
+        let mut c = Composer::default();
+        assert!(c.paste_collapsed(&block));
+        c.home();
+        for ch in ['x', '👍', 'y'] {
+            c.insert(ch);
+            assert_sound(&c, &block);
+        }
+        assert_eq!(c.text(), format!("x👍y{block}"));
+        assert_eq!(c.block(1), Some(block.as_str()));
+        c.backspace();
+        c.backspace();
+        assert_eq!(c.text(), format!("x{block}"));
+        c.delete();
+        assert_eq!(c.text(), "x", "Delete takes the whole block");
+        // The same characters typed after a block.
+        let mut c = Composer::default();
+        c.paste_collapsed("1\n2\n3\n4");
+        c.insert(first.chars().next().unwrap());
+        assert_sound(&c, first);
+        c.left();
+        assert_eq!(c.cursor, 7, "the block's edge is a stop");
+        assert_eq!(c.layout(80).cursor.1, "[Pasted text 1: 4 lines]".len());
+    }
+}
+
+#[test]
+fn a_block_ending_in_a_carriage_return_stays_when_the_newline_after_it_goes() {
+    let mut c = Composer::default();
+    c.set("note ");
+    assert!(c.paste_text("10%\r20%\r"));
+    c.insert('\n');
+    c.left();
+    assert_eq!(c.cursor, "note 10%\r20%\r".len());
+    c.right();
+    c.backspace();
+    assert_eq!(c.text(), "note 10%\r20%\r");
+    assert_eq!(c.collapsed_pastes().len(), 1);
+}
+
+#[test]
+fn a_selection_replaced_before_a_block_leaves_the_block_whole() {
+    let mut c = Composer::default();
+    c.paste_text("\r\n@@\r\n");
+    c.insert('\u{301}');
+    c.paste_text("\x1b[31m");
+    c.paste_text("\u{301}🇺");
+    c.type_over(4..13, 'k');
+    assert_sound(&c, "after the replacement");
+    c.insert('z');
+    assert_sound(&c, "after typing on");
+}
+
+/// Random edits of every kind on a draft with blocks.
+fn generated_block_edits(seeds: std::ops::Range<u64>) {
+    const PIECES: &[&str] = &[
+        "a",
+        "word ",
+        " ",
+        "\n",
+        "\t",
+        "\r\n",
+        "\r",
+        "é",
+        "\u{301}",
+        "\u{200d}",
+        "\u{fe0f}",
+        "👩",
+        "🇺",
+        "🇸",
+        "\u{1f3fd}",
+        "注",
+        "\u{e33}",
+        "\x1b[31m",
+        "@@",
+        "\u{600}",
+    ];
+    fn piece(seed: &mut u64, max: usize) -> String {
+        (0..1 + roll(seed, max))
+            .map(|_| PIECES[roll(seed, PIECES.len())])
+            .collect()
+    }
+    for start in seeds {
+        let mut seed = start.wrapping_mul(0x9e37_79b9_7f4a_7c15) + 1;
+        let mut c = Composer::default();
+        let mut kills = KillRing::default();
+        let mut trace = Vec::new();
+        for _ in 0..24 {
+            let before = c.clone();
+            let ids: Vec<usize> = c.pastes.iter().map(|paste| paste.id).collect();
+            let any = (!ids.is_empty()).then(|| ids[roll(&mut seed, ids.len())]);
+            let op = roll(&mut seed, 20);
+            let text = piece(&mut seed, 5);
+            trace.push((op, text.clone()));
+            let context = format!("seed {start}: {trace:?}");
+            // Blocks this step may change or bring back.
+            let mut edited = None;
+            let mut any_block = false;
+            match op {
+                0..=3 => {
+                    let ch = text.chars().next().unwrap();
+                    if ch.is_control() && ch != '\n' {
+                        continue;
+                    }
+                    c.insert(ch);
+                    let (left, right) = before.text.split_at(before.cursor);
+                    assert_eq!(c.text, format!("{left}{ch}{right}"), "{context}");
+                }
+                4 | 5 => {
+                    c.paste_text(&text);
+                }
+                6 => {
+                    c.paste_collapsed(&text);
+                    let (left, right) = before.text.split_at(before.cursor);
+                    assert_eq!(c.text, format!("{left}{text}{right}"), "{context}");
+                }
+                7 => c.backspace(),
+                8 => c.delete(),
+                9 => {
+                    for _ in 0..roll(&mut seed, 4) {
+                        match roll(&mut seed, 8) {
+                            0 => c.left(),
+                            1 => c.right(),
+                            2 => c.home(),
+                            3 => c.end(),
+                            4 => c.word_left(),
+                            5 => c.word_right(),
+                            6 => drop(c.up(7)),
+                            _ => drop(c.down(7)),
+                        }
+                        assert_sound(&c, &context);
+                    }
+                    assert_eq!(c.text, before.text, "{context}");
+                }
+                10 => {
+                    let width = 1 + roll(&mut seed, 30);
+                    let layout = c.layout(width);
+                    let mut point = || Point {
+                        row: roll(&mut seed, layout.rows.len()),
+                        col: roll(&mut seed, width + 1),
+                    };
+                    let (from, to) = (point(), point());
+                    if let Some(at) = layout.source_at(from) {
+                        c.place(at);
+                        assert_sound(&c, &context);
+                    }
+                    if let Some(range) = layout.selection_range(from, to) {
+                        c.type_over(range.source, 'k');
+                    }
+                }
+                11 | 12 => {
+                    let (backward, cut): (_, fn(&mut Composer) -> Killed) = match roll(&mut seed, 5)
+                    {
+                        0 => (true, Composer::delete_word),
+                        1 => (true, Composer::delete_word_left),
+                        2 => (false, Composer::delete_word_right),
+                        3 => (true, Composer::kill_line_start),
+                        _ => (false, Composer::kill_line_end),
+                    };
+                    kills.kill(&mut c, backward, cut);
+                }
+                13 => {
+                    any_block = true;
+                    kills.yank(&mut c);
+                    if roll(&mut seed, 2) == 0 {
+                        assert_sound(&c, &context);
+                        kills.cycle(&mut c);
+                    }
+                }
+                14 => {
+                    if let Some(id) = any {
+                        edited = Some(id);
+                        assert!(c.replace_block(id, &text));
+                        assert_eq!(c.block(id), Some(text.as_str()), "{context}");
+                    }
+                }
+                15 => {
+                    if let Some(id) = any
+                        && c.expand_block(id)
+                    {
+                        assert_eq!(c.text, before.text, "{context}");
+                    }
+                }
+                16 => {
+                    any_block = true;
+                    let at = c.cursor;
+                    let new = format!("{}{text}{}", &c.text[..at], &c.text[at..]);
+                    assert!(c.replace_edited(&new));
+                    assert_eq!(c.text, new, "{context}");
+                }
+                17 => {
+                    let mut other = Composer::default();
+                    other.paste_collapsed(&text);
+                    let at = c.cursor;
+                    assert!(c.splice_recovered(at..at, &other, "", ""));
+                }
+                _ => {
+                    any_block = true;
+                    let now = c.clone();
+                    if c.undo() {
+                        assert_sound(&c, &context);
+                        assert!(c.redo(), "{context}");
+                        assert_eq!(c.text, now.text, "{context}");
+                        assert_eq!(c.cursor, now.cursor, "{context}");
+                        assert_eq!(c.collapsed, now.collapsed, "{context}");
+                        assert_eq!(c.pastes, now.pastes, "{context}");
+                        assert_eq!(c.has_paste, now.has_paste, "{context}");
+                        c.undo();
+                    }
+                }
+            }
+            assert_sound(&c, &context);
+            c.layout(1 + roll(&mut seed, 20));
+            for paste in before.pastes.iter().filter(|_| !any_block) {
+                if edited != Some(paste.id)
+                    && let Some(text) = c.block(paste.id)
+                {
+                    assert_eq!(Some(text), before.block(paste.id), "{context}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn generated_edits_keep_blocks_and_caret_sound() {
+    generated_block_edits(0..3_000);
+}
+
+/// `cargo test --release generated_edits_at_length -- --ignored`
+#[test]
+#[ignore = "takes minutes in a debug build"]
+fn generated_edits_at_length() {
+    generated_block_edits(3_000..300_000);
+}

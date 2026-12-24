@@ -28,6 +28,9 @@ const UNDO_STEPS: usize = 100;
 const UNDO_BYTES: usize = 4 * 1024 * 1024;
 /// A tab is drawn as this many spaces, moved over as one.
 const TAB: &str = "    ";
+/// Drawn between a marker and a character that would join it. Nothing joins a
+/// zero-width space, and it takes no cell.
+const APART: &str = "\u{200b}";
 /// How far back from the caret an `@` file mention is looked for.
 const MENTION_BYTES: usize = 1024;
 
@@ -508,9 +511,28 @@ impl Composer {
             .find(|r| r.start < self.cursor && self.cursor < r.end)
         {
             self.cursor = range.end;
-        } else if !is_boundary(&self.text, self.cursor) {
-            self.cursor = boundary_after(&self.text, self.cursor);
+        } else {
+            let (from, plain) = self.plain_around(self.cursor);
+            if !is_boundary(plain, self.cursor - from) {
+                self.cursor = from + boundary_after(plain, self.cursor - from);
+            }
         }
+    }
+
+    /// Where the plain text around `at` starts, and that text up to the next
+    /// block. Graphemes are found in it alone, so that a character beside a
+    /// block never joins one inside: a block's edge is always a caret stop.
+    /// `at` must not be inside a block.
+    fn plain_around(&self, at: usize) -> (usize, &str) {
+        let next = self.collapsed.partition_point(|block| block.end <= at);
+        let from = next
+            .checked_sub(1)
+            .map_or(0, |last| self.collapsed[last].end);
+        let to = self
+            .collapsed
+            .get(next)
+            .map_or(self.text.len(), |block| block.start);
+        (from, &self.text[from..to])
     }
 
     /// Inserts text into a field: tabs become spaces, other controls go.
@@ -678,6 +700,7 @@ impl Composer {
         self.text = text;
         self.has_paste |= recovered.has_paste || !recovered.collapsed.is_empty();
         self.revision += 1;
+        self.settle();
         self.goal = None;
         true
     }
@@ -736,15 +759,8 @@ impl Composer {
         if let Some(r) = self.collapsed.iter().find(|r| r.end == at) {
             return r.start;
         }
-        let before = boundary_before(&self.text, at);
-        match self
-            .collapsed
-            .iter()
-            .find(|r| r.start < before && before < r.end)
-        {
-            Some(r) => r.start,
-            None => before,
-        }
+        let (from, plain) = self.plain_around(at);
+        from + boundary_before(plain, at - from)
     }
 
     /// The next caret stop: a grapheme boundary, or the end of a collapsed
@@ -753,15 +769,8 @@ impl Composer {
         if let Some(r) = self.collapsed.iter().find(|r| r.start == at) {
             return r.end;
         }
-        let after = boundary_after(&self.text, at);
-        match self
-            .collapsed
-            .iter()
-            .find(|r| r.start < after && after < r.end)
-        {
-            Some(r) => r.end,
-            None => after,
-        }
+        let (from, plain) = self.plain_around(at);
+        from + boundary_after(plain, at - from)
     }
 
     fn line_start(&self) -> usize {
@@ -788,10 +797,12 @@ impl Composer {
         at
     }
 
-    /// Moves the caret to a position from [`Layout::source_at`].
+    /// Moves the caret to a position from [`Layout::source_at`], or the next
+    /// caret stop after it.
     pub fn place(&mut self, at: usize) {
         if at <= self.text.len() && self.text.is_char_boundary(at) {
             self.cursor = at;
+            self.settle();
         }
     }
 
@@ -998,11 +1009,26 @@ impl Composer {
     /// The draft as displayed, and how its offsets map back to the real text.
     fn collapsed_display_mapped(&self) -> (Composer, Vec<Segment>) {
         let mut display = Composer::default();
-        let mut segments = Vec::new();
+        let mut segments: Vec<Segment> = Vec::new();
         let mut push = |kind: SegmentKind, real: Range<usize>, drawn: &str| {
-            let start = display.text.len();
+            let mut start = display.text.len();
+            // What stands for a block or a tab must not join a character
+            // beside it, or the edge between them would not be a place.
+            display.text.push_str(drawn);
+            let joined = !is_boundary(&display.text, start);
+            display.text.truncate(start);
+            if joined {
+                display.text.push_str(APART);
+                match segments.last_mut() {
+                    Some(last) if kind == SegmentKind::Text => {
+                        start += APART.len();
+                        last.display.end = start;
+                    }
+                    _ => {}
+                }
+            }
             if self.cursor == real.end {
-                display.cursor = start + drawn.len();
+                display.cursor = display.text.len() + drawn.len();
             } else if real.contains(&self.cursor) {
                 display.cursor = start + self.cursor - real.start;
             }
