@@ -2,6 +2,12 @@
 
 This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- **Recalled prompts** come back as they looked, with pasted blocks still collapsed. Your draft and any edits to a recalled prompt survive moving through history, and ↑ and ↓ keep browsing when a recalled prompt is a command.
+
 ## [0.1.0] - 2026-12-23
 
 The first release. It supports DeepSeek Harness 0.3.0-rc.4 on macOS (Apple silicon) and Linux (x86_64 and ARM64).
