@@ -26,6 +26,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Pressing Ctrl, Alt or Shift alone no longer counts as a key on terminals with the Kitty protocol, and ⌘ shortcuts no longer act on dialogs and approvals.
 - Running a command or switching sessions while a recalled prompt is shown no longer loses the draft behind it.
 - Enter right after Ctrl+V waits for the clipboard instead of sending without the paste. A paste right after a copy never brings back older text or lands in another session, and quitting ends a clipboard tool that hangs.
+- Subagent approvals show the full command or edit, and approvals without call details warn, preselect **No**, and reject on Enter.
 
 ## [0.1.0] - 2026-12-23
 

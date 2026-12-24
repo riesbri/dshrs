@@ -177,6 +177,7 @@ fn approval() -> Update {
         call: None,
         reason: Some("make deploy".into()),
         child_session: None,
+        arguments: None,
     })
 }
 

@@ -322,6 +322,7 @@ fn herdr_state_is_projected_from_existing_app_state() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert_eq!(blocked(&app), (State::Blocked, Some("Tool approval")));
     app.apply(Update::ApprovalSettled { ticket: 21 });
@@ -419,6 +420,7 @@ fn herdr_state_reports_a_lost_harness_as_blocked() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert_eq!(blocked(&approving), (State::Blocked, Some("Tool approval")));
     disconnect(&mut approving);
@@ -2672,6 +2674,11 @@ fn approvals_only_answer_the_focused_ticket_and_preserve_composer() {
     use crate::transport::{Approval, Outcome};
     let mut app = app();
     app.apply(Update::Running(true));
+    app.apply(Update::ToolCall {
+        id: "focused-call".into(),
+        name: "fixture-write".into(),
+        arguments: r#"{"path":"draft.txt"}"#.into(),
+    });
     app.draft.set("a saved draft");
     let image = Image {
         name: "draft.png".into(),
@@ -2685,9 +2692,10 @@ fn approvals_only_answer_the_focused_ticket_and_preserve_composer() {
         Update::Approval(Approval {
             ticket,
             tool: "fixture-write".into(),
-            call: None,
+            call: Some("focused-call".into()),
             reason: None,
             child_session: None,
+            arguments: None,
         })
     };
     let ctrl = |app: &mut App, ch| chord(app, KeyCode::Char(ch), KeyModifiers::CONTROL);
@@ -2836,6 +2844,7 @@ fn mouse_wheel_does_not_scroll_under_an_approval() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert_eq!(frame(&mut app, now), 30);
     assert!(!app.transcript_wheel(false, now));
@@ -4139,6 +4148,7 @@ fn approval_wait_pauses_the_verb_clock_without_finishing_the_turn() {
             call: None,
             reason: None,
             child_session: None,
+            arguments: None,
         }),
         at(1),
     );
@@ -7221,6 +7231,7 @@ fn provider_auth_serializes_attempts_and_rejects_stale_events() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(app.approval_input_idle());
     assert_eq!(
@@ -8607,6 +8618,7 @@ fn shift_tab_never_cycles_under_completion_or_interactions() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert_eq!(
         app.key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE)),
@@ -8717,6 +8729,7 @@ fn mode_shortcuts_require_the_normal_composer() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     for key in [
         reasoning(),
@@ -14312,6 +14325,7 @@ fn late_repeats_of_a_consumed_escape_never_answer_interrupt_or_clear() {
             call: None,
             reason: None,
             child_session: None,
+            arguments: None,
         }));
         // The approval's notice brought the view home; read history again.
         key_at(&mut app, KeyCode::PageUp, now + GLIDE);
@@ -14411,6 +14425,7 @@ fn escape_returning_to_the_tail_never_answers_an_approval() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     // The approval's notice snapped the view home; Escape right after
     // the return is still absorbed rather than answering the request.
@@ -14829,6 +14844,7 @@ fn approval_takes_priority_and_tears_work_down() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(app.modal.is_none(), "approval owns the keyboard");
     assert!(app.approval_active());
@@ -14853,6 +14869,7 @@ fn a_conversation_steps_aside_for_an_approval_and_comes_back() {
             call: None,
             reason: None,
             child_session: None,
+            arguments: None,
         })
     };
     let follows = |effects: Vec<Effect>| {
@@ -16261,9 +16278,10 @@ fn focus_changes_never_forward_enter_or_escape_to_another_owner() {
         Update::Approval(Approval {
             ticket,
             tool: "fixture-write".into(),
-            call: None,
+            call: Some("t1".into()),
             reason: None,
             child_session: None,
+            arguments: None,
         })
     };
     let enter = |kind| KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, kind);
@@ -16831,6 +16849,7 @@ fn command_chords_do_nothing_in_dialogs_find_and_approvals() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(app.approval_input_idle());
     for key in keys {

@@ -1037,6 +1037,7 @@ fn hover_repaints_do_not_postpone_the_approval_gate() {
             call: Some("c".into()),
             reason: None,
             child_session: None,
+            arguments: None,
         })
     };
     app.apply(ask(1));
@@ -1087,6 +1088,7 @@ fn a_slow_write_does_not_use_up_the_click_guard() {
         call: Some("c".into()),
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     let (_, frames) = output::frame_writer(Vec::<u8>::new());

@@ -29,7 +29,8 @@ use text::{
     push_lines_budgeted, result_lines, row_has_highlight, take_prefix_width, window_text,
 };
 pub use tools::CallDetail;
-use tools::{DETAILED_PREVIEW, RESULT_GUTTER, call_details, render_tool, summarize};
+pub(crate) use tools::call_details;
+use tools::{DETAILED_PREVIEW, RESULT_GUTTER, render_tool, summarize};
 
 use crate::{
     diff::Applied,

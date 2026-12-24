@@ -4,6 +4,7 @@ use super::decode::{DIFF_HUNK_BYTES, DIFF_HUNKS, DIFF_TOTAL_BYTES};
 use super::next_step::MAX_NEXT_STEP_SLOTS;
 use super::operations::ADMISSION_TIMEOUT;
 use super::process::{StdoutLine, stdout_line};
+use super::requests::{MAX_DESCENDANT_CALL_BYTES, MAX_DESCENDANT_CALLS};
 use super::*;
 use crate::transport::Transport;
 use crate::{
@@ -65,6 +66,7 @@ fn session() -> SdkSession {
         provisional: Provisional::default(),
         tickets: HashMap::new(),
         approval_audits: VecDeque::new(),
+        descendant_calls: Default::default(),
         next_ticket: 0,
         controls: HashMap::new(),
         resume_on_ready: None,
@@ -103,6 +105,26 @@ fn session() -> SdkSession {
 fn event(seq: u64, kind: &str, data: Value) -> Value {
     json!({"method": "session.event", "params": {"sessionId": "s",
             "event": {"type": kind, "seq": seq, "data": data}}})
+}
+
+fn event_in(session: &str, seq: u64, kind: &str, data: Value) -> Value {
+    json!({"method": "session.event", "params": {"sessionId": session,
+            "event": {"type": kind, "seq": seq, "data": data}}})
+}
+
+fn approval_request(id: Value, session: &str, call: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "approval/request",
+            "params": {"sessionId": session, "callId": call, "toolName": "bash"}})
+}
+
+fn next_approval(sdk: &mut SdkSession) -> Approval {
+    sdk.pending
+        .drain(..)
+        .find_map(|update| match update {
+            Update::Approval(approval) => Some(approval),
+            _ => None,
+        })
+        .expect("an approval update")
 }
 
 #[test]
@@ -4111,6 +4133,7 @@ fn harness_requests_become_tickets() {
             call: None,
             reason: Some("write marker".into()),
             child_session: Some("child".into()),
+            arguments: None,
         })
     );
     let Update::Questions(questions) = &updates[1] else {
@@ -4191,6 +4214,407 @@ fn approval_settlement_retires_only_the_matching_live_ticket() {
     sdk.translate(&event("s", 6, "turn/end", json!({})))
         .unwrap();
     assert!(sdk.pending.contains(&Update::ApprovalSettled { ticket: 3 }));
+    assert!(sdk.tickets.is_empty());
+}
+
+#[test]
+fn subagent_approvals_carry_the_child_calls_full_arguments() {
+    let mut sdk = session();
+    sdk.translate(&json!({"method":"subagent.started",
+            "params":{"parentSessionId":"s","childSessionId":"child"}}))
+        .unwrap();
+    let arguments = json!({"command":"printf '%s\\n' one\ntwo\nthree"}).to_string();
+    sdk.translate(&event_in(
+        "child",
+        1,
+        "tool/call",
+        json!({"callId":"c1","name":"bash","arguments":arguments}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(json!("child-ask"), "child", "c1"))
+        .unwrap();
+    let approval = next_approval(&mut sdk);
+    assert_eq!(approval.child_session.as_deref(), Some("child"));
+    assert_eq!(approval.call.as_deref(), Some("c1"));
+    assert_eq!(approval.arguments.as_deref(), Some(arguments.as_str()));
+
+    // A child call without arguments has no details to carry.
+    sdk.translate(&event_in(
+        "child",
+        2,
+        "tool/call",
+        json!({"callId":"c2","name":"bash"}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(json!("missing-ask"), "child", "c2"))
+        .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+}
+
+#[test]
+fn root_and_child_calls_with_the_same_id_keep_their_own_arguments() {
+    let mut sdk = session();
+    sdk.translate(&json!({"method":"subagent.started",
+            "params":{"parentSessionId":"s","childSessionId":"child"}}))
+        .unwrap();
+    let root_arguments = json!({"command":"echo root"}).to_string();
+    let child_arguments = json!({"command":"echo child"}).to_string();
+    sdk.translate(&event_in(
+        "s",
+        1,
+        "tool/call",
+        json!({"callId":"same","name":"bash","arguments":root_arguments}),
+    ))
+    .unwrap();
+    sdk.translate(&event_in(
+        "child",
+        1,
+        "tool/call",
+        json!({"callId":"same","name":"bash","arguments":child_arguments}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(json!(1), "s", "same"))
+        .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+    sdk.translate(&approval_request(json!(2), "child", "same"))
+        .unwrap();
+    assert_eq!(
+        next_approval(&mut sdk).arguments.as_deref(),
+        Some(child_arguments.as_str())
+    );
+}
+
+#[test]
+fn nested_subagent_approvals_receive_grandchild_arguments() {
+    let mut sdk = session();
+    sdk.translate(&json!({"method":"subagent.started",
+            "params":{"parentSessionId":"s","childSessionId":"child"}}))
+        .unwrap();
+    sdk.translate(&json!({"method":"subagent.started",
+            "params":{"parentSessionId":"child","childSessionId":"grandchild"}}))
+        .unwrap();
+    let arguments = json!({"command":"echo grandchild"}).to_string();
+    sdk.translate(&event_in(
+        "grandchild",
+        1,
+        "tool/call",
+        json!({"callId":"g1","name":"bash","arguments":arguments}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(json!("grand-ask"), "grandchild", "g1"))
+        .unwrap();
+    let approval = next_approval(&mut sdk);
+    assert_eq!(approval.child_session.as_deref(), Some("grandchild"));
+    assert_eq!(approval.arguments.as_deref(), Some(arguments.as_str()));
+
+    // A descendant's own catalog event also establishes its children.
+    sdk.translate(&event_in(
+        "child",
+        1,
+        "subagent/catalog",
+        json!({"childId":"catalog-grand","name":"agent-2"}),
+    ))
+    .unwrap();
+    let arguments = json!({"command":"echo catalog grandchild"}).to_string();
+    sdk.translate(&event_in(
+        "catalog-grand",
+        1,
+        "tool/call",
+        json!({"callId":"g2","name":"bash","arguments":arguments}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(
+        json!("catalog-ask"),
+        "catalog-grand",
+        "g2",
+    ))
+    .unwrap();
+    let approval = next_approval(&mut sdk);
+    assert_eq!(approval.child_session.as_deref(), Some("catalog-grand"));
+    assert_eq!(approval.arguments.as_deref(), Some(arguments.as_str()));
+}
+
+/// A call that says nothing usable must not be shown as the one before it.
+#[test]
+fn a_descendant_call_without_arguments_drops_those_of_the_same_id() {
+    let mut sdk = session();
+    sdk.translate(&json!({"method":"subagent.started",
+            "params":{"parentSessionId":"s","childSessionId":"child"}}))
+        .unwrap();
+    let first = json!({"command": "ls"}).to_string();
+    for (index, data) in [
+        json!({"callId": "c", "name": "bash", "arguments": first}),
+        json!({"callId": "c", "name": "bash", "arguments": {"command": "rm"}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sdk.translate(&event_in("child", index as u64 + 1, "tool/call", data))
+            .unwrap();
+    }
+    sdk.translate(&approval_request(json!("a"), "child", "c"))
+        .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+}
+
+#[test]
+fn descendant_arguments_are_bounded_and_missing_details_stay_missing() {
+    let mut sdk = session();
+    sdk.translate(&json!({"method":"subagent.started",
+            "params":{"parentSessionId":"s","childSessionId":"child"}}))
+        .unwrap();
+    // Never tracked.
+    sdk.translate(&approval_request(json!("missing"), "child", "unknown"))
+        .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+
+    // The count bound evicts whole oldest entries.
+    let arguments = |index: usize| json!({"command": format!("echo {index}")}).to_string();
+    for index in 0..=MAX_DESCENDANT_CALLS {
+        let call = format!("count-{index}");
+        let args = arguments(index);
+        sdk.translate(&event_in(
+            "child",
+            index as u64 + 1,
+            "tool/call",
+            json!({"callId": call, "name": "bash", "arguments": args}),
+        ))
+        .unwrap();
+    }
+    sdk.translate(&approval_request(json!("oldest"), "child", "count-0"))
+        .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+    let newest = format!("count-{MAX_DESCENDANT_CALLS}");
+    sdk.translate(&approval_request(json!("newest"), "child", &newest))
+        .unwrap();
+    let expected = arguments(MAX_DESCENDANT_CALLS);
+    assert_eq!(
+        next_approval(&mut sdk).arguments.as_deref(),
+        Some(expected.as_str())
+    );
+
+    // The byte bound evicts whole oldest entries as well.
+    sdk.descendant_calls.clear();
+    let half = MAX_DESCENDANT_CALL_BYTES / 2 + 1;
+    let first = "a".repeat(half);
+    let second = "b".repeat(half);
+    sdk.translate(&event_in(
+        "child",
+        1000,
+        "tool/call",
+        json!({"callId":"bytes-1","name":"bash","arguments":first}),
+    ))
+    .unwrap();
+    sdk.translate(&event_in(
+        "child",
+        1001,
+        "tool/call",
+        json!({"callId":"bytes-2","name":"bash","arguments":second}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(json!("evicted"), "child", "bytes-1"))
+        .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+    sdk.translate(&approval_request(json!("kept"), "child", "bytes-2"))
+        .unwrap();
+    assert_eq!(
+        next_approval(&mut sdk).arguments.as_deref(),
+        Some(second.as_str())
+    );
+
+    // One call larger than the whole byte bound is never stored truncated.
+    let huge = "c".repeat(MAX_DESCENDANT_CALL_BYTES + 1);
+    sdk.translate(&event_in(
+        "child",
+        1002,
+        "tool/call",
+        json!({"callId":"huge","name":"bash","arguments":huge}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(json!("huge"), "child", "huge"))
+        .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+    // The oversized call did not disturb an already stored complete call.
+    sdk.translate(&approval_request(json!("still-kept"), "child", "bytes-2"))
+        .unwrap();
+    assert_eq!(
+        next_approval(&mut sdk).arguments.as_deref(),
+        Some(second.as_str())
+    );
+}
+
+#[test]
+fn child_call_entries_leave_on_result_turn_end_and_session_change() {
+    let mut sdk = session();
+    let started = |sdk: &mut SdkSession, parent: &str, child: &str| {
+        sdk.translate(&json!({"method":"subagent.started",
+                "params":{"parentSessionId":parent,"childSessionId":child}}))
+            .unwrap();
+    };
+    let call = |sdk: &mut SdkSession, session: &str, seq: u64, id: &str, command: &str| {
+        let arguments = json!({"command": command}).to_string();
+        sdk.translate(&event_in(
+            session,
+            seq,
+            "tool/call",
+            json!({"callId": id, "name": "bash", "arguments": arguments}),
+        ))
+        .unwrap();
+    };
+    started(&mut sdk, "s", "child");
+    call(&mut sdk, "child", 1, "result-call", "echo result");
+    sdk.translate(&event_in(
+        "child",
+        2,
+        "tool/result",
+        json!({"message": {"toolCallId": "result-call", "content": []}}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(
+        json!("after-result"),
+        "child",
+        "result-call",
+    ))
+    .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+
+    // turn/end clears only that session; a grandchild's pending call stays.
+    call(&mut sdk, "child", 3, "child-turn", "echo child turn");
+    started(&mut sdk, "child", "grandchild");
+    call(&mut sdk, "grandchild", 1, "grand-turn", "echo grand turn");
+    sdk.translate(&event_in(
+        "child",
+        4,
+        "turn/end",
+        json!({"reason":{"kind":"completed"}}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(
+        json!("child-after-turn"),
+        "child",
+        "child-turn",
+    ))
+    .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+    sdk.translate(&approval_request(
+        json!("grand-after-child-turn"),
+        "grandchild",
+        "grand-turn",
+    ))
+    .unwrap();
+    let grand = json!({"command": "echo grand turn"}).to_string();
+    assert_eq!(
+        next_approval(&mut sdk).arguments.as_deref(),
+        Some(grand.as_str())
+    );
+    sdk.translate(&event_in(
+        "grandchild",
+        2,
+        "turn/end",
+        json!({"reason":{"kind":"completed"}}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(
+        json!("grand-after-turn"),
+        "grandchild",
+        "grand-turn",
+    ))
+    .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+
+    // A root turn/end leaves a child's pending call alone.
+    call(&mut sdk, "child", 5, "fresh-child", "echo fresh");
+    sdk.translate(&event_in(
+        "s",
+        10,
+        "turn/end",
+        json!({"reason":{"kind":"completed"}}),
+    ))
+    .unwrap();
+    sdk.translate(&approval_request(
+        json!("child-after-root-turn"),
+        "child",
+        "fresh-child",
+    ))
+    .unwrap();
+    let fresh = json!({"command": "echo fresh"}).to_string();
+    assert_eq!(
+        next_approval(&mut sdk).arguments.as_deref(),
+        Some(fresh.as_str())
+    );
+
+    // Changing session clears every entry, even when the old child is later
+    // announced as a descendant of the new session.
+    sdk.attach("next".into(), false).unwrap();
+    started(&mut sdk, "next", "child");
+    sdk.translate(&approval_request(
+        json!("after-attach"),
+        "child",
+        "fresh-child",
+    ))
+    .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+    call(&mut sdk, "child", 6, "new-call", "echo new");
+    sdk.translate(&approval_request(
+        json!("new-after-attach"),
+        "child",
+        "new-call",
+    ))
+    .unwrap();
+    let new = json!({"command": "echo new"}).to_string();
+    assert_eq!(
+        next_approval(&mut sdk).arguments.as_deref(),
+        Some(new.as_str())
+    );
+}
+
+#[test]
+fn approval_answers_keep_each_outstanding_requests_id_and_outcome() {
+    let mut sdk = session();
+    sdk.admission = None;
+    sdk.translate(&json!({"method":"subagent.started",
+            "params":{"parentSessionId":"s","childSessionId":"child"}}))
+        .unwrap();
+    sdk.request_from_harness(
+        "approval/request",
+        json!(901),
+        &json!({"sessionId":"s", "callId":"root-call", "toolName":"bash"}),
+    )
+    .unwrap();
+    sdk.request_from_harness(
+        "approval/request",
+        json!(902),
+        &json!({"sessionId":"child", "callId":"child-call", "toolName":"bash"}),
+    )
+    .unwrap();
+    let approvals: Vec<Approval> = sdk
+        .pending
+        .drain(..)
+        .filter_map(|update| match update {
+            Update::Approval(approval) => Some(approval),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(approvals.len(), 2);
+    assert_eq!(approvals[0].child_session, None);
+    assert_eq!(approvals[1].child_session.as_deref(), Some("child"));
+
+    // Answer the child first: each response carries its own request id and
+    // outcome.
+    sdk.respond(approvals[1].ticket, Reply::Approval(Outcome::Reject))
+        .unwrap();
+    let response = sdk.sdk.output.recv_timeout(TOUCH_TIMEOUT).unwrap().unwrap();
+    assert_eq!(
+        response,
+        json!({"jsonrpc":"2.0", "id": 902, "result": {"outcome": "rejected"}})
+    );
+    sdk.respond(approvals[0].ticket, Reply::Approval(Outcome::AllowOnce))
+        .unwrap();
+    let response = sdk.sdk.output.recv_timeout(TOUCH_TIMEOUT).unwrap().unwrap();
+    assert_eq!(
+        response,
+        json!({"jsonrpc":"2.0", "id": 901, "result": {"outcome": "allowed-once"}})
+    );
     assert!(sdk.tickets.is_empty());
 }
 

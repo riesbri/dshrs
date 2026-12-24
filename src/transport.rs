@@ -969,6 +969,10 @@ pub struct Approval {
     pub reason: Option<String>,
     /// Set when a descendant session (such as a subagent) asks.
     pub child_session: Option<String>,
+    /// The descendant call's arguments, carried by the SDK because child
+    /// calls are not in the root transcript. `None` for root approvals and
+    /// when the child's arguments are unavailable or were evicted.
+    pub arguments: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

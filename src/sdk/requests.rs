@@ -3,7 +3,7 @@
 use super::SdkSession;
 use crate::transport::{Approval, Question, Questions, Update};
 use serde_json::{Value, json};
-use std::io;
+use std::{collections::VecDeque, io};
 
 pub(super) struct Ticket {
     pub(super) id: Value,
@@ -25,6 +25,100 @@ pub(super) struct ApprovalAudit {
 }
 
 const APPROVAL_DETAILS: [&str; 3] = ["callId", "toolName", "reason"];
+
+/// Pending tool-call arguments of descendant sessions, by `(session, callId)`.
+///
+/// A child's call never reaches the root transcript, so its approval request
+/// reads the arguments here. The count and total bytes are bounded; whole
+/// oldest entries are evicted and one call larger than the byte bound is not
+/// stored, so a shown command or edit is never a truncated prefix.
+#[derive(Default)]
+pub(super) struct DescendantCalls {
+    entries: VecDeque<DescendantCall>,
+    bytes: usize,
+}
+
+struct DescendantCall {
+    session: String,
+    call_id: String,
+    arguments: String,
+}
+
+/// At most this many descendant calls keep their arguments at once.
+pub(super) const MAX_DESCENDANT_CALLS: usize = 64;
+
+/// At most this many argument bytes are kept across descendant calls.
+pub(super) const MAX_DESCENDANT_CALL_BYTES: usize = 1024 * 1024;
+
+impl DescendantCalls {
+    /// Tracks a descendant's `tool/call` and removes its arguments on that
+    /// session's `tool/result` or `turn/end`.
+    pub(super) fn event(&mut self, session: &str, event: &Value) {
+        let data = &event["data"];
+        match event["type"].as_str() {
+            Some("tool/call") => {
+                let Some(call_id) = data["callId"].as_str() else {
+                    return;
+                };
+                self.remove(session, call_id);
+                let Some(arguments) = data["arguments"].as_str() else {
+                    return;
+                };
+                if arguments.len() > MAX_DESCENDANT_CALL_BYTES {
+                    return;
+                }
+                while self.entries.len() >= MAX_DESCENDANT_CALLS
+                    || self.bytes.saturating_add(arguments.len()) > MAX_DESCENDANT_CALL_BYTES
+                {
+                    let Some(evicted) = self.entries.pop_front() else {
+                        break;
+                    };
+                    self.bytes = self.bytes.saturating_sub(evicted.arguments.len());
+                }
+                self.bytes += arguments.len();
+                self.entries.push_back(DescendantCall {
+                    session: session.to_owned(),
+                    call_id: call_id.to_owned(),
+                    arguments: arguments.to_owned(),
+                });
+            }
+            Some("tool/result") => {
+                if let Some(call_id) = data["message"]["toolCallId"].as_str() {
+                    self.remove(session, call_id);
+                }
+            }
+            Some("turn/end") => self.remove_session(session),
+            _ => {}
+        }
+    }
+
+    pub(super) fn arguments(&self, session: &str, call_id: &str) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|entry| entry.session == session && entry.call_id == call_id)
+            .map(|entry| entry.arguments.clone())
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
+    fn remove(&mut self, session: &str, call_id: &str) {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.session == session && entry.call_id == call_id);
+        if let Some(entry) = index.and_then(|index| self.entries.remove(index)) {
+            self.bytes = self.bytes.saturating_sub(entry.arguments.len());
+        }
+    }
+
+    fn remove_session(&mut self, session: &str) {
+        self.entries.retain(|entry| entry.session != session);
+        self.bytes = self.entries.iter().map(|entry| entry.arguments.len()).sum();
+    }
+}
 
 impl SdkSession {
     pub(super) fn track_approval_event(&mut self, session: &str, event: &Value) {
@@ -124,12 +218,17 @@ impl SdkSession {
                         audit_id,
                     },
                 );
+                let arguments = child_session.as_ref().and_then(|_| {
+                    self.descendant_calls
+                        .arguments(session, params["callId"].as_str()?)
+                });
                 self.emit(Update::Approval(Approval {
                     ticket,
                     tool: text(&params["toolName"]).unwrap_or_else(|| "tool".into()),
                     call: text(&params["callId"]),
                     reason: text(&params["reason"]),
                     child_session,
+                    arguments,
                 }));
             }
             "user-question/ask" => {

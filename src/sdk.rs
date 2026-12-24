@@ -25,7 +25,7 @@ use next_step::{NextStep, STEER_REJECTED_REASON, STEER_UNCONFIRMED_REASON};
 use operations::valid_route;
 use process::{Owner, PendingRequest, PendingWait, Sdk, node_failure};
 use provisional::Provisional;
-use requests::{ApprovalAudit, Ticket, TicketKind};
+use requests::{ApprovalAudit, DescendantCalls, Ticket, TicketKind};
 
 use crate::{
     bridge::Bridge,
@@ -74,6 +74,8 @@ pub struct SdkSession {
     /// Requests from Harness awaiting the user, by ticket.
     tickets: HashMap<u64, Ticket>,
     approval_audits: VecDeque<ApprovalAudit>,
+    /// Pending call arguments of descendant sessions, for their approvals.
+    descendant_calls: DescendantCalls,
     next_ticket: u64,
     /// Outstanding control requests by JSON-RPC id.
     controls: HashMap<u64, PendingControl>,
@@ -278,6 +280,7 @@ impl SdkSession {
             call_times: crate::conversation::CallTimes::default(),
             tickets: HashMap::new(),
             approval_audits: VecDeque::new(),
+            descendant_calls: DescendantCalls::default(),
             next_ticket: 0,
             controls: HashMap::new(),
             resume_on_ready: options.resume.clone(),

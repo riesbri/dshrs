@@ -538,10 +538,17 @@ impl App {
 
     pub(super) fn approval_requested(&mut self, approval: Approval) {
         self.cancel_selection();
-        let details = approval
-            .call
-            .as_deref()
-            .and_then(|call| self.transcript.call_details(call));
+        let details = if approval.child_session.is_some() {
+            approval
+                .arguments
+                .as_deref()
+                .map(crate::transcript::call_details)
+        } else {
+            approval
+                .call
+                .as_deref()
+                .and_then(|call| self.transcript.call_details(call))
+        };
         self.interactions
             .push_back(Interaction::approval(approval, details));
         self.dismiss_for_interaction();

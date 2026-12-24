@@ -361,6 +361,7 @@ impl SdkSession {
         self.steers.clear();
         self.approval_audits.clear();
         self.call_times = Default::default();
+        self.descendant_calls.clear();
         if std::mem::take(&mut self.model_unconfirmed) && !self.model_fence {
             // A different session starts on a known route again.
             self.emit(Update::ModelChange(ModelChange::Stable));
