@@ -1038,7 +1038,7 @@ fn run(
                 None => continue,
             },
             Event::Paste(text) => {
-                app.paste(&text);
+                app.terminal_paste(&text);
                 None
             }
             Event::Key(key) => {

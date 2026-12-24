@@ -257,6 +257,16 @@ impl App {
         }
     }
 
+    /// A paste from the terminal. Some terminals send its line breaks as CR,
+    /// as if typed; text with CR and no LF came from one of those.
+    pub fn terminal_paste(&mut self, text: &str) {
+        if text.contains('\r') && !text.contains('\n') {
+            self.paste(&text.replace('\r', "\n"));
+        } else {
+            self.paste(text);
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         self.reconcile_composer_selection();
         let over = self.editable_selection();
