@@ -59,6 +59,7 @@ Start the prompt with `!` to run a shell command yourself, such as `!git status`
 - Tab completes from earlier commands, or else a path in the session's directory.
 - A long output shows its first and last lines, or only the last ones if the command failed. Click it, or press Ctrl+O, to see more. Ctrl+F searches it too.
 - Commands run in `bash`, without your aliases, and cannot ask for input. `cd` lasts for one command (`/cd` changes the session's directory), and variables that look like credentials are removed.
+- A program left running with `&` runs on, out of reach of Esc, until you quit dshrs. One that detaches itself fully, as a daemon does, outlives that too.
 
 ### While a turn runs
 
