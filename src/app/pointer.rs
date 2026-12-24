@@ -374,7 +374,7 @@ impl App {
 
     /// The presented region under this press owns the whole gesture.
     pub fn mouse_down_at(&mut self, x: u16, y: u16, now: Instant) -> bool {
-        if !self.agent_list.contains(x, y) {
+        if self.modal.is_none() && !self.agent_list.contains(x, y) {
             self.agent_list.unfocus();
         }
         if !self.mouse.down(x, y, now) {

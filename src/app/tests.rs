@@ -18302,3 +18302,16 @@ fn every_key_for_the_prompt_takes_the_keyboard_from_the_subagent_list() {
     assert_eq!(app.voice_key(space, Instant::now()), Action::Start);
     assert!(!app.agent_list.focused());
 }
+
+#[test]
+fn a_click_in_an_opened_conversation_does_not_move_the_keyboard_to_the_prompt() {
+    let mut app = agents_app(2, 0);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    screen_rows(&mut app, 100, 24);
+    app.mouse_down(5, 5);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none() && app.agent_list.focused());
+    app.mouse_down(5, 5);
+    assert!(!app.agent_list.focused());
+}
