@@ -15,7 +15,8 @@ use crate::{
 use crossterm::event::{KeyEvent, KeyEventKind};
 use std::time::Instant;
 
-/// The longest prompt that later sessions can recall.
+/// The longest prompt that later sessions can recall; the prompt store counts
+/// its escapes too.
 const SAVED_BYTES: usize = 1024 * 1024;
 
 /// A prompt or native command whose admission deadline expired. Its original
