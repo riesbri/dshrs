@@ -1433,19 +1433,34 @@ fn alt_y_cycles_through_older_kills() {
     c.left();
     let _ = kills.cycle(&mut c);
     assert_eq!(c.text(), "> two", "the caret moved");
-    for _ in 0..100 {
-        c.set("x");
+}
+
+#[test]
+fn the_oldest_kills_are_dropped() {
+    let mut kills = KillRing::default();
+    let mut c = Composer::default();
+    for kill in 0..100 {
+        c.set(&kill.to_string());
         kills.kill(&mut c, true, Composer::delete_word);
         kills.interrupt();
     }
-    let mut seen = 1;
-    c.set("");
     let _ = kills.yank(&mut c);
-    while seen < 100 && c.text() == "x" {
+    for kill in (68..100).rev().chain([99]) {
+        assert_eq!(c.text(), kill.to_string());
         let _ = kills.cycle(&mut c);
-        seen += 1;
     }
-    assert_eq!(seen, 100, "older kills were dropped");
+}
+
+#[test]
+fn alt_y_with_a_single_kill_changes_nothing() {
+    let mut kills = KillRing::default();
+    let mut c = at("one", 3);
+    kills.kill(&mut c, true, Composer::delete_word);
+    let _ = kills.yank(&mut c);
+    let (revision, steps) = (c.revision(), c.undo.len());
+    assert_eq!(kills.cycle(&mut c), Ok(()));
+    assert_eq!((c.text(), c.revision()), ("one", revision));
+    assert_eq!(c.undo.len(), steps);
 }
 
 #[test]
