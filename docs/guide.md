@@ -62,7 +62,7 @@ When a tool needs your approval, a panel shows the whole command or edit. Enter 
 
 Consecutive tool calls fold into one summary row, such as `● Searched for 2 patterns, read 3 files · 1 failed`. Click the summary to open it, or a call's icon to see its arguments and output.
 
-While a turn runs, the last line of the run says what is happening now, below any diffs: the thought being written, the call being prepared or the command running. Thoughts and calls that take a second or longer show their time, without the time a call waited for your approval.
+While a turn runs, the last line of the run says what is happening now, below any diffs: the thought being written, the call being prepared or the command running. Thoughts and calls that take a second or longer show their time if the row has room for it. The time a call waited for your approval does not count.
 
 | Command | Choices |
 | --- | --- |

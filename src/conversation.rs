@@ -119,7 +119,9 @@ pub struct CallTimes {
     /// When each unfinished call of the turn started, later by the time it
     /// waited for approvals.
     started: HashMap<String, u64>,
-    /// The call each open approval is for, and when it was asked.
+    /// The call each open approval is for, and when it was asked. The type
+    /// lets an approval name no call, but whatever asks in the pinned Harness
+    /// names one; a wait without one would count as running.
     asked: HashMap<String, (String, u64)>,
 }
 

@@ -116,7 +116,8 @@ impl Tool {
 /// changing the display mode never changes this, and vice versa.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Thinking {
-    /// First line only; a click on its `✻` expands one thought.
+    /// One row: what is being written while it streams, then its first line.
+    /// A click on its `✻` expands one thought.
     #[default]
     Collapsed,
     Full,
