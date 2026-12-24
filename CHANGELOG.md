@@ -18,6 +18,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Live line:** the last line of a running tool run stays below its diffs, and follows a thought while it is written instead of showing its first line.
 - **Pastes** of at most three lines and 800 characters stay inline. Tabs and line endings are sent exactly as pasted, and Ctrl+G leaves blocks you do not touch collapsed.
 - Commands that cannot run yet, such as `/new` during a turn, stay in the prompt.
+- **Ctrl+C** stops a running turn first and keeps the draft, then clears it, then quits. Esc closes the slash menu before it stops a turn, and quitting warns while a turn runs.
 
 ### Fixed
 
