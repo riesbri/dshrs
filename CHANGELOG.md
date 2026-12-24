@@ -4,9 +4,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Times:** thoughts and tool calls that take a second or longer show how long they took, and count while they run. Waiting for your approval does not count.
+
 ### Changed
 
 - **Recalled prompts** come back as they looked, with pasted blocks still collapsed. Your draft and any edits to a recalled prompt survive moving through history, and ↑ and ↓ keep browsing when a recalled prompt is a command.
+- **Live line:** the last line of a running tool run stays below its diffs, and follows a thought while it is written instead of showing its first line.
 
 ## [0.1.0] - 2026-12-23
 
