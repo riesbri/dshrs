@@ -16781,6 +16781,22 @@ fn command_chords_edit_or_do_nothing_but_never_type() {
     assert!(app.find.as_ref().unwrap().query.is_empty());
 }
 
+/// Kitty reports Shift with a letter as the capital alone: crossterm parses
+/// `CSI 122:90;6u` as Ctrl and `Z`, and `CSI 122:90;10u` as Cmd and `Z`.
+#[test]
+fn shifted_chords_work_when_only_the_capital_says_so() {
+    for modifier in [KeyModifiers::CONTROL, KeyModifiers::SUPER] {
+        let mut app = app();
+        type_text(&mut app, "one");
+        control(&mut app, '_');
+        assert!(app.draft.is_empty());
+        assert_eq!(chord(&mut app, KeyCode::Char('Z'), modifier), None);
+        assert_eq!(app.draft.text(), "one");
+    }
+    let mut app = app();
+    assert_eq!(control(&mut app, 'G'), Some(Effect::Submit("/plan".into())));
+}
+
 #[test]
 fn word_kills_accumulate_until_another_key() {
     let alt = KeyModifiers::ALT;

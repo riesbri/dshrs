@@ -319,7 +319,18 @@ impl App {
         self.handle_key_with_voice(key, Instant::now())
     }
 
-    pub(super) fn handle_key_with_voice(&mut self, key: KeyEvent, now: Instant) -> Option<Effect> {
+    pub(super) fn handle_key_with_voice(
+        &mut self,
+        mut key: KeyEvent,
+        now: Instant,
+    ) -> Option<Effect> {
+        // With the Kitty protocol, Ctrl+Shift+Z arrives as Ctrl and a capital
+        // Z, without Shift.
+        if matches!(key.code, KeyCode::Char(ch) if ch.is_uppercase())
+            && key.modifiers.intersects(KeyModifiers::CONTROL | COMMAND)
+        {
+            key.modifiers |= KeyModifiers::SHIFT;
+        }
         self.reconcile_composer_selection();
         if let Some(effect) = self.copy_key(key) {
             return effect;
