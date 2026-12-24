@@ -85,17 +85,25 @@ pub fn plain(text: &str) -> String {
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
-            '\u{1b}' => match chars.next() {
-                Some('[') => while chars.next().is_some_and(|ch| !('@'..='~').contains(&ch)) {},
-                Some(']') => {
-                    while let Some(ch) = chars.next() {
+            // One that never ends stops at the end of its line, so it cannot
+            // hide what follows.
+            '\u{1b}' => match chars.next_if(|ch| !ch.is_control()) {
+                Some('[') => {
+                    while chars
+                        .next_if(|ch| !ch.is_control())
+                        .is_some_and(|ch| !('@'..='~').contains(&ch))
+                    {}
+                }
+                // A title or link, or a device, privacy or application string.
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    while let Some(ch) = chars.next_if(|ch| *ch != '\n') {
                         if ch == '\u{7}' || (ch == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
                             break;
                         }
                     }
                 }
                 // A character set takes one more character.
-                Some('(' | ')') => drop(chars.next()),
+                Some('(' | ')') => drop(chars.next_if(|ch| !ch.is_control())),
                 _ => {}
             },
             '\r' if chars.peek().is_none_or(|next| matches!(next, '\n' | '\r')) => {}
@@ -127,6 +135,11 @@ mod tests {
             ("ab\u{8}c", "ac"),
             ("\u{1b}(Bx\u{1b}", "x"),
             ("bell\u{7}", "bell\u{fffd}"),
+            // A sequence that never ends does not hide the lines after it.
+            ("a\u{1b}]0;title\nb", "a\nb"),
+            ("a\u{1b}[12\nb", "a\nb"),
+            ("a\u{1b}\nb", "a\nb"),
+            ("a\u{1b}Pq#0\u{1b}\\b\u{1b}_x\u{1b}\\c", "abc"),
         ] {
             assert_eq!(plain(raw), shown, "{raw:?}");
         }
