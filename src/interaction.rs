@@ -218,15 +218,12 @@ fn approval_rows(
         );
     }
     if let Some(reason) = reason {
-        rows.extend(wrap_rows(
-            &[Span::styled(
-                reason.to_owned(),
-                t.subdued().add_modifier(Modifier::ITALIC),
-            )],
-            width,
-            &[Span::styled("reason ", t.muted())],
-            &[Span::raw("       ")],
-        ));
+        block(
+            reason,
+            t.subdued().add_modifier(Modifier::ITALIC),
+            "reason ",
+            "       ",
+        );
     }
     rows
 }
@@ -1347,5 +1344,22 @@ mod tests {
             panel.key(key(KeyCode::Esc)),
             Step::Done(Reply::Dismissed, _)
         ));
+    }
+
+    /// The model can write the reason: it must not reorder or hide text.
+    #[test]
+    fn the_reason_shows_controls_as_marks() {
+        let rows = |reason: &str| {
+            crate::theme::with_test_palette("plain", || {
+                approval_rows(Some(&[]), Some(reason), 40)
+                    .iter()
+                    .map(|row| row.line.to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            rows("safe \u{202e}mr\u{1b}[2K\nthen"),
+            ["reason safe \u{fffd}mr\u{fffd}[2K", "       then"]
+        );
     }
 }

@@ -57,12 +57,13 @@ impl DescendantCalls {
         let data = &event["data"];
         match event["type"].as_str() {
             Some("tool/call") => {
-                let (Some(call_id), Some(arguments)) =
-                    (data["callId"].as_str(), data["arguments"].as_str())
-                else {
+                let Some(call_id) = data["callId"].as_str() else {
                     return;
                 };
                 self.remove(session, call_id);
+                let Some(arguments) = data["arguments"].as_str() else {
+                    return;
+                };
                 if arguments.len() > MAX_DESCENDANT_CALL_BYTES {
                     return;
                 }

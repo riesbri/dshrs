@@ -4334,6 +4334,29 @@ fn nested_subagent_approvals_receive_grandchild_arguments() {
     assert_eq!(approval.arguments.as_deref(), Some(arguments.as_str()));
 }
 
+/// A call that says nothing usable must not be shown as the one before it.
+#[test]
+fn a_descendant_call_without_arguments_drops_those_of_the_same_id() {
+    let mut sdk = session();
+    sdk.translate(&json!({"method":"subagent.started",
+            "params":{"parentSessionId":"s","childSessionId":"child"}}))
+        .unwrap();
+    let first = json!({"command": "ls"}).to_string();
+    for (index, data) in [
+        json!({"callId": "c", "name": "bash", "arguments": first}),
+        json!({"callId": "c", "name": "bash", "arguments": {"command": "rm"}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sdk.translate(&event_in("child", index as u64 + 1, "tool/call", data))
+            .unwrap();
+    }
+    sdk.translate(&approval_request(json!("a"), "child", "c"))
+        .unwrap();
+    assert_eq!(next_approval(&mut sdk).arguments, None);
+}
+
 #[test]
 fn descendant_arguments_are_bounded_and_missing_details_stay_missing() {
     let mut sdk = session();
