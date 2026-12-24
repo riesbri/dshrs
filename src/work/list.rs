@@ -317,6 +317,10 @@ impl AgentList {
         let entries = self.entries();
         let page = usize::from(area.height);
         self.top = self.top.min(entries.len().saturating_sub(page));
+        if self.focused {
+            // The list may have fewer rows than when the selection moved.
+            self.show_cursor();
+        }
         let width = usize::from(body.width);
         // Over every row, so that scrolling moves no column.
         let widest = |text: fn(&Entry) -> &str| {

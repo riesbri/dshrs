@@ -18315,3 +18315,13 @@ fn a_click_in_an_opened_conversation_does_not_move_the_keyboard_to_the_prompt() 
     app.mouse_down(5, 5);
     assert!(!app.agent_list.focused());
 }
+
+#[test]
+fn the_selected_subagent_stays_in_view_when_the_list_gets_shorter() {
+    let mut app = agents_app(4, 0);
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Down);
+    }
+    let rows = screen_rows(&mut app, 100, 11);
+    assert!(rows[10].contains("› agent 4"), "{rows:#?}");
+}
