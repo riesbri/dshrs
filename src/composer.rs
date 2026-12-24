@@ -149,22 +149,7 @@ impl Layout {
         let offset = self.starts[index];
         let start = range.display.start.saturating_sub(offset).min(row.len());
         let end = range.display.end.saturating_sub(offset).min(row.len());
-        if start >= end {
-            return None;
-        }
-        // A marker edge can combine with a neighboring displayed grapheme.
-        // Never split that glyph into separate spans just to tint the marker.
-        if self.segments.is_empty() {
-            Some(start..end)
-        } else {
-            let start = grapheme_floor(row, 0, start);
-            let end = if is_boundary(row, end) {
-                end
-            } else {
-                boundary_after(row, end)
-            };
-            Some(start..end)
-        }
+        (start < end).then_some(start..end)
     }
 
     /// The source position a click at `point` puts the caret on: before the

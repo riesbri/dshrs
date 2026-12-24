@@ -20,6 +20,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Pressing Ctrl, Alt or Shift alone no longer counts as a key on terminals with the Kitty protocol, and ⌘ shortcuts no longer act on dialogs and approvals.
+- Running a command or switching sessions while a recalled prompt is shown no longer loses the draft behind it.
 
 ## [0.1.0] - 2026-12-23
 

@@ -234,7 +234,9 @@ impl App {
             }
             PickerKind::Skills => {
                 self.modal = None;
-                self.draft.set(&format!("/{value} "));
+                // The draft can be back behind the picker: history keeps it.
+                self.clear_draft();
+                self.draft.replace(&format!("/{value} "));
                 None
             }
             PickerKind::Themes { .. } => {
@@ -871,8 +873,7 @@ impl App {
             }
             // Esc closes the slash menu together with the command that opened it.
             KeyCode::Esc if !self.suggestions().is_empty() => {
-                self.draft.clear();
-                self.leave_history();
+                self.close_command();
             }
             KeyCode::Esc if self.draft.is_empty() => {}
             KeyCode::Esc if clear_armed && key.kind == KeyEventKind::Press => self.clear_draft(),

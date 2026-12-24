@@ -154,6 +154,51 @@ impl App {
         }
     }
 
+    /// A command typed over a history entry is done with: the draft that the
+    /// entry replaced comes back, or the prompt is left empty.
+    pub(super) fn drop_command(&mut self) {
+        self.draft.clear();
+        if let Some(browsing) = self.browsing.take() {
+            self.draft = browsing.saved;
+        }
+        self.popup = 0;
+    }
+
+    /// Esc on the slash menu. An edited history entry keeps the command.
+    pub(super) fn close_command(&mut self) {
+        if self.browsing.is_some() {
+            self.return_to_draft();
+        } else {
+            // An edit, so undo brings the command back.
+            self.draft.replace("");
+        }
+    }
+
+    /// The prompt is about to be put away with its session, whose history goes:
+    /// the draft goes with it, not a history entry shown in its place. An
+    /// edited entry goes too, and then the draft is what Ctrl-S brings back: true.
+    pub(super) fn settle_draft(&mut self) -> bool {
+        let edited = !self.showing_history_entry();
+        let Some(browsing) = self.browsing.take() else {
+            return false;
+        };
+        if self.draft.is_empty() || !(edited || browsing.edited) {
+            self.draft = browsing.saved;
+        } else if !browsing.saved.is_empty() {
+            self.stashed.push(browsing.saved);
+            self.notify_stashed();
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn notify_stashed(&mut self) {
+        self.notify(
+            "Your draft is stashed · ctrl+s on an empty prompt restores it",
+            Tone::Info,
+        );
+    }
+
     /// Takes back the last edit, or the recall that replaced the draft.
     pub(super) fn undo(&mut self) {
         if self.draft.undo() {
@@ -392,6 +437,12 @@ impl App {
     /// The caret enters at the end that `older` comes from, so the next press
     /// of the same arrow walks through it.
     pub(super) fn show_history(&mut self, entry: usize, older: bool) {
+        // The edits on screen first: it can be this very entry.
+        let shown = std::mem::take(&mut self.draft);
+        let saved = match self.browsing.take() {
+            Some(browsing) => self.keep_edit(browsing, shown),
+            None => shown,
+        };
         let edit = self
             .history_edits
             .iter()
@@ -400,14 +451,13 @@ impl App {
             Some(index) => self.history_edits.remove(index).1,
             None => match self.history_entry(entry) {
                 Some(prompt) => prompt.compose(),
-                None => return,
+                None => {
+                    self.draft = saved;
+                    return;
+                }
             },
         };
-        let previous = std::mem::replace(&mut self.draft, next);
-        let saved = match self.browsing.take() {
-            Some(browsing) => self.keep_edit(browsing, previous),
-            None => previous,
-        };
+        self.draft = next;
         self.enter_draft(older);
         self.popup = 0;
         self.browsing = Some(Browsing {
@@ -768,11 +818,7 @@ impl App {
             }
             let pasted = pending.shape.pasted;
             self.remember_input(Prompt::new(pending.text.clone(), pending.shape));
-            if self.draft.text() == pending.text
-                || (!pasted && self.draft.text().trim_end() == pending.text)
-            {
-                self.draft.clear();
-            }
+            self.consume_sent(&pending.text, pasted);
         }
         if commands::exact(&pending.text).is_some_and(|input| input.command.native()) {
             self.late_command = Some(pending.text);
@@ -809,6 +855,20 @@ impl App {
         true
     }
 
+    /// Harness took `text`: it is no draft any more, also while a history
+    /// entry is shown in its place.
+    fn consume_sent(&mut self, text: &str, pasted: bool) {
+        let sent =
+            |draft: &Composer| draft.text() == text || (!pasted && draft.text().trim_end() == text);
+        let draft = match &mut self.browsing {
+            Some(browsing) => &mut browsing.saved,
+            None => &mut self.draft,
+        };
+        if sent(draft) {
+            draft.clear();
+        }
+    }
+
     pub(super) fn submission_accepted(&mut self) {
         let steer = self.steers.receipt_accepted();
         crate::phase::mark("accepted_applied", "-");
@@ -824,11 +884,10 @@ impl App {
             self.remember_input(Prompt::new(self.submitted.clone(), shape));
             // A steer's draft was already hidden at dispatch; never
             // clear a newer draft that happens to match its text.
-            if !steer
-                && (self.draft.text() == self.submitted
-                    || (!pasted && self.draft.text().trim_end() == self.submitted))
-            {
-                self.draft.clear();
+            if !steer {
+                let submitted = std::mem::take(&mut self.submitted);
+                self.consume_sent(&submitted, pasted);
+                self.submitted = submitted;
             }
         }
         self.shortcut_submission = false;
