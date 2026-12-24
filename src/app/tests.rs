@@ -583,6 +583,7 @@ fn texts(app: &App) -> Vec<String> {
                 tool.name,
                 tool.output.as_deref().unwrap_or("…")
             )),
+            Cell::Shell(shell) => Some(format!("shell:{}", shell.command)),
             Cell::Todos(todos) => Some(format!("todos:{}", todos.len())),
             Cell::Notice(text) => Some(format!("notice:{text}")),
             Cell::SubagentStarted { name, label, .. } => Some(format!(
@@ -17201,6 +17202,22 @@ fn a_launch_prompt_is_sent_once_ready_unless_edited() {
 }
 
 #[test]
+fn a_launch_prompt_never_runs_as_a_shell_command() {
+    let mut app = App::new(app().info.clone());
+    app.set_launch(Launch {
+        prompt: Some("!touch /tmp/x".into()),
+        resume: LaunchResume::No,
+    });
+    app.apply(Update::Bridge(true));
+    app.apply(Update::Ready);
+    assert!(shell_runs(&mut app).is_empty() && !app.shell_running());
+    // It waits for the user's own Enter.
+    assert_eq!(app.draft.text(), "!touch /tmp/x");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(shell_runs(&mut app)[0].1, "touch /tmp/x");
+}
+
+#[test]
 fn continue_opens_the_session_last_used_here() {
     let entry = |id: &str, cwd: &str, opened_ms, delegated| SessionEntry {
         id: id.into(),
@@ -17288,4 +17305,504 @@ fn ctrl_p_and_ctrl_n_move_in_the_completion_menu() {
     control(&mut app, 'p');
     assert_eq!(app.popup, 0);
     assert_eq!(app.draft.text(), "/");
+}
+
+fn shell_app() -> App {
+    let mut app = app();
+    app.apply(Update::Bridge(true));
+    app.effects.clear();
+    app
+}
+
+/// The commands sent since the last call, with their runs.
+fn shell_runs(app: &mut App) -> Vec<(u64, String)> {
+    std::mem::take(&mut app.effects)
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Control(Control::RunShell { run, command }) => Some((run, command)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn shell_done(run: u64) -> Update {
+    Update::Shell {
+        run,
+        state: crate::shell::State::finished(
+            &serde_json::json!({"exitCode": 0, "signal": null}),
+            "ok",
+        ),
+    }
+}
+
+#[test]
+fn a_shell_command_runs_without_submitting_a_prompt() {
+    let mut app = shell_app();
+    type_text(&mut app, "!git status ");
+    assert!(app.shell_draft());
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    let runs = shell_runs(&mut app);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].1, "git status");
+    assert!(app.draft.is_empty() && !app.admitting && app.shell_running());
+    assert!(texts(&app).contains(&"shell:git status".to_owned()));
+
+    assert!(!app.prompted());
+    app.apply(shell_done(runs[0].0));
+    assert!(app.prompted(), "the session now holds the command");
+    assert!(!app.shell_running() && app.started.is_none());
+    assert!(app.effects.is_empty());
+}
+
+fn submits(app: &mut App) -> Vec<String> {
+    std::mem::take(&mut app.effects)
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Submit(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn enter(app: &mut App, text: &str) {
+    type_text(app, text);
+    assert_eq!(press(app, KeyCode::Enter), None, "{text}");
+}
+
+#[test]
+fn a_prompt_waits_for_the_command_and_leaves_the_next_draft_alone() {
+    let mut app = shell_app();
+    enter(&mut app, "!make");
+    let run = shell_runs(&mut app)[0].0;
+    app.stage(staged_image("one.png"));
+    enter(&mut app, "why? ");
+    assert!(app.draft.is_empty() && app.staged.is_empty());
+    assert_eq!(app.waiting().collect::<Vec<_>>(), ["why? "]);
+    // What is typed and attached meanwhile belongs to the next prompt.
+    app.stage(staged_image("two.png"));
+    type_text(&mut app, "why?");
+    app.apply(shell_done(run));
+    assert_eq!(submits(&mut app), ["why?"]);
+    assert_eq!(app.submission_attachments()[0].name, "one.png");
+    assert_eq!(app.submission_attachments().len(), 1);
+    app.apply(Update::Accepted);
+    assert_eq!(app.draft.text(), "why?");
+    assert_eq!(app.staged.len(), 1);
+    assert_eq!(app.staged[0].name, "two.png");
+    assert_eq!(app.waiting().count(), 0);
+}
+
+#[test]
+fn prompts_and_commands_entered_during_a_turn_keep_their_order() {
+    let mut app = shell_app();
+    app.steer = false;
+    app.apply(Update::Running(true));
+    for text in ["!one", "two", "!three"] {
+        enter(&mut app, text);
+    }
+    assert_eq!(app.waiting().collect::<Vec<_>>(), ["!one", "two", "!three"]);
+    app.apply(Update::Running(false));
+    let run = shell_runs(&mut app)[0].0;
+    app.apply(shell_done(run));
+    assert_eq!(submits(&mut app), ["two"]);
+    app.apply(Update::Running(true));
+    app.apply(Update::Accepted);
+    assert!(shell_runs(&mut app).is_empty(), "the turn comes first");
+    app.apply(Update::Running(false));
+    assert_eq!(shell_runs(&mut app)[0].1, "three");
+}
+
+#[test]
+fn a_waiting_prompt_is_never_lost() {
+    let waiting = || {
+        let mut app = shell_app();
+        enter(&mut app, "!make");
+        let run = shell_runs(&mut app)[0].0;
+        app.stage(staged_image("one.png"));
+        enter(&mut app, "why?");
+        (app, run)
+    };
+    // Up takes it back, with its attachment.
+    let (mut app, _) = waiting();
+    press(&mut app, KeyCode::Up);
+    assert_eq!((app.draft.text(), app.staged.len()), ("why?", 1));
+    // Harness refuses it, or never answers, while another draft is open.
+    for outcome in [
+        Update::Rejected("no".into()),
+        Update::SubmissionUncertain("late".into()),
+    ] {
+        let (mut app, run) = waiting();
+        type_text(&mut app, "next");
+        app.apply(shell_done(run));
+        app.apply(outcome);
+        assert_eq!((app.draft.text(), app.staged.len()), ("why?\nnext", 1));
+        assert_eq!(app.waiting().count(), 0);
+    }
+    // Harness stops, before or after it was sent.
+    for sent in [false, true] {
+        let (mut app, run) = waiting();
+        if sent {
+            app.apply(shell_done(run));
+        }
+        app.apply(Update::Disconnected("gone".into()));
+        assert_eq!((app.draft.text(), app.staged.len()), ("why?", 1));
+    }
+    // Clearing the queue leaves it in history.
+    let (mut app, _) = waiting();
+    app.run_with(Command::Queue, "clear".into());
+    assert_eq!(app.waiting().count(), 0);
+    assert_eq!(app.history.last().unwrap().text(), "why?");
+}
+
+#[test]
+fn shell_commands_wait_for_the_turn_and_run_in_order() {
+    let mut app = shell_app();
+    app.apply(Update::Running(true));
+    for command in ["!one", "!two", "!three"] {
+        type_text(&mut app, command);
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+    }
+    assert!(shell_runs(&mut app).is_empty());
+    assert_eq!(
+        app.waiting().collect::<Vec<_>>(),
+        ["!one", "!two", "!three"]
+    );
+    // Up takes the newest back for editing.
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "!three");
+    app.draft.clear();
+    app.apply(Update::Running(false));
+    let first = shell_runs(&mut app);
+    assert_eq!(first[0].1, "one");
+    app.apply(shell_done(first[0].0));
+    let second = shell_runs(&mut app);
+    assert_eq!(second[0].1, "two");
+    assert!(second[0].0 > first[0].0);
+    app.apply(shell_done(second[0].0));
+    assert!(shell_runs(&mut app).is_empty());
+}
+
+#[test]
+fn escape_leaves_shell_mode_or_stops_the_command() {
+    let mut app = shell_app();
+    type_text(&mut app, "!");
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert!(app.draft.is_empty());
+    for (code, modifiers) in [
+        (KeyCode::Esc, KeyModifiers::NONE),
+        (KeyCode::Char('c'), KeyModifiers::CONTROL),
+    ] {
+        type_text(&mut app, "!sleep 9");
+        press(&mut app, KeyCode::Enter);
+        let run = shell_runs(&mut app)[0].0;
+        assert_eq!(
+            chord(&mut app, code, modifiers),
+            Some(Effect::Control(Control::StopShell { run }))
+        );
+        app.apply(shell_done(run));
+    }
+}
+
+#[test]
+fn only_visible_text_becomes_a_shell_command() {
+    let mut app = shell_app();
+    // Pasted on its own, a block stays a prompt.
+    app.paste("!one\ntwo\nthree\nfour\nfive");
+    assert_eq!(app.draft.collapsed_pastes().len(), 1);
+    assert!(!app.shell_draft());
+    app.draft.clear();
+    // Pasted into a command, it is shown and runs as one command.
+    type_text(&mut app, "!");
+    app.paste("one\n\ttwo\nthree\nfour\nfive\n");
+    assert!(app.draft.collapsed_pastes().is_empty());
+    press(&mut app, KeyCode::Enter);
+    let runs = shell_runs(&mut app);
+    assert_eq!(runs[0].1, "one\n\ttwo\nthree\nfour\nfive");
+    app.apply(shell_done(runs[0].0));
+    // What cannot be shown exactly stays collapsed and is refused.
+    type_text(&mut app, "!");
+    app.paste("cat\u{202e}\nx");
+    press(&mut app, KeyCode::Enter);
+    assert!(shell_runs(&mut app).is_empty());
+    assert!(app.toast.as_ref().unwrap().0.contains("collapsed paste"));
+}
+
+#[test]
+fn tab_completes_a_shell_command_from_history() {
+    let mut app = shell_app();
+    for command in ["!cargo test", "!cargo build"] {
+        app.remember_input(command.into());
+    }
+    type_text(&mut app, "!cargo t");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.draft.text(), "!cargo test");
+}
+
+#[test]
+fn tab_completes_a_path_in_a_shell_command() {
+    let mut app = shell_app();
+    // The first word is a program, not a file.
+    type_text(&mut app, "!sr");
+    press(&mut app, KeyCode::Tab);
+    assert!(lookups(&mut app).is_empty());
+    app.draft.clear();
+
+    // Nothing is offered before Tab. Then one match goes straight in.
+    type_text(&mut app, "!cat sr");
+    assert!(lookups(&mut app).is_empty());
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(lookups(&mut app), ["sr"]);
+    matches(&mut app, &[("src", true)]);
+    assert_eq!(app.draft.text(), "!cat src/");
+    // A directory stays open; several matches make a menu.
+    assert_eq!(lookups(&mut app), ["src/"]);
+    matches(&mut app, &[("src/a b.rs", false), ("src/$c.rs", false)]);
+    assert_eq!(app.suggestions().len(), 2);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(app.draft.text(), "!cat src/a\\ b.rs ");
+    assert!(app.suggestions().is_empty() && shell_runs(&mut app).is_empty());
+
+    // Esc closes the menu and leaves Enter to the command.
+    app.draft.clear();
+    type_text(&mut app, "!ls >o");
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(lookups(&mut app), ["o"]);
+    matches(&mut app, &[("one", false), ("only", false)]);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.suggestions().is_empty());
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(shell_runs(&mut app)[0].1, "ls >o");
+}
+
+#[test]
+fn leaving_the_session_stops_its_shell_command() {
+    let mut app = shell_app();
+    type_text(&mut app, "!sleep 9");
+    press(&mut app, KeyCode::Enter);
+    let run = shell_runs(&mut app)[0].0;
+    app.apply(Update::SessionChanged {
+        session: "s2".into(),
+        resumed: false,
+    });
+    assert!(!app.shell_running());
+    assert!(
+        app.effects
+            .contains(&Effect::Control(Control::StopShell { run }))
+    );
+}
+
+#[test]
+fn a_waiting_prompt_stays_with_its_session_when_you_switch() {
+    let mut app = shell_app();
+    app.apply(Update::SessionChanged {
+        session: "s1".into(),
+        resumed: false,
+    });
+    app.apply(Update::Bridge(true));
+    enter(&mut app, "!make");
+    app.stage(staged_image("one.png"));
+    enter(&mut app, "why?");
+    enter(&mut app, "!later");
+    type_text(&mut app, "draft");
+    app.begin_switch_to(Some("s2"));
+    assert!(app.draft.is_empty() && app.staged.is_empty());
+    app.apply(Update::SessionChanged {
+        session: "s2".into(),
+        resumed: true,
+    });
+    assert_eq!(app.waiting().count(), 0);
+    assert!(app.draft.is_empty() && submits(&mut app).is_empty());
+    app.begin_switch_to(Some("s1"));
+    assert_eq!((app.draft.text(), app.staged.len()), ("why?\ndraft", 1));
+}
+
+#[test]
+fn waiting_prompts_follow_a_stopped_command_and_a_model_change() {
+    let mut app = shell_app();
+    app.steer = false;
+    enter(&mut app, "!make");
+    let run = shell_runs(&mut app)[0].0;
+    enter(&mut app, "one");
+    app.stage(staged_image("only.png"));
+    enter(&mut app, "");
+    assert_eq!(app.waiting().collect::<Vec<_>>(), ["one", "(attachments)"]);
+    assert_eq!(
+        press(&mut app, KeyCode::Esc),
+        Some(Effect::Control(Control::StopShell { run }))
+    );
+    app.model_change = ModelChange::Pending;
+    app.apply(shell_done(run));
+    assert!(submits(&mut app).is_empty(), "the model is changing");
+    app.apply(Update::ModelChange(ModelChange::Stable));
+    assert_eq!(submits(&mut app), ["one"]);
+    app.apply(Update::Accepted);
+    assert_eq!(submits(&mut app), [""]);
+    assert_eq!(app.submission_attachments().len(), 1);
+    app.apply(Update::Accepted);
+    assert!(app.staged.is_empty() && app.waiting().count() == 0);
+}
+
+#[test]
+fn completed_paths_reach_the_shell_as_one_word() {
+    for (path, word) in [
+        ("-rf", Some(r"./-rf")),
+        ("a'b\"$(x)`;&*", Some(r#"a\'b\"\$\(x\)\`\;\&\*"#)),
+        ("~x#!", Some(r"\~x\#\!")),
+        ("café/日本", Some("café/日本")),
+        ("a\nb", None),
+        ("a\u{202e}b", None),
+    ] {
+        assert_eq!(shell::shell_path(path, false).as_deref(), word);
+    }
+}
+
+/// Esc or Ctrl+C, and what it asked for.
+fn stop_key(app: &mut App, ctrl_c: bool) -> Option<Effect> {
+    if ctrl_c {
+        control(app, 'c')
+    } else {
+        press(app, KeyCode::Esc)
+    }
+}
+
+#[test]
+fn a_stop_key_takes_the_turn_first_and_then_the_shell_command() {
+    for ctrl_c in [false, true] {
+        let mut app = shell_app();
+        enter(&mut app, "!sleep 9");
+        let run = shell_runs(&mut app)[0].0;
+        // Something else, such as a schedule, starts a turn meanwhile.
+        app.apply(Update::Running(true));
+        type_text(&mut app, "next");
+        assert_eq!(stop_key(&mut app, ctrl_c), Some(Effect::Interrupt));
+        let stop = Some(Effect::Control(Control::StopShell { run }));
+        assert_eq!(stop_key(&mut app, ctrl_c), stop);
+        assert_eq!(app.draft.text(), "next", "stopping keeps the draft");
+    }
+}
+
+#[test]
+fn a_command_that_will_not_stop_does_not_hold_ctrl_c_back() {
+    let mut app = shell_app();
+    enter(&mut app, "!sleep 9");
+    let run = shell_runs(&mut app)[0].0;
+    let stop = Some(Effect::Control(Control::StopShell { run }));
+    let mut held = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    held.kind = KeyEventKind::Repeat;
+    assert_eq!(app.key(held), None, "a held Esc that closed something");
+    assert_eq!(control(&mut app, 'c'), stop);
+    // Esc can ask again.
+    assert_eq!(press(&mut app, KeyCode::Esc), stop);
+    assert_eq!(control(&mut app, 'c'), None);
+    let hint = app.toast.as_ref().unwrap().0.clone();
+    assert!(hint.contains("A shell command is running"), "{hint}");
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Quit));
+    // The next command starts afresh.
+    app.apply(shell_done(run));
+    enter(&mut app, "!sleep 8");
+    assert!(app.shell_running() && !app.shell_stopping());
+}
+
+#[test]
+fn history_saves_a_shell_command_once_it_runs() {
+    let saved = |app: &mut App| -> Vec<String> {
+        let prompts = app.take_unsaved_prompts();
+        prompts.iter().map(|p| p.text().to_owned()).collect()
+    };
+    let mut app = shell_app();
+    app.apply(Update::Running(true));
+    enter(&mut app, "!one");
+    enter(&mut app, "!two");
+    assert!(saved(&mut app).is_empty(), "neither has run");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "!two");
+    app.draft.clear();
+    app.apply(Update::Running(false));
+    assert_eq!(saved(&mut app), ["!one"]);
+
+    // A later session reads it back as a command, however long it is.
+    let long = format!("!echo {}", "word ".repeat(200) + "\nend");
+    let line = crate::prompt_history::Prompt::new(long.clone(), Default::default()).to_json("/a");
+    let prompt = crate::prompt_history::Prompt::from_json(line.as_bytes(), "/a").unwrap();
+    let mut later = shell_app();
+    later.set_past_prompts(vec![prompt]);
+    press(&mut later, KeyCode::Up);
+    assert!(later.shell_draft());
+    press(&mut later, KeyCode::Enter);
+    assert_eq!(shell_runs(&mut later)[0].1, long[1..]);
+}
+
+#[test]
+fn a_replayed_shell_command_comes_back_as_a_command() {
+    let mut app = shell_app();
+    let command = format!("echo {}\nend", "word ".repeat(200));
+    let state =
+        crate::shell::State::finished(&serde_json::json!({"exitCode": 0, "signal": null}), "ok");
+    app.apply(Update::HistoryStart);
+    for command in [command.clone(), "echo \u{2060}".into()] {
+        app.apply(Update::ShellRecorded {
+            run: 1,
+            command,
+            state: state.clone(),
+        });
+    }
+    app.apply(Update::HistoryEnd {
+        complete: true,
+        oldest_seq: None,
+    });
+    press(&mut app, KeyCode::Up);
+    // As a block it would go to the model.
+    assert!(app.shell_draft() && app.draft.collapsed_pastes().is_empty());
+    assert_eq!(app.draft.text()[1..], command);
+}
+
+#[test]
+fn a_shell_command_run_from_history_gives_the_draft_back() {
+    let mut app = shell_app();
+    app.remember_input("!make".into());
+    type_text(&mut app, "half a thought");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "!make");
+    press(&mut app, KeyCode::Enter);
+    let run = shell_runs(&mut app)[0].0;
+    assert_eq!(app.draft.text(), "half a thought");
+    // A prompt that waits leaves the draft behind it in history.
+    press(&mut app, KeyCode::Up);
+    app.draft.set("why?");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.waiting().collect::<Vec<_>>(), ["why?"]);
+    assert_eq!(app.history.last().unwrap().text(), "half a thought");
+    app.apply(shell_done(run));
+    assert_eq!(submits(&mut app), ["why?"]);
+}
+
+#[test]
+fn a_shell_command_waits_for_the_clipboard_too() {
+    let mut app = shell_app();
+    type_text(&mut app, "!cat ");
+    control(&mut app, 'v');
+    press(&mut app, KeyCode::Enter);
+    assert!(shell_runs(&mut app).is_empty());
+    app.clipboard_text("a\nb\n");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(shell_runs(&mut app)[0].1, "cat a\nb");
+}
+
+#[test]
+fn commands_that_never_ran_are_named_and_kept() {
+    let mut app = shell_app();
+    enter(&mut app, "!make");
+    shell_runs(&mut app);
+    enter(&mut app, "!later");
+    app.begin_switch_to(None);
+    app.session_started("s2".into());
+    assert!(
+        texts(&app)
+            .iter()
+            .any(|text| text.contains("Did not run: !later"))
+    );
+    assert_eq!(app.history.last().unwrap().text(), "!later");
+    assert!(shell_runs(&mut app).is_empty());
 }

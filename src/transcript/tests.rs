@@ -3525,3 +3525,116 @@ fn the_live_line_ends_the_run_below_its_diffs() {
         );
     });
 }
+
+#[test]
+fn find_reaches_shell_commands_and_their_output() {
+    let output: String = (0..900).map(|n| format!("line {n}\n")).collect();
+    let mut transcript = Transcript::new(10);
+    transcript.push(Cell::Shell(Shell {
+        run: 1,
+        command: "echo start\nseq 900".into(),
+        state: crate::shell::State::Running(String::new()),
+    }));
+    assert!(transcript.find_matches("line 5").is_empty());
+    transcript.update_shell(
+        1,
+        crate::shell::State::finished(&serde_json::json!({"exitCode": 0}), &output),
+    );
+    for (query, field) in [
+        ("seq", FindField::ToolTarget),
+        ("line 5", FindField::ToolResult),
+        ("line 899", FindField::ToolResult),
+    ] {
+        let found = transcript.find_matches(query)[0];
+        assert_eq!(found.field, field);
+        transcript.height(60, find_view(found));
+        let row = transcript.find_row(&found).expect(query);
+        let line = &transcript.rows(row, 1)[0];
+        assert!(line.to_string().contains(query), "{query}: {line}");
+        assert!(super::text::row_has_highlight(line), "{query}");
+    }
+}
+
+#[test]
+fn a_long_line_of_shell_output_never_hides_the_end() {
+    let output = format!("{}\n{}the error", "a".repeat(60_000), "row\n".repeat(600));
+    for (lines, exit) in [(&output, 1), (&output, 0), (&"b".repeat(60_000), 0)] {
+        let mut transcript = Transcript::new(10);
+        transcript.push(Cell::Shell(Shell {
+            run: 1,
+            command: "x".into(),
+            state: crate::shell::State::finished(&serde_json::json!({"exitCode": exit}), lines),
+        }));
+        let show = |transcript: &mut Transcript, display| {
+            let view = View {
+                display,
+                ..View::default()
+            };
+            let height = transcript.height(60, view);
+            let rows = transcript.rows(0, height);
+            rows.iter().map(Line::to_string).collect::<Vec<_>>()
+        };
+        let folded = show(&mut transcript, Display::Normal);
+        assert!(folded.len() < 20, "{}", folded.len());
+        assert!(folded.iter().any(|row| row.contains("click to expand")));
+        let open = show(&mut transcript, Display::Detailed);
+        assert!(open.len() <= TOOL_FULL + 8 && open.len() > 30);
+        assert!(open.iter().any(|row| row.contains("collapse")));
+        if exit == 1 {
+            for rows in [folded, open] {
+                assert!(rows.iter().any(|row| row.contains("the error")));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_finished_shell_command_says_what_matters() {
+    let rows = |result: serde_json::Value, output: &str, width| {
+        let mut transcript = Transcript::new(10);
+        transcript.push(Cell::Shell(Shell {
+            run: 1,
+            command: "x".into(),
+            state: crate::shell::State::finished(&result, output),
+        }));
+        let height = transcript.height(width, View::default());
+        let rows = transcript.rows(0, height);
+        rows.iter()
+            .map(|row| row.to_string().trim().to_owned())
+            .filter(|row| !row.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let lines: Vec<String> = (1..=20).map(|n| format!("l{n}")).collect();
+    // One that worked: how it began and how it ended.
+    let shown = rows(
+        serde_json::json!({"exitCode": 0, "durationMs": 12_300}),
+        &lines.join("\n"),
+        80,
+    );
+    assert_eq!(shown[1..4], ["⎿ l1", "l2", "l3"]);
+    assert_eq!(shown[4], "… 8 lines · click to expand");
+    assert_eq!(shown[5..14], lines[11..]);
+    assert_eq!(shown[14..], ["took 12s"]);
+    // One that failed: only how it ended.
+    let shown = rows(
+        serde_json::json!({"exitCode": 2, "durationMs": 999}),
+        &lines.join("\n"),
+        80,
+    );
+    assert_eq!(shown[1], "⎿ … 8 earlier lines · click to expand");
+    assert_eq!(shown.last().unwrap(), "exit code 2");
+    let silent = rows(
+        serde_json::json!({"exitCode": 0, "durationMs": 1_000}),
+        "",
+        80,
+    );
+    assert_eq!(silent[1..], ["⎿ no output · took 1s"]);
+    // The path of the whole output is shown whole.
+    let path = format!("/tmp/{}/all.log", "deep".repeat(20));
+    let shown = rows(
+        serde_json::json!({"exitCode": 0, "truncated": true, "spillPath": path}),
+        "end",
+        40,
+    );
+    assert!(shown.concat().ends_with(&path), "{shown:?}");
+}

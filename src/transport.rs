@@ -249,6 +249,17 @@ pub enum Update {
         summary: String,
         outcome: SubagentOutcome,
     },
+    /// The user's shell command `run` changed.
+    Shell {
+        run: u64,
+        state: crate::shell::State,
+    },
+    /// A finished shell command from the session log, not shown here yet.
+    ShellRecorded {
+        run: u64,
+        command: String,
+        state: crate::shell::State,
+    },
     /// Harness asks permission before a guarded operation.
     Approval(Approval),
     /// A live approval no longer accepts input.
@@ -896,6 +907,14 @@ pub enum Control {
     /// Joins the running turn with text (`agent.steer`).
     Steer {
         text: String,
+    },
+    /// Runs a command the user typed; `Update::Shell` reports it.
+    RunShell {
+        run: u64,
+        command: String,
+    },
+    StopShell {
+        run: u64,
     },
     /// Withdraws the user prompts queued for later turns (`/queue clear`).
     ClearQueue,

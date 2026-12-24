@@ -14,7 +14,8 @@ impl App {
     }
 
     pub(super) fn voice_command_draft(&self) -> bool {
-        self.draft.text().starts_with('/') && self.draft.is_visible_single_line()
+        self.shell_draft()
+            || (self.draft.text().starts_with('/') && self.draft.is_visible_single_line())
     }
 
     pub(super) fn voice_sync_focus(&mut self) {

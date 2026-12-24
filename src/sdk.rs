@@ -95,6 +95,8 @@ pub struct SdkSession {
     /// Subagent sessions already announced.
     subagents: std::collections::HashSet<String>,
     descendants: std::collections::HashSet<String>,
+    /// Shell commands the transcript already shows.
+    shells: std::collections::HashSet<u64>,
     /// Models of children the transcript has not announced yet.
     subagent_models: std::collections::HashMap<String, String>,
     /// `schedule_create` calls without a result yet.
@@ -290,6 +292,7 @@ impl SdkSession {
             restored_selection: None,
             subagents: Default::default(),
             descendants: Default::default(),
+            shells: Default::default(),
             subagent_models: Default::default(),
             scheduling: Default::default(),
             bridge,

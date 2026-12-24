@@ -368,6 +368,7 @@ impl SdkSession {
         }
         self.subagents.clear();
         self.descendants.clear();
+        self.shells.clear();
         self.subagent_models.clear();
         self.scheduling.clear();
         self.work_active = false;

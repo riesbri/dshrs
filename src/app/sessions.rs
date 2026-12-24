@@ -273,6 +273,7 @@ impl App {
         }
         self.leave_pasting();
         self.settle_draft();
+        self.restore_prompts();
         let outgoing = self.take_live_stash();
         let evicted = self.stash_insert(from.clone(), outgoing);
         if let Some(stash) = target.and_then(|target| self.stash_take(target)) {
@@ -911,6 +912,10 @@ impl App {
         self.info.session = session;
         self.session_attached = true;
         self.cwd_pending = false;
+        // Before what waits returns to the draft, which must not be a history
+        // entry then: this history goes with its session.
+        let stashed = self.settle_draft();
+        let unrun = self.leave_shell();
         if resumed {
             // A reopened session's directory is not the launch cwd.
             // Keep it explicitly unknown until the SDK cwd read lands.
@@ -941,7 +946,6 @@ impl App {
         // a resumed session's restored stash, a fresh session's empty
         // composer, or text typed while a startup resume was in flight.
         // Nothing is cleared on attach.
-        let stashed = self.settle_draft();
         self.history.clone_from(&self.past);
         self.history_base = 0;
         self.history_edits.clear();
@@ -1013,6 +1017,7 @@ impl App {
             self.whale = Whale::start();
             self.notify("New Harness session", Tone::Info);
         }
+        self.report_unrun(unrun);
         // Said again: the messages above took its place.
         if stashed {
             self.notify_stashed();

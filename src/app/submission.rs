@@ -1,6 +1,6 @@
 //! Submitting the draft: attachments, prompt history and admission outcomes.
 
-use super::{App, Connection, Effect, HISTORY, Tone};
+use super::{App, Connection, Effect, HISTORY, Tone, sessions::SessionStash};
 use crate::{
     attachments::{self, Image},
     commands::{self, Command},
@@ -31,10 +31,23 @@ pub(super) struct UncertainSubmission {
     pub(super) shortcut: bool,
 }
 
+/// The text a draft submits, and whether it holds a paste, whose bytes are
+/// sent exactly.
+fn prompt_text(draft: &Composer) -> (String, bool) {
+    let text = draft.text();
+    if draft.has_paste() {
+        (text.to_owned(), true)
+    } else {
+        (text.trim_end().to_owned(), false)
+    }
+}
+
 impl App {
     pub fn submission_attachments(&self) -> &[Image] {
         if self.shortcut_submission {
             &[]
+        } else if let Some(held) = &self.shell.sending {
+            &held.staged
         } else {
             &self.staged
         }
@@ -140,7 +153,7 @@ impl App {
         self.keep_in_history(draft);
     }
 
-    fn keep_in_history(&mut self, prompt: Prompt) {
+    pub(super) fn keep_in_history(&mut self, prompt: Prompt) {
         if !prompt.text().trim().is_empty() {
             self.remember_input(prompt);
         }
@@ -403,7 +416,7 @@ impl App {
     }
 
     /// The prompt was sent, or the command run: later sessions can recall it too.
-    fn remember_sent(&mut self, prompt: Prompt) {
+    pub(super) fn remember_sent(&mut self, prompt: Prompt) {
         let repeated = self
             .past
             .last()
@@ -422,6 +435,19 @@ impl App {
     /// the look this directory's history remembers.
     pub(super) fn remember_replayed(&mut self, text: String) {
         let prompt = self.known_prompt(text);
+        self.move_to_end(prompt);
+    }
+
+    /// A shell command a resumed session recorded. It was on screen when it
+    /// ran, so it comes back as text to edit: a block would be sent as a prompt.
+    pub(super) fn remember_replayed_shell(&mut self, command: &str) {
+        let text = format!("!{command}");
+        if crate::composer::displayable(&text) {
+            self.move_to_end(Prompt::new(text, Shape::default()));
+        }
+    }
+
+    fn move_to_end(&mut self, prompt: Prompt) {
         // Entries are known by number while one is shown or edited.
         if self.browsing.is_none() && self.history_edits.is_empty() {
             self.history.retain(|entry| entry.text() != prompt.text());
@@ -564,12 +590,11 @@ impl App {
             self.notify("Wait for /cd to finish · draft kept", Tone::Warning);
             return None;
         }
-        let has_paste = self.draft.has_paste();
-        let text = if has_paste {
-            self.draft.text().to_owned()
-        } else {
-            self.draft.text().trim_end().to_owned()
-        };
+        if self.shell_draft() {
+            self.submit_shell();
+            return None;
+        }
+        let (text, has_paste) = prompt_text(&self.draft);
         let mut native_text = None;
         if let Some(input) = commands::exact(self.draft.text()) {
             use commands::NativeForm;
@@ -632,6 +657,13 @@ impl App {
             );
             return None;
         }
+        if native_text.is_some() && self.shell_running() {
+            self.notify(
+                "A shell command is running · esc stops it · draft kept",
+                Tone::Warning,
+            );
+            return None;
+        }
         if !self.submission_ready() {
             return None;
         }
@@ -642,6 +674,10 @@ impl App {
                 "Steering is out of sync · /enter queue sends it as the next turn · draft kept",
                 Tone::Warning,
             );
+            return None;
+        }
+        if native_text.is_none() && !steer && self.holds_prompts() {
+            self.hold_prompt();
             return None;
         }
         self.begin_submission(text.clone());
@@ -747,13 +783,35 @@ impl App {
     fn begin_submission(&mut self, text: String) {
         self.leave_history();
         self.history_edits.clear();
+        let shape = Shape::of(&self.draft);
+        self.admit(text, shape, self.staged.len(), self.staged_ids.clone());
+    }
+
+    fn admit(&mut self, text: String, shape: Shape, images: usize, image_ids: Vec<u64>) {
         self.admitting = true;
         self.shortcut_submission = false;
-        self.submitted_images = self.staged.len();
-        self.submitted_image_ids = self.staged_ids.clone();
+        self.submitted_images = images;
+        self.submitted_image_ids = image_ids;
         self.set_running(self.running);
         self.submitted = text;
-        self.submitted_shape = Shape::of(&self.draft);
+        self.submitted_shape = shape;
+    }
+
+    /// Whether nothing but the turn or a command keeps a prompt waiting.
+    pub(super) fn prompt_sendable(&self) -> bool {
+        self.model_fence.is_none()
+            && self.model_change == ModelChange::Stable
+            && !self.uncertain_submission_pending()
+    }
+
+    /// Submits a prompt that waited, without touching the composer.
+    pub(super) fn submit_held(&mut self, held: SessionStash) {
+        let (text, _) = prompt_text(&held.composer);
+        let shape = Shape::of(&held.composer);
+        let (images, image_ids) = (held.staged.len(), held.staged_ids.clone());
+        self.admit(text.clone(), shape, images, image_ids);
+        self.shell.sending = Some(held);
+        self.effects.push(Effect::Submit(text));
     }
 
     /// Begin a shortcut-triggered native command without touching the composer.
@@ -798,9 +856,13 @@ impl App {
         self.connection == Connection::Lost || self.steers.is_desynchronized()
     }
 
-    /// Returns a native command lifted at submission to the composer, unless
-    /// the user has started another draft since.
+    /// Returns what left the composer before Harness accepted it: a prompt
+    /// that waited, or a native command unless the user has started another
+    /// draft since.
     pub(super) fn restore_lifted_command(&mut self) {
+        if let Some(held) = self.shell.sending.take() {
+            self.restore_prompt(held);
+        }
         if std::mem::take(&mut self.native_lifted) && self.draft.text().is_empty() {
             self.draft.set(&self.submitted);
         }
@@ -929,15 +991,17 @@ impl App {
         self.native_lifted = false;
         self.session_live = true;
         self.prompted |= !self.shortcut_submission;
+        let held = self.shell.sending.take().is_some();
         if !self.shortcut_submission {
-            let sent = self.submitted_images.min(self.staged.len());
-            self.consume_staged(sent);
+            if !held {
+                self.consume_staged(self.submitted_images);
+            }
             let shape = std::mem::take(&mut self.submitted_shape);
             let pasted = shape.pasted;
             self.remember_sent(Prompt::new(self.submitted.clone(), shape));
-            // A steer's draft was already hidden at dispatch; never
-            // clear a newer draft that happens to match its text.
-            if !steer {
+            // The draft of a steer or of a prompt that waited left the
+            // composer before; never clear a newer one that matches its text.
+            if !steer && !held {
                 let submitted = std::mem::take(&mut self.submitted);
                 self.consume_sent(&submitted, pasted);
                 self.submitted = submitted;

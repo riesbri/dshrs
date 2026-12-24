@@ -45,6 +45,7 @@ mod select;
 mod send;
 mod settings;
 mod settings_ui;
+mod shell;
 mod spare;
 mod startup_report;
 mod steer;

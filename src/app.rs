@@ -12,6 +12,7 @@ mod providers;
 mod routing;
 mod session_info;
 mod sessions;
+mod shell;
 mod submission;
 mod tool_inspector;
 mod updates;
@@ -145,6 +146,10 @@ struct FileLookup {
     last_id: u64,
     /// Where a mention whose menu Esc closed starts.
     dismissed: Option<usize>,
+    /// Where the word of a shell command that Tab is completing starts.
+    shell: Option<usize>,
+    /// Tab waits for the next answer.
+    completing: bool,
     /// A failure is reported once, not on every key.
     warned: bool,
 }
@@ -306,6 +311,7 @@ pub struct App {
     pub started: Option<Instant>,
     /// Harness's next-turn inbox, oldest first; user entries are shown.
     pub queue: Vec<Queued>,
+    shell: shell::ShellQueue,
     /// Transient steering presentation: pending rows, hidden drafts, retired
     /// identity scope, synchronization status and selection row reservation.
     /// Kept out of the committed transcript until Harness confirms consumption.
@@ -522,7 +528,7 @@ pub struct App {
     pub stopping: bool,
     /// A first Esc on a draft; the second clears it.
     clear_armed: Option<Instant>,
-    /// A prompt reached Harness in this session.
+    /// A prompt or a shell command's output reached Harness in this session.
     prompted: bool,
     /// The Ctrl-P panel, kept while something else is open over it.
     pub paste_editor: Option<Box<PasteEditor>>,
@@ -601,6 +607,7 @@ impl App {
             compacting: None,
             started: Some(Instant::now()),
             queue: Vec::new(),
+            shell: Default::default(),
             steers: SteerPresentation::default(),
             turn_output: false,
             submitted: String::new(),
@@ -725,7 +732,7 @@ impl App {
         }
     }
 
-    /// Whether any prompt reached Harness, so the session is worth resuming.
+    /// Whether a prompt or command reached Harness, so the session is worth resuming.
     pub fn prompted(&self) -> bool {
         self.prompted
     }
@@ -834,9 +841,14 @@ impl App {
         }
         let prompt = launch.prompt;
         self.launch = None;
-        if prompt == Some(self.draft.revision())
-            && let Some(effect) = self.submit()
-        {
+        if prompt != Some(self.draft.revision()) {
+            return;
+        }
+        // Whoever wrote the command line may not have written this text: a
+        // script can pass on an issue's title. Only a key press runs a command.
+        if self.shell_draft() {
+            self.notify("Enter runs this as a shell command", Tone::Warning);
+        } else if let Some(effect) = self.submit() {
             self.effects.push(effect);
         }
     }
@@ -1242,6 +1254,12 @@ impl App {
             .map(|entry| entry.text.as_str())
     }
 
+    /// Everything waiting above the composer: first what Harness has queued,
+    /// then the shell commands and prompts waiting here.
+    pub fn waiting(&self) -> impl Iterator<Item = &str> {
+        self.queued().chain(self.shell.waiting())
+    }
+
     pub fn busy(&self) -> bool {
         self.admitting || self.running
     }
@@ -1444,8 +1462,18 @@ impl App {
     }
 
     fn file_mention(&self) -> Option<Mention> {
-        let mention = self.draft.mention()?;
+        let mention = self.lookup()?;
         (self.files.dismissed != Some(mention.range.start)).then_some(mention)
+    }
+
+    /// The path being typed: an `@` mention, or in a shell command the word
+    /// Tab was pressed on.
+    fn lookup(&self) -> Option<Mention> {
+        if self.shell_draft() {
+            let word = self.files.shell.and_then(|_| self.draft.shell_word())?;
+            return (self.files.shell == Some(word.range.start)).then_some(word);
+        }
+        self.draft.mention()
     }
 
     fn file_suggestions(&self) -> Vec<Suggestion> {
@@ -1456,6 +1484,7 @@ impl App {
             return Vec::new();
         };
         let typed = &self.draft.text()[mention.range.clone()];
+        let shell = self.shell_draft();
         // Until Harness answers this query, keep only the earlier matches that
         // still contain it, so Enter cannot insert a path that was typed past.
         let current = self.files.answered.as_deref() == Some(mention.query.as_str());
@@ -1467,7 +1496,11 @@ impl App {
             .filter(|file| current || file.path.to_lowercase().contains(&query))
             .filter_map(|file| {
                 Some(Suggestion {
-                    accept: Accept::File(mention_text(file, mention.quoted)?),
+                    accept: Accept::File(if shell {
+                        shell::shell_path(&file.path, file.directory)?
+                    } else {
+                        mention_text(file, mention.quoted)?
+                    }),
                     label: if file.directory {
                         format!("{}/", file.path)
                     } else {
@@ -1513,8 +1546,10 @@ impl App {
             self.skills.read_live = Some(self.session_live);
             self.effects.push(Effect::Control(Control::CompleteSkills));
         }
-        let Some(mention) = self.draft.mention() else {
+        let Some(mention) = self.lookup() else {
             self.files.dismissed = None;
+            self.files.shell = None;
+            self.files.completing = false;
             self.files.answered = None;
             self.files.files.clear();
             return;
@@ -1559,6 +1594,7 @@ impl App {
             }
         }
         self.popup = 0;
+        self.complete_only_path();
         self.track_completion();
     }
 
@@ -1579,7 +1615,7 @@ impl App {
     fn accept_suggestion(&mut self, chosen: Suggestion, run: bool) -> Option<Effect> {
         match chosen.accept {
             Accept::File(text) => {
-                if let Some(mention) = self.draft.mention() {
+                if let Some(mention) = self.lookup() {
                     // A directory stays open so the next level can follow.
                     let text = if text.ends_with('/') {
                         text

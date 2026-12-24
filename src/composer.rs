@@ -491,6 +491,41 @@ impl Composer {
         })
     }
 
+    /// Whether the draft is a shell command: it starts with a `!` that is on
+    /// screen, not inside a collapsed paste.
+    pub fn is_shell_command(&self) -> bool {
+        self.text.starts_with('!') && self.collapsed.first().is_none_or(|paste| paste.start > 0)
+    }
+
+    /// The word of a shell command (`!…`) that ends at the caret, for path
+    /// completion, with its escapes resolved. `None` inside quotes.
+    pub fn shell_word(&self) -> Option<Mention> {
+        let before = self.text[..self.cursor].strip_prefix('!')?;
+        let (mut start, mut query, mut quote) = (1, String::new(), None);
+        let mut chars = before.char_indices();
+        while let Some((at, ch)) = chars.next() {
+            match (quote, ch) {
+                (Some(open), _) if ch == open => quote = None,
+                (Some('\''), _) => {}
+                (_, '\\') => query.extend(chars.next().map(|(_, ch)| ch)),
+                (Some(_), _) => {}
+                (None, '\'' | '"') => quote = Some(ch),
+                (None, _) if ch.is_whitespace() || "=<>|;&(".contains(ch) => {
+                    start = 1 + at + ch.len_utf8();
+                    query.clear();
+                }
+                (None, _) => query.push(ch),
+            }
+        }
+        let range = start..self.cursor;
+        let plain = quote.is_none() && !self.text[range.clone()].contains(['\'', '"']);
+        plain.then_some(Mention {
+            range,
+            query,
+            quoted: false,
+        })
+    }
+
     /// Replaces a mention with its completed spelling as one undoable edit.
     pub fn complete_mention(&mut self, mention: &Mention, text: &str) {
         self.checkpoint(Edit::Other);

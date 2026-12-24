@@ -187,12 +187,12 @@ impl App {
 
     /// The only writer of `started` during update handling. The clock runs
     /// while Harness is connecting or reopening a session, and while a
-    /// submission, turn or compaction is live on an attached session; a turn
+    /// submission, turn, compaction or shell command is live on an attached session; a turn
     /// keeps its own clock across an automatic compaction inside it.
     pub(super) fn sync_activity_clock(&mut self) {
         let active = match self.connection {
             Connection::Connecting | Connection::Resuming => true,
-            Connection::Ready => self.busy() || self.compacting.is_some(),
+            Connection::Ready => self.busy() || self.compacting.is_some() || self.shell_running(),
             Connection::Unattached | Connection::Lost => false,
         };
         if active {

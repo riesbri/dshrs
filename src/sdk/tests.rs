@@ -76,6 +76,7 @@ fn session() -> SdkSession {
         restored_selection: None,
         subagents: Default::default(),
         descendants: Default::default(),
+        shells: Default::default(),
         subagent_models: Default::default(),
         scheduling: Default::default(),
         bridge: None,
@@ -8044,6 +8045,8 @@ fn pending_kinds(sdk: &SdkSession) -> Vec<&'static str> {
             BridgeCall::Steer => "steer",
             BridgeCall::CancelCompaction => "cancel-compaction",
             BridgeCall::ClearQueue => "clear-queue",
+            BridgeCall::Shell { .. } => "shell",
+            BridgeCall::StopShell => "stop-shell",
             BridgeCall::Work { .. } => "work",
             BridgeCall::Custom { .. } => "custom",
             BridgeCall::Settings { .. } => "settings",
@@ -10044,4 +10047,96 @@ fn a_call_left_running_in_another_session_times_nothing_here() {
             .any(|update| matches!(update, Update::ToolTook { .. })),
         "{updates:?}"
     );
+}
+
+#[test]
+fn a_shell_command_waits_for_its_session_and_is_shown_once() {
+    use crate::shell::{End, Finished, State};
+    let done = |output: &str| {
+        State::Done(Finished {
+            output: output.into(),
+            end: End::Exited(0),
+            cut: None,
+            took: None,
+            unrecorded: false,
+        })
+    };
+    let mut sdk = session();
+    let mut peer = mock_provider_bridge(&mut sdk);
+    sdk.pending.clear();
+    sdk.control(Operation::RunShell {
+        run: 7,
+        command: "ls".into(),
+    })
+    .unwrap();
+    let (&touch, _) = sdk.controls.iter().next().unwrap();
+    sdk.translate(&json!({"id": touch, "result": {}})).unwrap();
+    let request = next_bridge_request(&mut peer);
+    assert_eq!(request["method"], "session/shell/run");
+    assert_eq!(
+        request["params"],
+        json!({"sessionId": "s", "run": 7, "command": "ls"})
+    );
+    // It may take as long as it likes.
+    assert_eq!(BridgeCall::Shell { run: 7 }.timeout(), None);
+    for (session, text) in [("other", "no"), ("s", "a")] {
+        sdk.bridge_frame(&json!({"method": "session/shell-output",
+            "params": {"sessionId": session, "run": 7, "text": text}}))
+            .unwrap();
+    }
+    sdk.bridge_frame(&json!({"id": request["id"], "result": {"output": "a\nb\n",
+        "exitCode": 0, "signal": null, "stopped": false, "truncated": false}}))
+        .unwrap();
+    // The log repeats what is on screen, and has one from another window.
+    let entry = |run: u64| {
+        json!({"id": format!("m{run}"), "content": [{"text": ""}, {"text": "out"}, {"text": ""}],
+            "source": {"kind": "user-shell", "run": run, "command": "pwd", "exitCode": 0,
+                "signal": null, "stopped": false, "truncated": false}})
+    };
+    let splice = json!({"target": "next-step", "start": 0, "removedCount": 0,
+        "inserted": [entry(7), entry(8)]});
+    sdk.translate(&event(1, "agent/inbox/spliced", splice))
+        .unwrap();
+    sdk.translate(&event(2, "user/message", entry(8))).unwrap();
+    assert_eq!(
+        sdk.pending.drain(..).collect::<Vec<_>>(),
+        [
+            Update::Shell {
+                run: 7,
+                state: State::Running("a".into())
+            },
+            Update::Shell {
+                run: 7,
+                state: done("a\nb\n")
+            },
+            Update::ShellRecorded {
+                run: 8,
+                command: "pwd".into(),
+                state: done("out")
+            },
+        ]
+    );
+}
+
+#[test]
+fn stopping_a_shell_command_before_it_is_sent_never_runs_it() {
+    let mut sdk = session();
+    let _peer = mock_provider_bridge(&mut sdk);
+    sdk.pending.clear();
+    sdk.control(Operation::RunShell {
+        run: 7,
+        command: "ls".into(),
+    })
+    .unwrap();
+    let (&touch, _) = sdk.controls.iter().next().unwrap();
+    sdk.control(Operation::StopShell { run: 7 }).unwrap();
+    let _ = sdk.translate(&json!({"id": touch, "result": {}}));
+    assert_eq!(pending_kinds(&sdk), ["work"]);
+    assert!(matches!(
+        sdk.pending.drain(..).collect::<Vec<_>>()[..],
+        [Update::Shell {
+            run: 7,
+            state: crate::shell::State::Failed(_)
+        }]
+    ));
 }

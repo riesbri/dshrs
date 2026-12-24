@@ -10,6 +10,7 @@ Press `?` on an empty prompt for a short version.
 | Shift+Enter, Alt+Enter, Ctrl+Enter, Ctrl+J | New line |
 | ↑ / ↓ | Move between lines, then through [prompt history](guide.md#prompts). ↑ first brings back queued prompts and pending steers |
 | `@` | Complete a file or directory: ↑/↓ choose, Tab or Enter inserts, Esc closes |
+| `!` on an empty prompt | Shell command: Enter runs it, Tab completes from history or a path, Esc or Backspace leaves |
 | `/` | Complete a command or skill: Tab completes, Enter runs |
 | Ctrl+G | Edit the prompt in `$VISUAL`, `$EDITOR` or `vi` |
 | Ctrl+V | Attach the clipboard image, or paste its text (on Linux with `wl-paste` or `xclip`). Over SSH this is the remote machine's clipboard: paste text with your terminal's own key. Enter waits while the clipboard is being read; Esc after it gives up the paste |
@@ -58,9 +59,9 @@ Text with characters the prompt cannot show, such as terminal escapes, and text 
 
 | Key | Action |
 | --- | --- |
-| Esc | Close the `/` or `@` menu, else interrupt the running turn or `/compact`. When idle, twice clears the prompt, which stays in history |
-| Ctrl+C | With text selected anywhere, copy it and nothing else. Otherwise each press takes one step back: close the dialog, interrupt the turn (the prompt stays), clear the prompt, then twice to quit |
-| Ctrl+D twice on an empty prompt | Quit. This ends a running turn, and dshrs says so first |
+| Esc | Close the `/` or `@` menu, else interrupt the running turn, or stop the shell command or `/compact`. When idle, twice clears the prompt, which stays in history |
+| Ctrl+C | With text selected anywhere, copy it and nothing else. Otherwise each press takes one step back: close the dialog, interrupt the turn or stop the shell command (the prompt stays), clear the prompt, then twice to quit |
+| Ctrl+D twice on an empty prompt | Quit. This ends a running turn or shell command, and dshrs says so first |
 | Ctrl+Z | Suspend to the shell; `fg` returns. A running turn continues |
 | Shift+Tab | Next reasoning effort |
 | Alt+G | Toggle plan mode |

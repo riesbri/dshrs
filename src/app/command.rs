@@ -282,7 +282,7 @@ impl App {
                 );
             }
             Command::Queue if argument.is_empty() => {
-                let text = match self.queued().count() {
+                let text = match self.waiting().count() {
                     0 => "No queued prompts · /queue clear cancels queued prompts".to_owned(),
                     1 => "1 queued prompt · /queue clear cancels it".to_owned(),
                     count => format!("{count} queued prompts · /queue clear cancels them"),
@@ -291,7 +291,10 @@ impl App {
             }
             // Harness owns the queue: the rows change only with its splices
             // and the result is reported once it answers.
-            Command::Queue => return Some(Effect::Control(Control::ClearQueue)),
+            Command::Queue => {
+                self.clear_waiting_shell();
+                return Some(Effect::Control(Control::ClearQueue));
+            }
             Command::Theme => {
                 let previous = crate::theme::Palette::current();
                 let current = previous.theme().id;

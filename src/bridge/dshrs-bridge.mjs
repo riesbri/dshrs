@@ -86,6 +86,14 @@
 //     from Harness's persisted modelSelection projection (`next`); null when the
 //     session records no selection. Read-only and never materializes a session.
 //   session/steer {sessionId, text} -> agent.steer, joining the running turn
+//   session/shell/run {sessionId, run, command} -> {output, exitCode, signal, stopped, truncated, spillPath?, durationMs?, unrecorded?}
+//     Runs a command the user typed through Harness's shell service, outside
+//     the agent's sandbox, approvals and jobs (docs/adr/0026). It never starts
+//     a model turn: once the agent is idle the result is injected as context
+//     for the next one, whose source (`user-shell`) also lets a resume show it.
+//     `session/shell-output {sessionId, run, text}` carries the newest output
+//     while it runs.
+//   session/shell/stop {run} -> {stopped}; false once it has ended
 //   sessions/list {limit?, opened?: {sessionId: ms}} -> roots capped at `limit`
 //     (default 200) plus a separate 200 delegated rows for displayed roots, with
 //     lineage, titles, openedAt and root/delegated totals; display order is
@@ -197,6 +205,37 @@ function requireInteger(name, value, min) {
     throw new Error(`${name} must be an integer ≥ ${min}`)
   }
   return value
+}
+
+// Live output of a user's shell command: how often, and how much of its end.
+const SHELL_OUTPUT_MS = 100
+const SHELL_OUTPUT_BYTES = 8 * 1024
+
+/**
+ * What the model reads of a command the user ran. The second block is the
+ * output alone, which the frontend shows again when the session is resumed.
+ */
+function shellMessage(run, command, result) {
+  const { output, exitCode, signal, stopped, truncated, spillPath, durationMs } = result
+  const status = stopped ? '[stopped by the user]'
+    : signal !== null ? `[killed by signal: ${signal}]` : `[exit code: ${exitCode}]`
+  const cut = truncated ? `\n[earlier output truncated; full output: ${spillPath ?? '(unavailable)'}]` : ''
+  const summary = `The user ran: ${command.replace(/\s+/g, ' ')}`
+  const blocks = [
+    'The user ran this shell command. It is context, not a request.\n'
+      + `<user-shell-command>\n${command}\n</user-shell-command>\n<user-shell-output>\n`,
+    output === '' ? '(no output)' : output,
+    `\n</user-shell-output>${cut}\n${status}`,
+  ]
+  return Object.freeze({
+    id: randomUUID(),
+    role: 'user',
+    content: blocks.map(text => ({ type: 'text', text })),
+    source: {
+      kind: 'user-shell', form: 'notice', summary: summary.length > 120 ? `${summary.slice(0, 119)}…` : summary,
+      run, command, exitCode, signal, stopped, truncated, durationMs, ...spillPath === undefined ? {} : { spillPath },
+    },
+  })
 }
 
 function requireString(name, value) {
@@ -2613,6 +2652,75 @@ export function apply(ctx, config) {
     return service
   }
 
+  const shellRuns = new Map()
+
+  async function runShell({ sessionId, run, command }) {
+    const agent = agentFor(sessionId)
+    requireString('command', command)
+    requireInteger('run', run, 1)
+    if (shellRuns.has(run)) throw new Error('this command is already running')
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, readLifetime.signal])
+    shellRuns.set(run, controller)
+    let timer
+    try {
+      const shell = ctx.get('agentPresets')?.serviceFor(agent, 'shell') ?? seam('shell')
+      const workdir = await seam('workingDirectory').ensure(agent, signal)
+      const started = performance.now()
+      const running = await shell.execute(shell.resolve({
+        // One stream keeps the order the command wrote its output in.
+        command: `exec 2>&1\n${command}`,
+        workdir,
+        onExpiry: 'none',
+        signal,
+        dshEnv: ctx.get('shellEnv')?.collect({ agent, signal }),
+        sandboxPolicy: { mode: 'danger-full-access', workspaceRoot: workdir, sessionId: agent.session.id },
+      }))
+      let offset = 0
+      let tail = ''
+      timer = setInterval(() => {
+        const read = running.observed.stdout.readFrom(offset)
+        offset = read.nextOffset
+        if (read.text === '') return
+        tail = newestWithinBytes(tail + read.text, SHELL_OUTPUT_BYTES).text
+        send({ method: 'session/shell-output', params: { sessionId, run, text: tail } })
+      }, SHELL_OUTPUT_MS)
+      const { stdout, exitCode, signal: killed, aborted } = await running.result()
+      const result = {
+        output: stdout.text, exitCode, signal: killed, stopped: aborted, truncated: stdout.truncated,
+        durationMs: Math.round(performance.now() - started),
+        ...stdout.spillPath === undefined ? {} : { spillPath: stdout.spillPath },
+      }
+      if (!readLifetime.signal.aborted) {
+        const idle = agent.status !== 'running'
+        const recorded = recordShell(agent, shellMessage(run, command, result))
+        if (idle && !await recorded) result.unrecorded = true
+      }
+      return result
+    } catch (error) {
+      if (controller.signal.aborted) return { output: '', exitCode: null, signal: null, stopped: true, truncated: false }
+      throw error
+    } finally {
+      clearInterval(timer)
+      shellRuns.delete(run)
+    }
+  }
+
+  // Input that reaches a running turn makes Harness take another model step,
+  // so the result waits for the end of a turn something else started.
+  async function recordShell(agent, message) {
+    try {
+      while (agent.status === 'running') await agent.whenIdle()
+      agent.inject(message)
+      // Harness saves an idle session only when asked to.
+      if (!await seam('sessions').flush(agent.session)) throw new Error('the session was not saved')
+      return true
+    } catch (error) {
+      ctx.logger?.warn?.(`dshrs bridge: shell result not recorded: ${error?.message ?? error}`)
+      return false
+    }
+  }
+
   // One read fence per live Agent, not a copy of Harness policy. Recompose can
   // replace the preset service and native definition while a picker is open.
   const permissionReads = new WeakMap()
@@ -3911,7 +4019,7 @@ export function apply(ctx, config) {
   // Harness sizes a workflow by CPU count, not by its subagent limit, and the
   // first agent over that limit ends the whole run. Each run is as wide as the
   // limit instead, and waits when other subagents hold the slots
-  // (docs/adr/0025). A run reads both fields only after `start` has returned.
+  // (docs/adr/0026). A run reads both fields only after `start` has returned.
   ctx.inject?.(['workflowEngine', 'subagents'], scope => {
     const engine = permissionIdentity(scope.workflowEngine)
     const start = engine?.start
@@ -4516,6 +4624,13 @@ export function apply(ctx, config) {
         // Same call Harness's session controller makes; queued input survives.
         agentFor(params.sessionId).cancel({ kind: 'user' }, { keepInbox: true })
         return { accepted: true }
+      }
+      case 'session/shell/run':
+        return runShell(params)
+      case 'session/shell/stop': {
+        const running = shellRuns.get(params.run)
+        running?.abort()
+        return { stopped: running !== undefined }
       }
       case 'session/queue/clear':
         return clearQueue(agentFor(params.sessionId, params.allowUnmaterialized))

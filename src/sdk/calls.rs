@@ -121,6 +121,11 @@ pub(super) enum BridgeCall {
     /// Cancels the open standalone compaction; its own command reply reports
     /// the outcome.
     CancelCompaction,
+    /// Runs the user's shell command until it ends.
+    Shell {
+        run: u64,
+    },
+    StopShell,
     /// Withdraws the queued user prompts; Harness's splices update the rows.
     ClearQueue,
     /// A `/work` read, observation, interrupt or job stop.
@@ -225,6 +230,8 @@ impl BridgeCall {
                 operation: AuthCall::SignIn,
                 ..
             } => None,
+            // It takes as long as the user lets it; Esc stops it.
+            Self::Shell { .. } => None,
             Self::Providers { .. }
             | Self::Models
             | Self::SessionInfo { .. }
@@ -236,6 +243,7 @@ impl BridgeCall {
             | Self::ApplyPermission
             | Self::CancelCompaction
             | Self::ClearQueue
+            | Self::StopShell
             | Self::RecallQueue => Some(STEER_TIMEOUT),
             Self::CompleteSkills | Self::CompleteFiles(_) => Some(PROVIDER_READ_TIMEOUT),
             Self::SelectModel(_) => Some(MODEL_SELECT_TIMEOUT),
@@ -284,6 +292,7 @@ impl BridgeCall {
                 | Self::Steer { .. }
                 | Self::CancelCompaction
                 | Self::ClearQueue
+                | Self::Shell { .. }
                 | Self::Review(_)
                 | Self::Work { .. }
         )
@@ -601,6 +610,14 @@ impl SdkSession {
             BridgeCall::Skills => Update::Failed(reason(TIMED_OUT)),
             BridgeCall::CompleteSkills => Update::SkillMatches(Err(reason(TIMED_OUT))),
             BridgeCall::CompleteFiles(read) => read.failed(reason(TIMED_OUT)),
+            BridgeCall::Shell { run } => {
+                let error = reason(TIMED_OUT);
+                return self.shell_failed(run, &error);
+            }
+            BridgeCall::StopShell => Update::Failed(format!(
+                "Could not confirm that the command stopped: {}",
+                reason(TIMED_OUT)
+            )),
             BridgeCall::RecallQueue => Update::QueueRecalled(Err(RecallFailure {
                 uncertain: sent && !matches!(failure, CallFailure::Unavailable),
                 reason: reason(TIMED_OUT),
@@ -636,6 +653,13 @@ impl SdkSession {
             }
         };
         self.emit(update);
+    }
+
+    pub(super) fn shell_failed(&mut self, run: u64, reason: &str) {
+        self.emit(Update::Shell {
+            run,
+            state: crate::shell::State::Failed(crate::shell::plain(reason)),
+        });
     }
 
     /// Settles one Work call from the transport. A failed watch clears the

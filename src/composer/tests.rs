@@ -1875,3 +1875,28 @@ fn generated_edits_keep_blocks_and_caret_sound() {
 fn generated_edits_at_length() {
     generated_block_edits(3_000..300_000);
 }
+
+#[test]
+fn a_shell_word_is_what_the_shell_would_read() {
+    for (typed, word) in [
+        ("!cat src/ma", Some(("src/ma", 5))),
+        ("!cat a\\ b", Some(("a b", 5))),
+        ("!x 'it is' one", Some(("one", 11))),
+        ("!make >ou", Some(("ou", 7))),
+        ("!a|b", Some(("b", 3))),
+        ("!x --file=re", Some(("re", 10))),
+        ("!cat ", Some(("", 5))),
+        ("!é", Some(("é", 1))),
+        ("!cat 'a b", None),
+        ("!cat \"a\"b", None),
+        ("cat a", None),
+    ] {
+        let mut composer = Composer::default();
+        composer.set(typed);
+        let found = composer.shell_word();
+        let found = found
+            .as_ref()
+            .map(|found| (found.query.as_str(), found.range.start));
+        assert_eq!(found, word, "{typed}");
+    }
+}

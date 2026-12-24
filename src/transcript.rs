@@ -1,6 +1,7 @@
 mod cells;
 mod runs;
 mod search;
+mod shell;
 mod text;
 mod tools;
 
@@ -23,6 +24,7 @@ pub(crate) use search::{
     name_mapping_builds, reset_name_mapping_builds, reset_tool_argument_parses,
     tool_argument_parses,
 };
+pub use shell::Shell;
 pub use text::truncate;
 use text::{
     cut_to_columns, fit, fit_line, locate_line_range, locate_source_line, preview_row,
@@ -60,6 +62,7 @@ pub enum Cell {
     Assistant(String),
     Thinking(Thought),
     Tool(Tool),
+    Shell(Shell),
     Todos(Vec<Todo>),
     Notice(String),
     /// A subagent Harness started: its name, the model it runs on once known
@@ -826,6 +829,7 @@ impl Transcript {
             Cell::User(_)
             | Cell::Assistant(_)
             | Cell::Notice(_)
+            | Cell::Shell(_)
             | Cell::SubagentStarted { .. }
             | Cell::SubagentSettled { .. }
             | Cell::Error(_) => {
