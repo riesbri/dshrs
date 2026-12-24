@@ -3,12 +3,13 @@ use crate::{
     chrome_selection::{Chrome, Target},
     display::{self, safe_text},
     mouse::Chip,
-    select, theme,
+    select,
+    stopwatch::format_duration,
+    theme,
     tokens::{compact, millions},
     transcript::truncate,
     transport::ModelChange,
     viewport::Geometry,
-    work::ui::format_duration,
 };
 use ratatui::{
     Frame,

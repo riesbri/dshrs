@@ -1,6 +1,5 @@
 //! How long something has been going on, not counting pauses.
 
-use crate::work::ui::format_duration;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +40,17 @@ impl Stopwatch {
     }
 }
 
+pub(crate) fn format_duration(ms: u64) -> String {
+    let seconds = ms / 1000;
+    match seconds {
+        0..=59 => format!("{seconds}s"),
+        60..=3_599 if seconds.is_multiple_of(60) => format!("{}m", seconds / 60),
+        60..=3_599 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        _ if seconds.is_multiple_of(3_600) => format!("{}h", seconds / 3_600),
+        _ => format!("{}h {:02}m", seconds / 3_600, (seconds % 3_600) / 60),
+    }
+}
+
 /// `48s`, once there is a whole second to show.
 pub fn whole_seconds(elapsed: Duration) -> Option<String> {
     (elapsed >= Duration::from_secs(1)).then(|| format_duration(elapsed.as_millis() as u64))
@@ -49,6 +59,23 @@ pub fn whole_seconds(elapsed: Duration) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duration_format_matches_activity_boundaries() {
+        let cases = [
+            (0, "0s"),
+            (59, "59s"),
+            (60, "1m"),
+            (61, "1m 01s"),
+            (3599, "59m 59s"),
+            (3600, "1h"),
+            (3665, "1h 01m"),
+            (90_061, "25h 01m"),
+        ];
+        for (seconds, expected) in cases {
+            assert_eq!(format_duration(seconds * 1000), expected);
+        }
+    }
 
     #[test]
     fn pauses_do_not_count_and_the_next_second_is_exact() {
