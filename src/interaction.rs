@@ -50,16 +50,20 @@ pub struct ApprovalInput {
     ready: bool,
 }
 
-impl Default for ApprovalInput {
-    fn default() -> Self {
+impl ApprovalInput {
+    /// `details_shown` preselects **Yes**. Without call details **No** is
+    /// preselected, so a fresh Enter never allows a call blind.
+    fn new(details_shown: bool) -> Self {
         Self {
-            choice: ApprovalChoice::Yes,
+            choice: if details_shown {
+                ApprovalChoice::Yes
+            } else {
+                ApprovalChoice::No
+            },
             ready: false,
         }
     }
-}
 
-impl ApprovalInput {
     fn rows(&self) -> [Line<'static>; 2] {
         let t = theme::get();
         [(ApprovalChoice::Yes, "Yes"), (ApprovalChoice::No, "No")].map(|(choice, label)| {
@@ -263,11 +267,12 @@ pub enum Step {
 
 impl Interaction {
     pub fn approval(approval: Approval, details: Option<Vec<CallDetail>>) -> Self {
+        let input = ApprovalInput::new(details.is_some());
         Self::Approval {
             approval,
             details,
             view: ApprovalView::default(),
-            input: ApprovalInput::default(),
+            input,
         }
     }
 
@@ -1064,6 +1069,7 @@ mod tests {
                 call: Some("c".into()),
                 reason: Some("writes outside the workspace".into()),
                 child_session: None,
+                arguments: None,
             },
             Some(vec![CallDetail::Target("rm -rf build".into())]),
         )
@@ -1152,9 +1158,27 @@ mod tests {
                 call: Some("c".into()),
                 reason: None,
                 child_session: None,
+                arguments: None,
             },
             details,
         )
+    }
+
+    #[test]
+    fn approval_without_details_defaults_to_no() {
+        let mut panel = approval_of(None);
+        let rows = shown(&panel, 60, 9);
+        assert!(
+            rows.iter()
+                .any(|row| row.starts_with("Harness did not show"))
+        );
+        assert!(rows.contains(&"❯ No".to_owned()));
+        assert!(!rows.contains(&"❯ Yes".to_owned()));
+        panel.approval_input_idle();
+        assert!(matches!(
+            panel.key(key(KeyCode::Enter)),
+            Step::Done(Reply::Approval(Outcome::Reject), _)
+        ));
     }
 
     #[test]

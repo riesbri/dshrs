@@ -51,9 +51,19 @@ impl SdkSession {
                 && method == "session.event"
                 && (session == self.session || self.descendants.contains(session))
             {
+                let event = &params["event"];
+                if session != self.session {
+                    if event["type"] == "subagent/catalog"
+                        && let Some(child) = event["data"]["childId"].as_str()
+                        && !child.is_empty()
+                    {
+                        self.descendants.insert(child.to_owned());
+                    }
+                    self.descendant_calls.event(session, event);
+                }
                 // Live approvals belong to the request's session, including
                 // descendants, regardless of the root's transcript/replay cut.
-                self.track_approval_event(session, &params["event"]);
+                self.track_approval_event(session, event);
             }
             if params["sessionId"] != self.session.as_str() {
                 return Ok(());

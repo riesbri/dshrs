@@ -101,7 +101,7 @@ Live text comes from the bridge, and committed messages from the SDK. The two ca
 
 ## Approvals
 
-A new approval has **Yes** selected but accepts no key until the loop has seen input go idle, so that an Enter or paste already on its way cannot approve it. It arms when:
+An approval preselects **Yes** when its call details are shown and **No** when they are missing, so a fresh Enter never allows a call blind. A subagent's call arguments are carried by the SDK when available, because child calls are not in the root transcript; if they are unavailable or were evicted, the panel warns that details are missing and preselects **No**. Either way a new approval accepts no key until the loop has seen input go idle, so that an Enter or paste already on its way cannot approve it. It arms when:
 
 - there are no more updates or input to process;
 - the frame that shows the request has been written;

@@ -831,7 +831,7 @@ pub enum CallDetail {
 
 /// Splits a call's arguments for an approval. Nothing is dropped: an argument
 /// this does not recognize is shown under its own name.
-pub(super) fn call_details(arguments: &str) -> Vec<CallDetail> {
+pub(crate) fn call_details(arguments: &str) -> Vec<CallDetail> {
     let mut object = match serde_json::from_str(arguments) {
         Ok(serde_json::Value::Object(object)) => object,
         _ if arguments.trim().is_empty() => return Vec::new(),

@@ -145,6 +145,7 @@ impl Ui {
             call: Some(id),
             reason: None,
             child_session: None,
+            arguments: None,
         }));
         self.draw();
         assert!(self.app.approval_input_idle());
@@ -214,6 +215,7 @@ fn a_double_click_cannot_answer_the_next_permission_too() {
         call: Some("call-1".into()),
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     ui.wait(1_000);
     let yes = ui.find("Yes");

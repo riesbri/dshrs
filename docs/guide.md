@@ -57,7 +57,7 @@ Esc or Ctrl+C interrupts the turn and keeps what you have typed. Queued prompts 
 
 ## Permissions
 
-When a tool needs your approval, a panel shows the whole command or edit. Enter allows it once, ↓ then Enter rejects it, and Esc cancels. Keys and clicks made before the panel appeared are ignored, so they cannot approve it.
+When a tool needs your approval, a panel shows the whole command or edit, including a subagent's call when its arguments are available. Enter allows it once, ↓ then Enter rejects it, and Esc cancels. Keys and clicks made before the panel appeared are ignored, so they cannot approve it. If the call's details are unavailable, the panel says so, selects **No**, and Enter rejects.
 
 `/permissions` chooses among Harness's presets, and Alt+P cycles through them, also during a turn. The footer shows the preset in effect.
 

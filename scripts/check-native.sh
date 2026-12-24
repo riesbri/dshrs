@@ -32,7 +32,7 @@ for file in tests/*-harness.mjs tests/harness-gate.mjs tests/share-providers.mjs
 done
 
 if [[ "$(uname -s)" == Linux ]]; then
-  for t in smoke exit mouse mouse-clicks selection composer-selection chrome-selection plan reasoning permission paste editing evict idle theme sdk-stdin compaction transcript runs steer-pending find input-safety inspection settings claude-keys spare; do
+  for t in smoke exit mouse mouse-clicks selection composer-selection chrome-selection plan reasoning permission subagent-approval paste editing evict idle theme sdk-stdin compaction transcript runs steer-pending find input-safety inspection settings claude-keys spare; do
     step /usr/bin/python3 "tests/pty-$t.py" "$bin"
   done
 fi

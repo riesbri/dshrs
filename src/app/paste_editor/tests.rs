@@ -152,6 +152,7 @@ fn an_approval_parks_the_panel_with_its_edits() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(app.modal.is_none(), "the approval has the keyboard");
     press(&mut app, KeyCode::Esc);
@@ -377,6 +378,7 @@ fn only_a_ctrl_c_right_after_the_warning_discards() {
                 call: None,
                 reason: None,
                 child_session: None,
+                arguments: None,
             }));
             press(app, KeyCode::Esc);
         }),

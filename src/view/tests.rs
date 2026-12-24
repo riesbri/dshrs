@@ -1790,6 +1790,7 @@ fn animation_hints_follow_the_visible_activity_branch() {
             call: None,
             reason: None,
             child_session: None,
+            arguments: None,
         }));
         app.modal = Some(work());
         // The interaction panel replaces the composed footer as well as
@@ -2626,14 +2627,19 @@ fn approval_panel_replaces_the_composer_with_yes_and_no() {
         call: None,
         reason: Some("write approval marker".into()),
         child_session: None,
+        arguments: None,
     }));
     assert!(screen(&mut app, 70, 20).contains("Allow fixture-write?"));
     assert!(app.approval_input_idle());
     let text = screen(&mut app, 70, 20);
     assert!(text.contains("Permission"), "{text}");
     assert!(text.contains("Allow fixture-write?"), "{text}");
+    assert!(
+        text.contains("Harness did not show this call's details here."),
+        "{text}"
+    );
     assert!(text.contains("reason write approval marker"), "{text}");
-    assert!(text.contains("❯ Yes") && text.contains("  No"), "{text}");
+    assert!(text.contains("  Yes") && text.contains("❯ No"), "{text}");
     assert!(
         text.contains("↑↓ select · enter confirm · esc cancel"),
         "{text}"
@@ -2659,6 +2665,7 @@ fn approval_panel_prioritizes_context_and_choices_at_small_sizes() {
         call: Some("a".into()),
         reason: Some("Update the marker. ".repeat(60)),
         child_session: None,
+        arguments: None,
     }));
     assert!(app.approval_input_idle());
     for (width, height) in [(80, 24), (44, 10), (36, 6)] {
@@ -2678,6 +2685,113 @@ fn approval_panel_prioritizes_context_and_choices_at_small_sizes() {
             );
         }
     }
+}
+
+#[test]
+fn subagent_approval_renders_the_full_child_command_without_a_transcript() {
+    use crate::transport::Approval;
+    let mut app = app();
+    app.apply(Update::Running(true));
+    let long = format!("echo {}", "x".repeat(72));
+    let command = format!("printf '%s\\n' first\n{long}\nprintf '%s\\n' last");
+    app.apply(Update::Approval(Approval {
+        ticket: 1,
+        tool: "bash".into(),
+        call: Some("child-call".into()),
+        reason: None,
+        child_session: Some("child".into()),
+        arguments: Some(serde_json::json!({"command": command}).to_string()),
+    }));
+    assert!(app.approval_input_idle());
+    let text = screen(&mut app, 120, 30);
+    assert!(text.contains("Allow bash?"), "{text}");
+    assert!(text.contains("(from a subagent)"), "{text}");
+    assert!(text.contains("printf '%s\\n' first"), "{text}");
+    assert!(text.contains(&long), "{text}");
+    assert!(text.contains("printf '%s\\n' last"), "{text}");
+    assert!(
+        !text.contains("Harness did not show this call's details here."),
+        "{text}"
+    );
+    assert!(text.contains("❯ Yes") && text.contains("  No"), "{text}");
+}
+
+#[test]
+fn root_and_subagent_approvals_with_the_same_call_id_do_not_mix() {
+    use crate::transport::Approval;
+    let mut app = app();
+    app.apply(Update::Running(true));
+    app.apply(Update::ToolCall {
+        id: "same-call".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "echo root command"}).to_string(),
+    });
+    let panel = |text: &str| {
+        let start = text
+            .lines()
+            .position(|line| line.contains("Allow bash?"))
+            .unwrap();
+        text.lines().skip(start).collect::<Vec<_>>().join("\n")
+    };
+
+    app.apply(Update::Approval(Approval {
+        ticket: 1,
+        tool: "bash".into(),
+        call: Some("same-call".into()),
+        reason: None,
+        child_session: None,
+        arguments: None,
+    }));
+    let root = panel(&screen(&mut app, 90, 26));
+    assert!(root.contains("echo root command"), "{root}");
+    assert!(!root.contains("echo child command"), "{root}");
+    assert!(!root.contains("Harness did not show"), "{root}");
+    assert!(root.contains("❯ Yes"), "{root}");
+    app.apply(Update::ApprovalSettled { ticket: 1 });
+
+    app.apply(Update::Approval(Approval {
+        ticket: 2,
+        tool: "bash".into(),
+        call: Some("same-call".into()),
+        reason: None,
+        child_session: Some("child".into()),
+        arguments: Some(serde_json::json!({"command": "echo child command"}).to_string()),
+    }));
+    let child = panel(&screen(&mut app, 90, 26));
+    assert!(child.contains("echo child command"), "{child}");
+    assert!(!child.contains("echo root command"), "{child}");
+    assert!(!child.contains("Harness did not show"), "{child}");
+    assert!(child.contains("❯ Yes"), "{child}");
+    app.apply(Update::ApprovalSettled { ticket: 2 });
+
+    // A child approval without its own arguments never falls back to the
+    // root transcript's call with the same id.
+    app.apply(Update::Approval(Approval {
+        ticket: 3,
+        tool: "bash".into(),
+        call: Some("same-call".into()),
+        reason: None,
+        child_session: Some("child".into()),
+        arguments: None,
+    }));
+    let missing = panel(&screen(&mut app, 90, 26));
+    assert!(
+        missing.contains("Harness did not show this call's details here."),
+        "{missing}"
+    );
+    assert!(!missing.contains("echo root command"), "{missing}");
+    assert!(
+        missing.contains("❯ No") && missing.contains("  Yes"),
+        "{missing}"
+    );
+    assert!(app.approval_input_idle());
+    assert_eq!(
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        Some(crate::app::Effect::Respond(
+            3,
+            crate::transport::Reply::Approval(crate::transport::Outcome::Reject)
+        ))
+    );
 }
 
 #[test]
@@ -3726,6 +3840,7 @@ fn approval_takeover_clears_selection() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(!app.selection.active());
 }
@@ -3956,6 +4071,7 @@ fn composer_selection_rejects_release_after_takeover_reflow_or_submission() {
                 call: None,
                 reason: None,
                 child_session: None,
+                arguments: None,
             })),
             "modal" => app.modal = Some(Modal::Help),
             "resize" => {
@@ -4079,6 +4195,7 @@ fn approval_takeover_does_not_let_escape_interrupt() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(!app.selection.active());
     assert!(!matches!(
@@ -6676,6 +6793,7 @@ fn live_summary_dot_is_static_while_waiting_or_compacting() {
                         call: None,
                         reason: None,
                         child_session: None,
+                        arguments: None,
                     }))
                 }),
             ),
@@ -7053,6 +7171,7 @@ fn the_pulse_runs_only_while_a_turn_runs_in_colour_and_in_view() {
             call: None,
             reason: None,
             child_session: None,
+            arguments: None,
         });
         for waiting in [
             Some(approval),
@@ -8883,6 +9002,7 @@ fn picker_and_approval_takeover_cancel_transcript_gestures_without_copy() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(!app.selection.active());
     assert!(app.approval_active());
@@ -8926,6 +9046,7 @@ fn picker_and_approval_takeover_cancel_transcript_gestures_without_copy() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(!app.selection.active());
     assert_eq!(
@@ -8993,6 +9114,7 @@ fn selection_gesture_boundaries_hold_through_output_resize_and_cancel() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(!app.selection.active());
     assert_eq!(
@@ -9025,6 +9147,7 @@ fn selection_gesture_boundaries_hold_through_output_resize_and_cancel() {
         call: None,
         reason: None,
         child_session: None,
+        arguments: None,
     }));
     assert!(!app.selection.active());
     assert!(app.selection_deadline().is_none());
@@ -9445,6 +9568,7 @@ fn a_running_call_shows_its_time_without_the_wait_for_an_approval() {
             call: Some("1".into()),
             reason: None,
             child_session: None,
+            arguments: None,
         }),
         at(6),
     );
