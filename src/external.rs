@@ -10,6 +10,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -25,7 +26,10 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let path = env::temp_dir().join(format!("dshrs-{}-{stamp}", std::process::id()));
+        // The clock can be too coarse to tell two apart.
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("dshrs-{}-{stamp}-{made}", std::process::id()));
         // Fails if the path exists, so nobody can have prepared it.
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self(path))
@@ -212,6 +216,25 @@ mod tests {
         let started = Instant::now();
         assert!(edit_with("sleep 30; true", "x", || false).is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn scratch_directories_made_at_once_are_apart() {
+        let together = std::sync::Barrier::new(8);
+        let failed = std::sync::atomic::AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        together.wait();
+                        if Scratch::new().is_err() {
+                            failed.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(failed.into_inner(), 0);
     }
 
     #[test]
