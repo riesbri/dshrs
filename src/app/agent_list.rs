@@ -7,7 +7,7 @@ use crate::{
     picker::{Item, Picker},
     work::model::WorkCall,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::Instant;
 
 impl App {
@@ -113,8 +113,14 @@ impl App {
     /// prompt, which then has it back.
     pub(super) fn agent_list_key(&mut self, key: KeyEvent, now: Instant) -> bool {
         let press = key.kind == KeyEventKind::Press;
-        match key.code {
-            _ if !key.modifiers.is_empty() => {}
+        let code = match key.code {
+            code if key.modifiers.is_empty() => code,
+            // As in the prompt and its menus.
+            KeyCode::Char('n') if key.modifiers == KeyModifiers::CONTROL => KeyCode::Down,
+            KeyCode::Char('p') if key.modifiers == KeyModifiers::CONTROL => KeyCode::Up,
+            _ => KeyCode::Null,
+        };
+        match code {
             KeyCode::Down => {
                 self.agent_list.step(true);
                 return true;

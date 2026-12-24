@@ -1695,7 +1695,7 @@ fn footer_line(
                 ("?", (!focused).then_some("shortcuts")),
                 (
                     "Ctrl+P",
-                    (!app.draft.collapsed_pastes().is_empty()).then_some("edit paste"),
+                    (!focused && !app.draft.collapsed_pastes().is_empty()).then_some("edit paste"),
                 ),
             ] {
                 let Some(action) = action else { continue };

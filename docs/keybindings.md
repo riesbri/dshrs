@@ -89,7 +89,7 @@ Alt+G and Alt+P need a terminal that sends Option as Alt. If yours does not, try
 | Questions | `1`–`9` pick an option, Space toggles when several are allowed, Esc dismisses |
 | `/sessions` | Ctrl+S or → shows a session's subagents; Ctrl+S, ← or Esc goes back |
 | `/older` | `[` and `]` change the page, `L` jumps to the latest events |
-| Subagents under the prompt | ↓ on the prompt's last line enters the list, ↑/↓ move, Enter opens one. Esc, typing, or ↑ on the first row returns to the prompt |
+| Subagents under the prompt | ↓ on the prompt's last line enters the list, ↑/↓ or Ctrl+P/Ctrl+N move, Enter opens one. Esc, typing, or ↑ on the first row returns to the prompt |
 | `/work` dashboard | `k` stops a subagent; in a job, `k` twice, one to three seconds apart, stops it |
 | A schedule in `/work` | `p` pauses or resumes it; `k` twice, one to three seconds apart, deletes it. Other sessions' schedules are read-only |
 | A subagent's conversation | `t` folds or shows its reasoning, Ctrl+O folds tool activity, `n` and `p` switch subagent, `i` shows its facts, `k` stops it, End follows the newest again. Esc goes back and never interrupts |

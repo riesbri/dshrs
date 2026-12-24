@@ -18264,3 +18264,21 @@ fn stopping_the_main_agent_says_which_subagents_go_on() {
     app.apply(ended("Interrupted."));
     assert_eq!(toast(&app), None);
 }
+
+#[test]
+fn ctrl_n_and_ctrl_p_move_in_the_subagent_list_too() {
+    let mut app = agents_app(3, 0);
+    app.history = vec!["older".into()];
+    app.draft.paste_text("a\nb\nc\nd\ne");
+    control(&mut app, 'n');
+    assert!(app.agent_list.focused());
+    control(&mut app, 'n');
+    assert_eq!(app.agent_list.selected(), Some("subagent:run-2"));
+    // The collapsed paste is the prompt's: Ctrl+P does not open it from here.
+    assert!(!screen_rows(&mut app, 120, 24)[20].contains("edit paste"));
+    control(&mut app, 'p');
+    assert_eq!(app.agent_list.selected(), Some("subagent:run-1"));
+    control(&mut app, 'p');
+    assert!(!app.agent_list.focused() && app.modal.is_none());
+    assert!(screen_rows(&mut app, 120, 24)[20].contains("edit paste"));
+}
