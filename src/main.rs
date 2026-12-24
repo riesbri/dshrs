@@ -1275,7 +1275,7 @@ fn dispatch_effect(
             .map_err(|error| Update::CwdFailed(format!("Could not change directory: {error}"))),
         Effect::Interrupt => transport
             .interrupt()
-            .map_err(|error| Update::Failed(format!("Could not interrupt: {error}"))),
+            .map_err(|error| Update::InterruptFailed(format!("Could not interrupt: {error}"))),
         Effect::Control(control) => transport
             .control(control)
             .map_err(|error| Update::Failed(format!("Harness request failed: {error}"))),

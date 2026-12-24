@@ -714,7 +714,7 @@ fn a_turn_is_interrupted_once_until_it_ends_or_the_interrupt_fails() {
         || Update::TurnEnded { problem: None },
         || Update::TurnStarted,
         || Update::Settled { error: None },
-        || Update::Failed("Interrupt not confirmed: timed out.".into()),
+        || Update::InterruptFailed("Interrupt not confirmed: timed out.".into()),
         || Update::Bridge(true),
     ];
     for (index, end) in ends.iter().enumerate() {
@@ -727,6 +727,35 @@ fn a_turn_is_interrupted_once_until_it_ends_or_the_interrupt_fails() {
         app.apply(Update::Running(true));
         let again = (index != 4).then_some(Effect::Interrupt);
         assert_eq!(press(&mut app, KeyCode::Esc), again, "{index}");
+    }
+}
+
+#[test]
+fn an_unrelated_failure_does_not_allow_a_second_interrupt() {
+    let mut app = turn();
+    assert_eq!(press(&mut app, KeyCode::Esc), Some(Effect::Interrupt));
+    app.apply(Update::Failed("Could not list skills: timed out.".into()));
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert_eq!(toast(&app), "Still stopping");
+}
+
+#[test]
+fn losing_harness_or_the_session_ends_stopping() {
+    let ends: [fn(&mut App); 3] = [
+        |app| app.apply(Update::Disconnected("gone".into())),
+        |app| {
+            app.apply(Update::SessionChanged {
+                session: "s2".into(),
+                resumed: true,
+            });
+        },
+        |app| app.session_started("s2".into()),
+    ];
+    for end in ends {
+        let mut app = turn();
+        assert_eq!(press(&mut app, KeyCode::Esc), Some(Effect::Interrupt));
+        end(&mut app);
+        assert!(!app.stopping);
     }
 }
 

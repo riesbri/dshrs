@@ -504,12 +504,14 @@ impl SdkSession {
                 return;
             }
             BridgeCall::Interrupt if matches!(failure, CallFailure::Unavailable) => {
-                Update::Failed("Interrupt needs the Harness bridge, which is not connected.".into())
+                Update::InterruptFailed(
+                    "Interrupt needs the Harness bridge, which is not connected.".into(),
+                )
             }
             BridgeCall::Interrupt if !sent => {
-                Update::Failed(format!("Interrupt not sent: {}.", reason(TIMED_OUT)))
+                Update::InterruptFailed(format!("Interrupt not sent: {}.", reason(TIMED_OUT)))
             }
-            BridgeCall::Interrupt => Update::Failed(format!(
+            BridgeCall::Interrupt => Update::InterruptFailed(format!(
                 "Interrupt not confirmed: {}. It may already have been applied.",
                 reason(TIMED_OUT)
             )),

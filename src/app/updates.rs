@@ -257,6 +257,10 @@ impl App {
                 self.viewport.follow_tail();
             }
             Update::Failed(message) => self.operation_failed(&message),
+            Update::InterruptFailed(message) => {
+                self.stopping = false;
+                self.operation_failed(&message);
+            }
             Update::Bridge(connected) => self.bridge_changed(connected),
             Update::Settings { request_id, result } => self.settings_replied(request_id, result),
             Update::Custom { request_id, result } => self.custom_replied(request_id, result),
@@ -589,8 +593,6 @@ impl App {
     }
 
     pub(super) fn operation_failed(&mut self, message: &str) {
-        // It may be the interrupt that failed: let the user ask again.
-        self.stopping = false;
         if message.starts_with("Could not switch model") {
             // Effort-only failures report Stable, so release the latch
             // here instead of relying on Unconfirmed.

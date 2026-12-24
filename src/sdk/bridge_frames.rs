@@ -459,9 +459,9 @@ impl SdkSession {
             (BridgeCall::Steer, None) => self.emit(Update::SubmissionUncertain(
                 "Harness did not acknowledge the steer".into(),
             )),
-            (BridgeCall::Interrupt, Some(error)) => {
-                self.emit(Update::Failed(format!("Could not interrupt: {error}")))
-            }
+            (BridgeCall::Interrupt, Some(error)) => self.emit(Update::InterruptFailed(format!(
+                "Could not interrupt: {error}"
+            ))),
             (BridgeCall::Interrupt, None) => {}
             (BridgeCall::CancelCompaction, Some(error)) => self.emit(Update::Failed(format!(
                 "Could not cancel compaction: {error}"
