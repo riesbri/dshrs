@@ -16878,6 +16878,13 @@ fn shifted_chords_work_when_only_the_capital_says_so() {
         assert!(app.draft.is_empty());
         assert_eq!(chord(&mut app, KeyCode::Char('Z'), modifier), None);
         assert_eq!(app.draft.text(), "one");
+        // Also in the paste panel.
+        app.paste("a\nb\nc\nd");
+        control(&mut app, 'p');
+        type_text(&mut app, "e");
+        control(&mut app, '_');
+        chord(&mut app, KeyCode::Char('Z'), modifier);
+        assert_eq!(app.paste_editor.as_ref().unwrap().text(), "ea\nb\nc\nd");
     }
     let mut app = app();
     assert_eq!(control(&mut app, 'G'), Some(Effect::Submit("/plan".into())));
