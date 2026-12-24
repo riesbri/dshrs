@@ -7,7 +7,7 @@ mod tools;
 pub use cells::{reasoning_rows_indented, reasoning_rows_with_copy};
 pub use runs::RunInfo;
 pub(crate) use runs::run_icon;
-use runs::{Hint, Kind, Summary, ToolFacts, kind, summary_rows};
+use runs::{Hint, Kind, Summary, ToolFacts, kind, summary_row};
 pub use search::FindField;
 pub use search::FindMatch;
 use search::{
@@ -196,7 +196,7 @@ pub enum Toggle {
     Expand,
     /// A run of consecutive tool calls (the cell that draws its heading).
     Group,
-    /// The `✻` marker of a thought streaming as the active run's hint:
+    /// The `✻` marker of a thought streaming as the active run's live line:
     /// expands the live stream, never toggles the run.
     Stream,
 }
@@ -342,6 +342,10 @@ struct Presentation {
     /// The call shows its applied diff (`/diffs on`, a successful result
     /// with valid hunks) in place of its output preview.
     diff: bool,
+    /// The last cell of an active run ends with a row for the live line,
+    /// below everything the run shows, so that it stays in view as the run
+    /// grows. `draw_live_line` fills it.
+    live_line: bool,
 }
 
 /// Shows paths under the home directory as `~/…`.
@@ -500,12 +504,17 @@ pub struct Transcript {
     grouped: Option<View>,
     /// A turn is running: the last run is active (present tense, hint).
     live: bool,
+    /// What the live line says while no output is streaming; derived by
+    /// `regroup`.
+    hint: Option<Hint>,
     /// The first line of a thought still streaming into the active run,
-    /// shown as its hint instead of as rows of its own (which would vanish
-    /// into the run when the thought commits).
+    /// shown as its live line instead of as rows of its own (which would
+    /// vanish into the run when the thought commits).
     streaming: Option<String>,
+    /// A thought streaming into the active run draws rows of its own.
+    thought_in_place: bool,
     /// What streaming tool-call arguments prepare (`Preparing Write… · 12.0 KB`), when
-    /// they are the latest provisional output: the active run's hint.
+    /// they are the latest provisional output: the active run's live line.
     preparing: Option<String>,
     /// Layouts done so far (`height` calls), to tell a relocation snapshot
     /// taken from the last layout from a stale one.
@@ -533,7 +542,7 @@ pub type Anchor = (u64, isize);
 /// heading still counts as the row above them, so opening or folding the run
 /// keeps the heading's anchor identity.
 fn body_start(start: usize, entry: &Entry, rows: usize) -> usize {
-    let heading = entry.presentation.heading.as_ref().map_or(0, Summary::rows);
+    let heading = usize::from(entry.presentation.heading.is_some());
     start + heading.min(rows)
 }
 
@@ -612,7 +621,9 @@ impl Transcript {
             arrivals: Arrivals::default(),
             grouped: None,
             live: false,
+            hint: None,
             streaming: None,
+            thought_in_place: false,
             preparing: None,
             layouts: 0,
             relocation: None,
@@ -711,20 +722,32 @@ impl Transcript {
 
     /// The first line of a thought streaming into the active run, if any.
     pub fn set_streaming_thought(&mut self, line: Option<String>) {
-        if self.streaming != line {
-            self.streaming = line;
+        // Only its arrival and end change the layout; the words in between
+        // are drawn over the cached rows.
+        if self.streaming.is_some() != line.is_some() {
+            self.grouped = None;
+            self.touch();
+        }
+        self.streaming = line;
+    }
+
+    /// Whether a thought streaming into the active run draws its own rows
+    /// after the committed ones, so the live line need not name it.
+    pub fn set_thought_in_place(&mut self, in_place: bool) {
+        if self.thought_in_place != in_place {
+            self.thought_in_place = in_place;
             self.grouped = None;
             self.touch();
         }
     }
 
     /// What streaming tool-call arguments prepare, if they are the latest
-    /// provisional output. It names the active run's hint before a thought.
+    /// provisional output. The live line names it before a thought.
     pub fn set_preparing(&mut self, what: Option<String>) {
-        if self.preparing != what {
-            self.preparing = what;
+        if self.preparing.is_some() != what.is_some() {
             self.grouped = None;
         }
+        self.preparing = what;
     }
 
     /// Cells pushed from now on belong to a new Harness turn. A live run
@@ -952,10 +975,24 @@ impl Transcript {
                 }
             }
         }
-        let entry = &mut self.cells[index];
         match toggle {
-            Toggle::Expand => entry.expanded = !entry.expanded,
+            Toggle::Expand => {
+                let entry = &mut self.cells[index];
+                entry.expanded = !entry.expanded;
+            }
             Toggle::Group => {
+                // The live line belongs to the run's last cell; its heading,
+                // to the first.
+                let lead = if self.cells[index].presentation.live_line {
+                    self.cells
+                        .range(..=index)
+                        .rposition(|entry| entry.presentation.heading.is_some())
+                } else {
+                    Some(index)
+                };
+                let Some(entry) = lead.and_then(|lead| self.cells.get_mut(lead)) else {
+                    return false;
+                };
                 let Some(heading) = &entry.presentation.heading else {
                     return false;
                 };
@@ -1179,6 +1216,7 @@ impl Transcript {
                 }
             }
         }
+        self.draw_live_line(width);
         let mut total = 0;
         let mut shown = false;
         for entry in self.cells.iter_mut() {
@@ -1201,15 +1239,8 @@ impl Transcript {
             .find_map(|(start, entry, content)| match &entry.cell {
                 Cell::Tool(tool) if tool.id == id => {
                     // A run's first call draws the heading above its own header.
-                    Some(
-                        start
-                            + entry
-                                .presentation
-                                .heading
-                                .as_ref()
-                                .map_or(0, Summary::rows)
-                                .min(content.lines.len() - 1),
-                    )
+                    let heading = usize::from(entry.presentation.heading.is_some());
+                    Some(start + heading.min(content.lines.len() - 1))
                 }
                 _ => None,
             })

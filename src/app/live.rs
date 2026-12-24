@@ -34,7 +34,7 @@ pub(super) enum LiveThoughtPlacement {
     Standalone,
     /// Inside the active tail run, matching the committed thought's rows.
     InRun,
-    /// Folded into the run's `⎿` hint, drawing no rows of its own.
+    /// Folded into the run's live line, drawing no rows of its own.
     Absorbed,
 }
 
@@ -171,9 +171,10 @@ impl App {
         self.live_rows.pulses.clear();
         self.layout_live_rows(width, view);
         // Streaming call arguments are shown by size only: as the active
-        // run's hint, or, before the turn has a run, as a provisional row at
-        // the tail whose place the run's summary takes when the call
-        // commits. Its dot sits where the summary's dot will be.
+        // run's live line, or, before the turn has a run or below other
+        // provisional rows, as a row at the tail. Without a run, the run's
+        // summary takes its place when the call commits, so its dot sits
+        // where the summary's dot will be.
         let Some(status) = self.preparing().map(LiveTool::status) else {
             self.transcript.set_preparing(None);
             return;
@@ -182,13 +183,28 @@ impl App {
             .preparing()
             .and_then(|tool| tool.name.as_deref())
             .map_or("●", crate::transcript::run_icon);
-        if self.transcript.tail_run_open(view).is_some() {
+        let in_run = self.transcript.tail_run_open(view).is_some();
+        if in_run && self.live_rows.lines.is_empty() {
             self.transcript.set_preparing(Some(status));
             return;
         }
         self.transcript.set_preparing(None);
         let t = crate::theme::get();
+        let replying = self
+            .live
+            .as_ref()
+            .is_some_and(|live| !live.text.trim().is_empty());
         let rows = &mut self.live_rows;
+        if in_run && !replying {
+            // Below a thought in the run, where the run's live line would be.
+            rows.lines.push(Line::from(Span::styled(
+                crate::transcript::truncate(&format!("  ⎿ {status}"), width),
+                t.muted(),
+            )));
+            rows.copy.push(RowCopy::hidden());
+            self.live_tail = 1;
+            return;
+        }
         rows.lines.push(Line::default());
         rows.copy.push(RowCopy::default());
         rows.pulses.push(crate::transcript::Pulse {
@@ -232,19 +248,21 @@ impl App {
             self.live_rows = RenderedContent::default();
             self.live_layout = None;
             self.transcript.set_streaming_thought(None);
+            self.transcript.set_thought_in_place(false);
             return;
         };
         self.live_rows_epoch = self.live_epoch;
         let expanded = self.live_thought_expanded;
         let placement = self.live_thought_placement(view, expanded);
-        // While streaming into a live run, the hint names the thought even
-        // when its own rows are visible in place: on commit the latest
-        // committed thought becomes the hint, so the rows stay unchanged.
-        let streaming = (placement != LiveThoughtPlacement::Standalone
-            && view.thinking != Thinking::Hidden)
-            .then(|| live.reasoning.trim().lines().next().map(str::to_owned))
+        // A thought streaming into a live run is either its live line or
+        // rows of its own, never both, and its commit keeps that choice.
+        let thought = live.reasoning.trim();
+        let streaming = (placement == LiveThoughtPlacement::Absorbed)
+            .then(|| thought.lines().next().map(str::to_owned))
             .flatten();
         self.transcript.set_streaming_thought(streaming);
+        self.transcript
+            .set_thought_in_place(placement == LiveThoughtPlacement::InRun && !thought.is_empty());
         let thinking = match placement {
             LiveThoughtPlacement::Absorbed => Thinking::Hidden,
             _ => view.thinking,

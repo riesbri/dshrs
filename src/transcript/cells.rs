@@ -138,6 +138,19 @@ impl Cell {
         presentation: &Presentation,
         facts: Option<&ToolFacts>,
     ) -> RenderedContent {
+        let mut content = self.render_own(width, presentation, facts);
+        if presentation.live_line {
+            content.push_hidden(Line::default());
+        }
+        content
+    }
+
+    fn render_own(
+        &self,
+        width: usize,
+        presentation: &Presentation,
+        facts: Option<&ToolFacts>,
+    ) -> RenderedContent {
         let t = theme::get();
         // A member of a folded run (Focus folds a turn's interim replies).
         if presentation.level == Level::Hidden && !matches!(self, Cell::Tool(_)) {

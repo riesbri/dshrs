@@ -1,10 +1,10 @@
 //! Renders one tool call: header, arguments, output, applied diff and find excerpts.
 
 use super::{
-    FindField, Hint, Hit, Kind, Level, NameSegment, Presentation, Pulse, RenderedContent, Toggle,
-    Tool, ToolFacts, cut_to_columns, display_name_mapped, fit_line, kind, locate_line_range,
+    FindField, Hit, Kind, Level, NameSegment, Presentation, Pulse, RenderedContent, Toggle, Tool,
+    ToolFacts, cut_to_columns, display_name_mapped, fit_line, kind, locate_line_range,
     locate_source_line, name_highlight, preview_row, push_lines_budgeted, result_lines,
-    row_has_highlight, search::TARGET_KEYS, summary_rows, take_prefix_width, tool_target_text,
+    row_has_highlight, search::TARGET_KEYS, summary_row, take_prefix_width, tool_target_text,
     truncate, window_text,
 };
 use crate::{
@@ -300,27 +300,16 @@ pub(super) fn render_tool(
     let t = theme::get();
     let mut content = RenderedContent::new();
     if let Some(summary) = &presentation.heading {
-        for (index, line) in summary_rows(summary, width).into_iter().enumerate() {
-            let row = content.lines.len();
-            if index == 0 && summary.live() && !line.spans.is_empty() {
-                content.pulses.push(Pulse { row, span: 0 });
-            }
-            content.push_hidden(line);
-            if index == 1 && matches!(summary.hint, Some(Hint::StreamingThought(_))) {
-                // The thought marker expands the live stream; the rest of
-                // the hint row still opens or folds the run.
-                content.targets.push(Hit {
-                    row,
-                    cols: (4, 6),
-                    toggle: Toggle::Stream,
-                });
-            }
-            content.targets.push(Hit {
-                row,
-                cols: (0, usize::MAX),
-                toggle: Toggle::Group,
-            });
+        let line = summary_row(summary, width);
+        if summary.live() && !line.spans.is_empty() {
+            content.pulses.push(Pulse { row: 0, span: 0 });
         }
+        content.push_hidden(line);
+        content.targets.push(Hit {
+            row: 0,
+            cols: (0, usize::MAX),
+            toggle: Toggle::Group,
+        });
     }
     let level = presentation.level;
     if level == Level::Hidden {

@@ -6296,7 +6296,7 @@ fn streaming_thoughts_stay_in_place_in_every_display_mode() {
     let before = transcript_above_status(&mut app, 60, 16);
     let text = before.join("\n");
     assert!(
-        text.contains("  ⎿ ✻ next step") && text.contains("  ✻ next step …"),
+        !text.contains("⎿ ✻") && text.contains("  ✻ next step …"),
         "{text}"
     );
     assert!(!text.contains("more detail"), "{text}");
@@ -6314,7 +6314,7 @@ fn streaming_thoughts_stay_in_place_in_every_display_mode() {
     let before = transcript_above_status(&mut app, 60, 16);
     let text = before.join("\n");
     assert!(
-        text.contains("  ⎿ ✻ next step") && text.contains("  ✻ next step …"),
+        !text.contains("⎿ ✻") && text.contains("  ✻ next step …"),
         "{text}"
     );
     commit_thought(&mut app, THOUGHT);
@@ -9204,4 +9204,82 @@ fn closing_find_restores_a_reading_position_inside_a_live_reply() {
         "Esc restores the live reading offset: {closed}"
     );
     assert_eq!(before, closed);
+}
+
+#[test]
+fn a_thought_stays_in_view_below_many_edits_of_one_turn() {
+    use crate::transport::Stream;
+    let mut app = app();
+    app.apply(Update::TurnStarted);
+    app.apply(Update::Running(true));
+    for n in 0..6 {
+        app.apply(Update::ToolCall {
+            id: n.to_string(),
+            name: "edit".into(),
+            arguments: r#"{"file_path":"a.rs"}"#.into(),
+        });
+        app.apply(Update::ToolResult {
+            id: n.to_string(),
+            output: "Edited".into(),
+            error: false,
+            diffs: Some(crate::transport::AppliedDiffs {
+                hunks: vec![crate::transport::FileDiff {
+                    path: "a.rs".into(),
+                    old: Some(format!("old {n}")),
+                    new: format!("new {n}"),
+                }],
+                omitted: 0,
+            }),
+        });
+        app.apply(Update::Stream(Stream::Start));
+        app.apply(Update::Stream(Stream::Reasoning(format!("thought {n}"))));
+        let text = screen(&mut app, 70, 18);
+        assert!(text.contains(&format!("⎿ ✻ thought {n}")), "{text}");
+        assert!(text.contains(&format!("+ new {n}")), "{text}");
+        app.apply(Update::Stream(Stream::Tool {
+            index: 0,
+            name: Some("edit".into()),
+            bytes: 10,
+        }));
+        let text = screen(&mut app, 70, 18);
+        assert!(text.contains("⎿ Preparing Edit… · 10 B"), "{text}");
+        app.apply(Update::Stream(Stream::Clear));
+    }
+}
+
+#[test]
+fn a_call_prepared_after_visible_thinking_or_text_is_named_below_it() {
+    use crate::transport::Stream;
+    let mut app = folded_run_app();
+    app.thinking = Thinking::Full;
+    let prepare = || {
+        Update::Stream(Stream::Tool {
+            index: 1,
+            name: Some("bash".into()),
+            bytes: 10,
+        })
+    };
+    app.apply(Update::Stream(Stream::Start));
+    app.apply(Update::Stream(Stream::Reasoning("weigh it".into())));
+    app.apply(prepare());
+    let text = screen(&mut app, 60, 18);
+    let at = |text: &str, needle: &str| text_position(text, needle).1;
+    assert_eq!(
+        at(&text, "  ⎿ Preparing Bash"),
+        at(&text, "✻ weigh it") + 1,
+        "{text}"
+    );
+    // Text ends the run, so the call it leads to starts another.
+    app.apply(Update::Stream(Stream::Text("Running it.".into())));
+    app.apply(Update::Stream(Stream::Tool {
+        index: 2,
+        name: Some("bash".into()),
+        bytes: 10,
+    }));
+    let text = screen(&mut app, 60, 18);
+    assert!(
+        at(&text, "❯ Preparing Bash") > at(&text, "Running it."),
+        "{text}"
+    );
+    assert!(!text.contains("⎿ Preparing"), "{text}");
 }
