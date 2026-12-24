@@ -575,7 +575,7 @@ fn texts(app: &App) -> Vec<String> {
         .filter_map(|cell| match cell {
             Cell::User(text) => Some(format!("user:{text}")),
             Cell::Assistant(text) => Some(format!("assistant:{text}")),
-            Cell::Thinking(text) => Some(format!("thinking:{text}")),
+            Cell::Thinking(thought) => Some(format!("thinking:{}", thought.text)),
             Cell::Tool(tool) => Some(format!(
                 "tool:{}:{}",
                 tool.name,
@@ -5856,12 +5856,14 @@ fn replayed_history_fills_the_transcript_quietly() {
 /// `layout_live` keeps extending its rows in place; they must always equal
 /// a from-scratch render of the same live reply.
 fn assert_live_matches(app: &mut App, width: usize, view: View, context: &str) {
-    app.layout_live(width, view);
-    let placement = app.live_thought_placement(view, app.live_thought_expanded);
+    let now = Instant::now();
+    app.layout_live(width, view, now);
+    let expanded = app.live_thought_expanded;
+    let placement = app.live_thought_placement(view, expanded);
     let want = app
         .live
-        .as_ref()
-        .map(|live| live.render(width, view, app.live_thought_expanded, placement))
+        .as_mut()
+        .map(|live| live.render(width, view, expanded, placement, now))
         .unwrap_or_default();
     assert!(
         app.live_rows.lines == want.lines
@@ -5869,6 +5871,44 @@ fn assert_live_matches(app: &mut App, width: usize, view: View, context: &str) {
             && app.live_rows.targets == want.targets,
         "{context} (width {width}, {view:?})"
     );
+}
+
+#[test]
+fn a_full_thought_grows_in_place_and_matches_a_full_render() {
+    let full = View {
+        thinking: Thinking::Full,
+        ..View::default()
+    };
+    let text = "\n\n  Plan the change \n\n\n- read the parser and whoever calls it, then 漢字漢字 \n\
+                \tindented\n   \n\nand a much longer last line that has to wrap a few times.\n";
+    crate::theme::with_test_palette("tide", || {
+        for in_run in [false, true] {
+            for size in [1, 3, 11] {
+                let mut app = app();
+                app.apply(Update::Running(true));
+                app.apply(Update::TurnStarted);
+                if in_run {
+                    tool_call(&mut app, "a", "a.txt", Some("ok"), false);
+                }
+                app.apply(Update::Stream(Stream::Start));
+                let mut resumed = 0;
+                let chars: Vec<char> = text.repeat(4).chars().collect();
+                for (step, piece) in chars.chunks(size).enumerate() {
+                    app.apply(Update::Stream(Stream::Reasoning(piece.iter().collect())));
+                    // Text below the thought moves with it.
+                    if step == 40 {
+                        app.apply(Update::Stream(Stream::Text("a reply".into())));
+                    }
+                    app.live_thought_expanded = step % 29 > 20;
+                    let width = if step % 50 < 40 { 34 } else { 21 };
+                    assert_live_matches(&mut app, width, full, &format!("{size}/{step}"));
+                    let layout = app.live_layout.as_ref().unwrap();
+                    resumed += usize::from(layout.thought_continues());
+                }
+                assert!(resumed > 0);
+            }
+        }
+    });
 }
 
 #[test]
@@ -6135,7 +6175,7 @@ fn live_rows_restart_with_each_stream_and_clear_on_commit() {
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Reply(doc.into()));
     assert!(app.live.is_none());
-    app.layout_live(50, View::default());
+    app.layout_live(50, View::default(), Instant::now());
     assert!(app.live_rows.lines.is_empty() && app.live_rows.copy.is_empty());
 
     app.apply(Update::Stream(Stream::Start));
@@ -6208,12 +6248,12 @@ fn fenced_live_stream_uses_a_checkpoint_and_matches_whole_render() {
 
     // The close continues incrementally; the following paragraph matches a
     // whole render.
-    app.layout_live(40, View::default());
+    app.layout_live(40, View::default(), Instant::now());
     assert_live_matches(&mut app, 40, View::default(), "after close");
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Reply(doc));
     assert!(app.live.is_none());
-    app.layout_live(40, View::default());
+    app.layout_live(40, View::default(), Instant::now());
     assert!(app.live_rows.lines.is_empty() && app.live_rows.copy.is_empty());
 }
 

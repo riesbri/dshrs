@@ -1,15 +1,17 @@
 //! Renders one tool call: header, arguments, output, applied diff and find excerpts.
 
 use super::{
-    FindField, Hint, Hit, Kind, Level, NameSegment, Presentation, Pulse, RenderedContent, Toggle,
-    Tool, ToolFacts, cut_to_columns, display_name_mapped, fit_line, kind, locate_line_range,
+    FindField, Hit, Kind, Level, NameSegment, Presentation, Pulse, RenderedContent, Toggle, Tool,
+    ToolFacts, cut_to_columns, display_name_mapped, fit_line, kind, locate_line_range,
     locate_source_line, name_highlight, preview_row, push_lines_budgeted, result_lines,
-    row_has_highlight, search::TARGET_KEYS, summary_rows, take_prefix_width, tool_target_text,
+    row_has_highlight, search::TARGET_KEYS, summary_row, take_prefix_width, tool_target_text,
     truncate, window_text,
 };
 use crate::{
     diff::{Applied, Mark, line_count},
-    highlight, theme,
+    highlight,
+    stopwatch::whole_seconds,
+    theme,
     wrap::RowCopy,
 };
 use ratatui::{
@@ -300,27 +302,16 @@ pub(super) fn render_tool(
     let t = theme::get();
     let mut content = RenderedContent::new();
     if let Some(summary) = &presentation.heading {
-        for (index, line) in summary_rows(summary, width).into_iter().enumerate() {
-            let row = content.lines.len();
-            if index == 0 && summary.live() && !line.spans.is_empty() {
-                content.pulses.push(Pulse { row, span: 0 });
-            }
-            content.push_hidden(line);
-            if index == 1 && matches!(summary.hint, Some(Hint::StreamingThought(_))) {
-                // The thought marker expands the live stream; the rest of
-                // the hint row still opens or folds the run.
-                content.targets.push(Hit {
-                    row,
-                    cols: (4, 6),
-                    toggle: Toggle::Stream,
-                });
-            }
-            content.targets.push(Hit {
-                row,
-                cols: (0, usize::MAX),
-                toggle: Toggle::Group,
-            });
+        let line = summary_row(summary, width);
+        if summary.live() && !line.spans.is_empty() {
+            content.pulses.push(Pulse { row: 0, span: 0 });
         }
+        content.push_hidden(line);
+        content.targets.push(Hit {
+            row: 0,
+            cols: (0, usize::MAX),
+            toggle: Toggle::Group,
+        });
     }
     let level = presentation.level;
     if level == Level::Hidden {
@@ -374,7 +365,14 @@ pub(super) fn render_tool(
         }
         None => (label.to_string(), None),
     };
-    let room = width.saturating_sub(indent + name.width() + 3);
+    // How long it ran, unless that would leave the target too little room.
+    let time = presentation
+        .took
+        .and_then(whole_seconds)
+        .map(|time| format!(" · {time}"))
+        .filter(|time| width >= indent + name.width() + time.width() + 20)
+        .unwrap_or_default();
+    let room = width.saturating_sub(indent + name.width() + 3 + time.width());
     let target_reveal = reveal.filter(|m| m.field == FindField::ToolTarget);
     let (context, context_hl) = match target_reveal {
         Some(m) => match locate_source_line(&full_target, m.start, m.end) {
@@ -383,7 +381,7 @@ pub(super) fn render_tool(
         },
         None => (truncate(context_line, room), None),
     };
-    let mut head = Vec::with_capacity(4);
+    let mut head = Vec::with_capacity(5);
     if indent > 0 {
         head.push(Span::raw(pad.clone()));
     }
@@ -400,6 +398,9 @@ pub(super) fn render_tool(
     if !context.is_empty() {
         head.push(Span::styled(" ", t.subdued()));
         highlight::push(&mut head, &context, t.subdued(), context_hl);
+    }
+    if !time.is_empty() {
+        head.push(Span::styled(time, t.muted()));
     }
     let header = content.lines.len();
     let icon = usize::from(indent > 0);

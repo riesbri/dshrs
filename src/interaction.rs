@@ -316,6 +316,16 @@ impl Interaction {
         }
     }
 
+    /// The call of the attached session an approval is for.
+    pub fn approval_call(&self) -> Option<&str> {
+        match self {
+            Self::Approval { approval, .. } if approval.child_session.is_none() => {
+                approval.call.as_deref()
+            }
+            _ => None,
+        }
+    }
+
     pub fn is_approval(&self) -> bool {
         matches!(self, Self::Approval { .. })
     }

@@ -435,7 +435,7 @@ fn eviction_relocates_rows_when_reasoning_follows_the_evicted_call() {
             for id in 0..4 {
                 let output = format!("{id}-out1\n{id}-out2");
                 transcript.push(tool(&id.to_string(), "bash", Some(&output), false));
-                transcript.push(Cell::Thinking(format!("thought {id}\nmore {id}")));
+                transcript.push(Cell::Thinking(format!("thought {id}\nmore {id}").into()));
             }
             let view = View {
                 display,
@@ -1271,7 +1271,7 @@ fn summaries_use_claude_code_verbs_per_kind() {
     assert!(rows[0].starts_with("● Edited 1 file +2 −1, searched for 1 pattern"));
     assert!(!rows[0].contains('…'), "{rows:#?}");
     // The latest call failed: its hint carries the failure mark.
-    assert_eq!(rows[1], "  ⎿ ✗ make");
+    assert_eq!(rows.last().unwrap(), "  ⎿ ✗ make");
     // Only the kind with a running call reads in present tense.
     transcript.push(call(
         "12",
@@ -1286,7 +1286,7 @@ fn summaries_use_claude_code_verbs_per_kind() {
         rows[0].contains("running 2 shell commands… · 1 failed"),
         "{rows:#?}"
     );
-    assert_eq!(rows[1], "  ⎿ cargo build");
+    assert_eq!(rows.last().unwrap(), "  ⎿ cargo build");
 }
 
 #[test]
@@ -1312,7 +1312,7 @@ fn a_new_call_never_moves_the_rows_above_it() {
             transcript
                 .update_tool(&id, "one\ntwo\nthree\nfour\nfive", false, None)
                 .unwrap();
-            transcript.push(Cell::Thinking(format!("next step {n}\nmore")));
+            transcript.push(Cell::Thinking(format!("next step {n}\nmore").into()));
             let thought = shown(&mut transcript, 60, view(display));
             for rows in [&running, &thought] {
                 assert_eq!(rows.len(), 4, "{display:?} {n}: {rows:#?}");
@@ -1336,7 +1336,8 @@ fn display_modes_change_presentation_only() {
             .cells()
             .map(|cell| match cell {
                 Cell::Tool(tool) => format!("tool:{}:{:?}", tool.id, tool.output),
-                Cell::User(text) | Cell::Assistant(text) | Cell::Thinking(text) => text.clone(),
+                Cell::User(text) | Cell::Assistant(text) => text.clone(),
+                Cell::Thinking(thought) => thought.text.clone(),
                 _ => String::new(),
             })
             .collect::<Vec<_>>()
@@ -1958,9 +1959,9 @@ fn a_call_without_a_result_after_its_turn_is_not_running() {
         rows,
         [
             "❯ Running 1 shell command…",
-            "  ⎿ sleep",
             "  ❯ Bash sleep",
-            "    ⎿ running…"
+            "    ⎿ running…",
+            "  ⎿ sleep"
         ]
     );
     // The turn ended (interrupted): the call never reported a result.
@@ -1996,8 +1997,8 @@ fn failed_latest_call_hints_use_a_failed_marker_and_style() {
                 .iter()
                 .map(|line| line.to_string().trim_end().to_owned())
                 .collect();
-            assert_eq!(rows[1], format!("  ⎿ {mark} make"), "{rows:#?}");
-            let marker = lines[1]
+            assert_eq!(rows[height - 1], format!("  ⎿ {mark} make"), "{rows:#?}");
+            let marker = lines[height - 1]
                 .spans
                 .iter()
                 .find(|span| span.content == format!("{mark} "))
@@ -3476,4 +3477,51 @@ fn managing_a_schedule_is_not_shown_as_editing_files() {
         assert_eq!(kind(name), Kind::Other, "{name}");
     }
     assert_eq!(kind("create_file"), Kind::Edit);
+}
+
+#[test]
+fn the_live_line_ends_the_run_below_its_diffs() {
+    theme::with_test_palette("tide", || {
+        let mut transcript = Transcript::new(16);
+        transcript.set_live(true);
+        transcript.push(call("r", "read", r#"{"path":"a.rs"}"#, Some("x"), false));
+        for id in ["1", "2", "3"] {
+            transcript.push(edit(id, &[("a.rs", Some("old"), "new")]));
+            let rows = shown(&mut transcript, 60, View::default());
+            assert!(rows.last().unwrap().starts_with("  ⎿ ✓ "), "{rows:#?}");
+            assert_eq!(rows.iter().filter(|row| row.contains('✓')).count(), 1);
+        }
+        let settled = shown(&mut transcript, 60, View::default());
+        transcript.set_streaming_thought(Some("what next".into()));
+        let thinking = shown(&mut transcript, 60, View::default());
+        assert_eq!(thinking.last().unwrap(), "  ⎿ ✻ what next");
+        assert_eq!(thinking[..thinking.len() - 1], settled[..settled.len() - 1]);
+
+        // The words change without laying any cell out again.
+        let renders = transcript.renders();
+        transcript.set_streaming_thought(Some("something else".into()));
+        let rows = shown(&mut transcript, 60, View::default());
+        assert_eq!(rows.last().unwrap(), "  ⎿ ✻ something else");
+        assert_eq!(transcript.renders(), renders);
+
+        // A click on it opens the run its first cell leads.
+        let (id, toggle) = transcript.hit(rows.len() - 1, 20).unwrap();
+        assert_eq!(toggle, Toggle::Group);
+        assert_eq!(
+            transcript.hit(rows.len() - 1, 4).unwrap(),
+            (id, Toggle::Stream)
+        );
+        assert!(transcript.toggle(id, toggle));
+        assert_eq!(transcript.tail_run_open(View::default()), Some(true));
+
+        // The turn ends: only the live line goes.
+        transcript.height(60, View::default());
+        assert!(transcript.toggle(transcript.cells[0].id, Toggle::Group));
+        transcript.set_streaming_thought(None);
+        transcript.set_live(false);
+        assert_eq!(
+            shown(&mut transcript, 60, View::default()),
+            settled[..settled.len() - 1]
+        );
+    });
 }

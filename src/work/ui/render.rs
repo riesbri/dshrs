@@ -4,6 +4,7 @@
 use super::schedules::overview_schedule_row;
 use super::{Notice, NoticeTone, OutputLine, SPINNER_CADENCE, Stage, State, WorkUi};
 use crate::display;
+use crate::stopwatch::format_duration;
 use crate::theme;
 use crate::tokens::compact;
 use crate::transcript::{Thinking, truncate};
@@ -1186,17 +1187,6 @@ pub(super) fn fit_segments(name: &str, mut segments: Vec<Segment>, width: usize)
 fn spinner(now: Instant, opened: Instant) -> String {
     let index = (now.duration_since(opened).as_millis() / SPINNER_CADENCE.as_millis()) as usize;
     SPINNER[index % SPINNER.len()].to_owned()
-}
-
-pub(crate) fn format_duration(ms: u64) -> String {
-    let seconds = ms / 1000;
-    match seconds {
-        0..=59 => format!("{seconds}s"),
-        60..=3_599 if seconds.is_multiple_of(60) => format!("{}m", seconds / 60),
-        60..=3_599 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ if seconds.is_multiple_of(3_600) => format!("{}h", seconds / 3_600),
-        _ => format!("{}h {:02}m", seconds / 3_600, (seconds % 3_600) / 60),
-    }
 }
 
 /// Work text keeps at most this many characters; the output tail retains a

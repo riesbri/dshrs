@@ -58,6 +58,7 @@ fn session() -> SdkSession {
         cwd_change: None,
         running: false,
         last_seq: None,
+        call_times: Default::default(),
         closed: false,
         pending: VecDeque::new(),
         bridge_streak: 0,
@@ -1055,7 +1056,11 @@ impl Wire {
     }
 
     fn provisional(&mut self, text: &str) -> bool {
-        self.app.layout_live(80, crate::transcript::View::default());
+        self.app.layout_live(
+            80,
+            crate::transcript::View::default(),
+            std::time::Instant::now(),
+        );
         self.app
             .live_rows
             .lines
@@ -1214,7 +1219,8 @@ fn a_delayed_commit_keeps_its_expansion_across_a_newer_stream() {
     // A opens expanded; B is still streaming, collapsed and untouched.
     assert_eq!(wire.copies("alpha details"), 1);
     assert!(wire.provisional("beta"));
-    assert_eq!(wire.copies("beta details"), 0);
+    // One row, of which nothing but the latest line shows.
+    assert_eq!(wire.copies("beta"), 1);
 }
 
 #[test]
@@ -9458,5 +9464,154 @@ fn subagent_models_join_their_start_in_either_order() {
                 model: "Neon".into()
             },
         ]
+    );
+}
+
+/// The same events give the same times live and replayed.
+#[test]
+fn harness_times_give_thoughts_and_calls_their_duration() {
+    let event = |seq: u64, time: u64, kind: &str, data: serde_json::Value| json!({"seq": seq, "time": time, "type": kind, "data": data});
+    let reasoning = |index: u64, time0: u64, dt: &[u64]| {
+        json!({"type": "reasoning-chunks", "index": index, "time0": time0, "dt": dt,
+               "texts": vec!["x"; dt.len() + 1]})
+    };
+    let events = [
+        event(1, 0, "turn/start", json!({"turn": 1})),
+        event(
+            2,
+            9_000,
+            "assistant/message",
+            json!({
+                "message": {"content": [
+                    {"type": "reasoning", "text": "first"},
+                    {"type": "text", "text": "reply"},
+                    {"type": "reasoning", "text": "second"},
+                ]},
+                "stream": [
+                    reasoning(0, 1_000, &[500, 1_500]),
+                    {"type": "text-chunks", "index": 1, "time0": 4_000, "dt": [], "texts": ["reply"]},
+                    reasoning(2, 5_000, &[]),
+                    reasoning(2, 5_200, &[800]),
+                ],
+            }),
+        ),
+        event(
+            3,
+            10_000,
+            "tool/call",
+            json!({"callId": "a", "name": "bash", "arguments": "{}"}),
+        ),
+        event(
+            4,
+            11_000,
+            "tool/call",
+            json!({"callId": "b", "name": "bash", "arguments": "{}"}),
+        ),
+        event(
+            5,
+            12_000,
+            "approval/asked",
+            json!({"id": "p", "callId": "a", "toolName": "bash"}),
+        ),
+        event(
+            6,
+            42_000,
+            "approval/decided",
+            json!({"id": "p", "outcome": "allowed-once"}),
+        ),
+        event(
+            7,
+            45_000,
+            "tool/result",
+            json!({"message": {"toolCallId": "a", "content": []}}),
+        ),
+        event(
+            8,
+            46_000,
+            "tool/result",
+            json!({"message": {"toolCallId": "b", "content": []}}),
+        ),
+    ];
+    let mut times = crate::conversation::CallTimes::default();
+    let took: Vec<_> = events
+        .iter()
+        .filter_map(|event| times.event(event))
+        .collect();
+    assert_eq!(
+        took,
+        [
+            ("a".to_owned(), Duration::from_secs(5)),
+            ("b".to_owned(), Duration::from_secs(35)),
+        ]
+    );
+    // Live and replayed, the session reports them with each thought and call.
+    let timed = |updates: Vec<Update>| -> Vec<_> {
+        updates
+            .into_iter()
+            .filter(|update| matches!(update, Update::Reasoning(_) | Update::ToolTook { .. }))
+            .collect()
+    };
+    let mut sdk = session();
+    for event in &events {
+        sdk.event(event);
+    }
+    let live = timed(sdk.pending.drain(..).collect());
+    let thought = |text: &str, secs| {
+        Update::Reasoning(crate::transport::Thought {
+            text: text.into(),
+            elapsed: Some(Duration::from_secs(secs)),
+        })
+    };
+    let ran = |id: &str, secs| Update::ToolTook {
+        id: id.into(),
+        elapsed: Duration::from_secs(secs),
+    };
+    assert_eq!(
+        live,
+        [
+            thought("first", 2),
+            thought("second", 1),
+            ran("a", 5),
+            ran("b", 35)
+        ]
+    );
+    assert_eq!(timed(replay_events(&mut session(), events.to_vec())), live);
+    let thoughts = |data: &serde_json::Value| -> Vec<_> {
+        crate::conversation::entries("assistant/message", data)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                crate::conversation::Entry::Reasoning(thought) => Some(thought.elapsed),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut data = events[1]["data"].clone();
+    assert_eq!(
+        thoughts(&data),
+        [Some(Duration::from_secs(2)), Some(Duration::from_secs(1))]
+    );
+    // A stream that does not match the message says nothing about it.
+    data["stream"].as_array_mut().unwrap().pop();
+    data["stream"].as_array_mut().unwrap().pop();
+    assert_eq!(thoughts(&data), [None, None]);
+}
+
+#[test]
+fn a_call_left_running_in_another_session_times_nothing_here() {
+    let mut sdk = session();
+    let call = json!({"callId": "a", "name": "bash", "arguments": "{}"});
+    sdk.event(&json!({"seq": 1, "time": 1_000, "type": "tool/call", "data": call}));
+    sdk.attach("other".into(), false).unwrap();
+    // A bounded history can begin after the call its result is for.
+    let result = json!({"message": {"toolCallId": "a", "content": []}});
+    let updates = replay_events(
+        &mut sdk,
+        vec![json!({"seq": 9, "time": 90_000, "type": "tool/result", "data": result})],
+    );
+    assert!(
+        !updates
+            .iter()
+            .any(|update| matches!(update, Update::ToolTook { .. })),
+        "{updates:?}"
     );
 }

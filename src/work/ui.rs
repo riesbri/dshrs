@@ -17,8 +17,6 @@ use std::time::{Duration, Instant};
 mod render;
 mod schedules;
 
-pub(crate) use render::format_duration;
-
 const STOP_WINDOW: Duration = Duration::from_secs(3);
 /// Minimum quiet time between the arming `k` and a confirming `k`.
 ///

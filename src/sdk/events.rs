@@ -500,6 +500,7 @@ impl SdkSession {
             self.emit(Update::Stream(Stream::Commit(seq)));
         }
         let data = &event["data"];
+        let took = self.call_times.event(event);
         // These events can only follow the point where a step appends its
         // authoritative user messages (or open a newer turn). A claimed steer
         // still unresolved here never entered the conversation, so retire it
@@ -568,6 +569,9 @@ impl SdkSession {
             }
             "tool/call" | "tool/result" => {
                 self.emit_entries(kind, data);
+                if let Some((id, elapsed)) = took {
+                    self.emit(Update::ToolTook { id, elapsed });
+                }
                 self.announce_schedule(kind, data);
             }
             "agent/inbox/spliced" if data["target"] == "next-turn" => {

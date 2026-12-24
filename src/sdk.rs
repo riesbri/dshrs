@@ -69,6 +69,8 @@ pub struct SdkSession {
     /// Bridge frames since the last SDK opportunity; persists across turns.
     bridge_streak: usize,
     provisional: Provisional,
+    /// How long the turn's tool calls run.
+    call_times: crate::conversation::CallTimes,
     /// Requests from Harness awaiting the user, by ticket.
     tickets: HashMap<u64, Ticket>,
     approval_audits: VecDeque<ApprovalAudit>,
@@ -273,6 +275,7 @@ impl SdkSession {
             pending: VecDeque::new(),
             bridge_streak: 0,
             provisional: Provisional::default(),
+            call_times: crate::conversation::CallTimes::default(),
             tickets: HashMap::new(),
             approval_audits: VecDeque::new(),
             next_ticket: 0,

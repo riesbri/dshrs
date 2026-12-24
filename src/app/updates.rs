@@ -46,6 +46,7 @@ impl App {
         self.restore_conversation(now);
         self.advance_launch();
         self.track_verb(now);
+        self.hold_waiting_calls(now);
     }
 
     fn apply_update(&mut self, update: Update, now: Instant) {
@@ -137,18 +138,19 @@ impl App {
             Update::TurnStarted => self.turn_started(),
             Update::TurnEnded { problem } => self.turn_ended(problem),
             Update::Reply(text) => self.reply_committed(text),
-            Update::Reasoning(text) => self.reasoning_committed(text),
+            Update::Reasoning(thought) => self.reasoning_committed(thought),
             Update::ToolCall {
                 id,
                 name,
                 arguments,
-            } => self.tool_called(id, name, arguments),
+            } => self.tool_called(id, name, arguments, now),
             Update::ToolResult {
                 id,
                 output,
                 error,
                 diffs,
             } => self.tool_finished(id, output, error, diffs),
+            Update::ToolTook { id, elapsed } => self.transcript.set_took(&id, elapsed),
             Update::Usage {
                 input,
                 output,
@@ -286,7 +288,7 @@ impl App {
                 cancel,
                 message,
             } => self.sign_in_control_failed(attempt, cancel, &message),
-            Update::Stream(stream) => self.stream(stream),
+            Update::Stream(stream) => self.stream(stream, now),
             Update::HistoryStart => self.history_started(),
             Update::HistoryEnd {
                 complete,
@@ -455,11 +457,20 @@ impl App {
         }
     }
 
-    pub(super) fn tool_called(&mut self, id: String, name: String, arguments: String) {
+    pub(super) fn tool_called(
+        &mut self,
+        id: String,
+        name: String,
+        arguments: String,
+        now: Instant,
+    ) {
         self.committing = None;
         self.turn_output = true;
         self.note_context_turn_activity();
         self.push(Cell::tool_call(id, name, arguments));
+        if !self.replaying {
+            self.transcript.start_call(now);
+        }
     }
 
     pub(super) fn tool_finished(

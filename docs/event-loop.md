@@ -27,6 +27,7 @@ Timers are deadlines, computed each turn and passed to the wait. With none activ
 | --- | --- |
 | Activity shimmer, elapsed time and status-dot pulse (`view::render_at`) | something animated is visible and Harness is working |
 | New-session whale (24 fps) | the empty page is visible during the single breach; one final redraw clears the spray |
+| Time of a streaming thought or a running call, each second (`App::next_second`) | its row is in view and wide enough to show it, and no dialog or decision is open |
 | Page glide or wheel burst (8 ms), token count catch-up (16 ms) | the view is still moving |
 | Work spinner (120 ms) and clocks (1 s) | the dashboard shows one |
 | Toasts and confirmations (`App::deadline`) | one is visible or pending |
@@ -37,7 +38,7 @@ Timers are deadlines, computed each turn and passed to the wait. With none activ
 | History replay (5 s), bridge calls and SDK requests (`Transport::deadline`) | one is outstanding |
 | Redraw retry (20 ms) | a frame could not be written |
 
-Animation phases come from one monotonic clock. An overdue phase is drawn once, and missed ones are skipped. The dot pulse is painted over the visible rows when drawing, so it never invalidates the transcript's render cache. Page glides use `Wakeups::wait_precisely`, because macOS can stretch a normal timed wait by several milliseconds.
+Animation phases come from one monotonic clock. An overdue phase is drawn once, and missed ones are skipped. The dot pulse and the live line are painted over cached rows, so they never invalidate the transcript's render cache. Page glides use `Wakeups::wait_precisely`, because macOS can stretch a normal timed wait by several milliseconds.
 
 ## Why input has its own thread
 

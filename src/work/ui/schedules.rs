@@ -1,7 +1,8 @@
 //! Harness's scheduled tasks in `/work`: rows, facts, pause and delete.
 
-use super::render::{Row, Segment, fit_segments, flat, format_duration, row_line};
+use super::render::{Row, Segment, fit_segments, flat, row_line};
 use super::{Action, NoticeTone, Stage, WorkCall, WorkUi, next_request_id};
+use crate::stopwatch::format_duration;
 use crate::theme;
 use crate::work::model::{ScheduleAction, ScheduleItem, ScheduleState};
 use ratatui::text::{Line, Span};

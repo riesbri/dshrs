@@ -6,7 +6,10 @@ use crate::{
     display::safe_text_owned,
     live::{Live, LiveTool},
     markdown, theme,
-    transcript::{Cell, Display, Thinking, Transcript, View, reasoning_rows_with_copy, truncate},
+    transcript::{
+        Cell, Display, Thinking, Transcript, View, reasoning_rows_indented, streaming_thought_row,
+        truncate,
+    },
     transport::Stream,
 };
 use ratatui::text::{Line, Span};
@@ -251,8 +254,9 @@ impl Conversation {
             Step::Entry(Entry::Reply(text)) if !text.trim().is_empty() => {
                 self.push(Cell::Assistant(safe_text_owned(text)));
             }
-            Step::Entry(Entry::Reasoning(text)) if !text.trim().is_empty() => {
-                self.push(Cell::Thinking(safe_text_owned(text)));
+            Step::Entry(Entry::Reasoning(mut thought)) if !thought.text.trim().is_empty() => {
+                thought.text = safe_text_owned(thought.text);
+                self.push(Cell::Thinking(thought));
             }
             Step::Entry(Entry::Reply(_) | Entry::Reasoning(_)) => {}
             Step::Entry(Entry::ToolCall {
@@ -330,7 +334,7 @@ impl Conversation {
     }
 
     fn layout_live(&mut self, width: usize) {
-        let Some(live) = &self.live else {
+        let Some(live) = &mut self.live else {
             self.rows = LiveRows::default();
             return;
         };
@@ -347,7 +351,11 @@ impl Conversation {
         }
         let t = theme::get();
         let mut lines = Vec::new();
-        let reasoning = reasoning_rows_with_copy(&live.reasoning, width, self.view.thinking, false);
+        let reasoning = if self.view.thinking == Thinking::Collapsed {
+            streaming_thought_row("", live.thought_row(width.saturating_sub(2)), width, 0)
+        } else {
+            reasoning_rows_indented(&live.reasoning, width, self.view.thinking, false, 0)
+        };
         if !reasoning.lines.is_empty() {
             lines.push(Line::default());
             lines.extend(reasoning.lines);

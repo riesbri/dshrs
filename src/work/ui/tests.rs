@@ -3,23 +3,6 @@ use super::*;
 use crate::work::model::{MAX_OUTPUT_TAIL, MemberOutcome, WorkCounts};
 use serde_json::json;
 
-#[test]
-fn duration_format_matches_activity_boundaries() {
-    let cases = [
-        (0, "0s"),
-        (59, "59s"),
-        (60, "1m"),
-        (61, "1m 01s"),
-        (3599, "59m 59s"),
-        (3600, "1h"),
-        (3665, "1h 01m"),
-        (90_061, "25h 01m"),
-    ];
-    for (seconds, expected) in cases {
-        assert_eq!(format_duration(seconds * 1000), expected);
-    }
-}
-
 fn summary() -> WorkSummary {
     WorkSummary {
         revision: 1,

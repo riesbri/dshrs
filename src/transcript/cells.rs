@@ -5,7 +5,9 @@ use super::{
     ToolFacts, preview_row, render_tool, row_has_highlight, thought_level, truncate, window_text,
 };
 use crate::{
-    attachments, highlight, markdown, theme,
+    attachments, highlight, markdown,
+    stopwatch::whole_seconds,
+    theme,
     transport::{SubagentOutcome, TodoStatus},
     wrap::{RowCopy, wrap_rows},
 };
@@ -13,19 +15,8 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
+use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
-
-/// Provisional (streaming) reasoning. It follows only its own setting — no
-/// display mode expands it — or the user's click on its `✻` (`expanded`),
-/// which carries over to the committed thought.
-pub fn reasoning_rows_with_copy(
-    text: &str,
-    width: usize,
-    thinking: Thinking,
-    expanded: bool,
-) -> RenderedContent {
-    reasoning_rows_indented(text, width, thinking, expanded, 0)
-}
 
 /// Provisional (streaming) reasoning. It follows only its own setting — no
 /// display mode expands it — or the user's click on its `✻` (`expanded`),
@@ -39,6 +30,7 @@ pub fn reasoning_rows_indented(
     indent: usize,
 ) -> RenderedContent {
     thought_rows(
+        "",
         text,
         width,
         thought_level(thinking, expanded),
@@ -47,9 +39,81 @@ pub fn reasoning_rows_indented(
     )
 }
 
+/// Columns kept for a streaming thought's time, up to `Thinking 59m 59s · `,
+/// so that its row breaks at the same words while the time grows. The text
+/// follows the time directly, shifting as it gains a digit: padding the time
+/// instead would leave a gap, widest before the first second.
+const THINKING_TIME: usize = 19;
+
+/// Whether a thought with `room` columns shows its time: in fewer, its text
+/// needs them.
+pub fn thought_shows_time(room: usize) -> bool {
+    room >= 45
+}
+
+/// `Thought for 12s · ` before a thought with `room` columns, or nothing
+/// without a whole second to show.
+pub(super) fn thought_time(elapsed: Option<Duration>, room: usize) -> String {
+    elapsed
+        .filter(|_| thought_shows_time(room))
+        .and_then(whole_seconds)
+        .map(|time| format!("Thought for {time} · "))
+        .unwrap_or_default()
+}
+
+/// The time and text columns of a thought streaming through one row with
+/// `room` columns: `Thinking 12s · ` and what is left for its text.
+pub fn streaming_thought_time(elapsed: Duration, room: usize) -> (String, usize) {
+    if !thought_shows_time(room) {
+        return (String::new(), room);
+    }
+    let time = whole_seconds(elapsed)
+        .map(|time| format!("Thinking {time} · "))
+        .unwrap_or_default();
+    (time, room - THINKING_TIME)
+}
+
+/// The row a collapsed thought streams through: what the model is writing
+/// now. Its `✻` opens the whole thought.
+pub fn streaming_thought_row(
+    time: &str,
+    row: &str,
+    width: usize,
+    indent: usize,
+) -> RenderedContent {
+    let mut content = thought_rows(time, row, width, Level::Line, indent, false);
+    if !content.lines.is_empty() {
+        content.targets = vec![Hit {
+            row: 0,
+            cols: (0, indent + 2),
+            toggle: Toggle::Expand,
+        }];
+    }
+    content
+}
+
+/// Further lines of a thought shown in full: what `reasoning_rows_indented`
+/// draws for them below its first.
+pub fn more_reasoning_rows(text: &str, width: usize, indent: usize) -> RenderedContent {
+    let style = theme::get().subdued().add_modifier(Modifier::ITALIC);
+    let lead = [Span::raw(" ".repeat(indent + 2))];
+    let mut content = RenderedContent::new();
+    for row in text.split('\n') {
+        content.push_wrapped(wrap_rows(
+            &[Span::styled(row.to_owned(), style)],
+            width,
+            &lead,
+            &lead,
+        ));
+    }
+    content
+}
+
 /// One thought at `level`, indented by `indent` columns inside a tool run.
+/// `time` is drawn before its text and is not part of it.
 /// `expanded` marks a thought the user opened, which can be closed again.
 fn thought_rows(
+    time: &str,
     text: &str,
     width: usize,
     level: Level,
@@ -63,7 +127,11 @@ fn thought_rows(
     let t = theme::get();
     let style = t.subdued().add_modifier(Modifier::ITALIC);
     let pad = " ".repeat(indent);
-    let lead = [Span::raw(pad.clone()), Span::styled("✻ ", t.subdued())];
+    let lead = [
+        Span::raw(pad.clone()),
+        Span::styled("✻ ", t.subdued()),
+        Span::styled(time.to_owned(), t.muted()),
+    ];
     let toggle = |row| Hit {
         row,
         cols: (0, indent + 2),
@@ -74,34 +142,40 @@ fn thought_rows(
         let first = lines.next().unwrap_or_default();
         let more = lines.next().is_some();
         let summary = format!("{first}{}", if more { " …" } else { "" });
-        let room = width.saturating_sub(indent + 2);
+        let start = indent + 2 + time.width();
+        let room = width.saturating_sub(start);
         let shown = truncate(&summary, room);
-        let mut spans = Vec::with_capacity(3);
+        let mut spans = Vec::with_capacity(4);
         if indent > 0 {
             spans.push(lead[0].clone());
         }
         spans.push(lead[1].clone());
+        if !time.is_empty() {
+            spans.push(lead[2].clone());
+        }
         spans.push(Span::styled(shown.clone(), style));
         let clickable = more || shown != summary;
         return RenderedContent {
             lines: vec![Line::from(spans)],
-            copy: vec![RowCopy::text(shown, indent + 2)],
+            copy: vec![RowCopy::text(shown, start)],
             targets: clickable.then(|| toggle(0)).into_iter().collect(),
             find_row: None,
             pulses: Vec::new(),
         };
     }
-    let rest = [Span::raw(format!("{pad}  "))];
-    let first_lead: &[Span<'static>] = if indent > 0 { &lead } else { &lead[1..] };
-    let mut content = RenderedContent::new();
-    for (index, row) in text.split('\n').enumerate() {
-        let first = if index == 0 { first_lead } else { &rest };
-        content.push_wrapped(wrap_rows(
-            &[Span::styled(row.to_owned(), style)],
-            width,
-            first,
-            &rest,
-        ));
+    let first_lead = &lead[usize::from(indent == 0)..3 - usize::from(time.is_empty())];
+    let (first, more) = match text.split_once('\n') {
+        Some((first, more)) => (first, Some(more)),
+        None => (text, None),
+    };
+    let mut content = RenderedContent::from_wrapped(wrap_rows(
+        &[Span::styled(first.to_owned(), style)],
+        width,
+        first_lead,
+        &[Span::raw(format!("{pad}  "))],
+    ));
+    if let Some(more) = more {
+        content.append(more_reasoning_rows(more, width, indent));
     }
     if expanded {
         content.targets.push(toggle(0));
@@ -121,11 +195,10 @@ impl Cell {
     /// worth spreading across threads.
     pub(super) fn source_bytes(&self) -> usize {
         match self {
-            Cell::User(text)
-            | Cell::Assistant(text)
-            | Cell::Thinking(text)
-            | Cell::Notice(text)
-            | Cell::Error(text) => text.len(),
+            Cell::User(text) | Cell::Assistant(text) | Cell::Notice(text) | Cell::Error(text) => {
+                text.len()
+            }
+            Cell::Thinking(thought) => thought.text.len(),
             Cell::Tool(tool) => tool.arguments.len() + tool.output.as_ref().map_or(0, String::len),
             Cell::SubagentSettled { summary, .. } => summary.len(),
             Cell::Header(_) | Cell::Todos(_) | Cell::SubagentStarted { .. } => 0,
@@ -133,6 +206,19 @@ impl Cell {
     }
 
     pub(super) fn render(
+        &self,
+        width: usize,
+        presentation: &Presentation,
+        facts: Option<&ToolFacts>,
+    ) -> RenderedContent {
+        let mut content = self.render_own(width, presentation, facts);
+        if presentation.live_line {
+            content.push_hidden(Line::default());
+        }
+        content
+    }
+
+    fn render_own(
         &self,
         width: usize,
         presentation: &Presentation,
@@ -194,8 +280,12 @@ impl Cell {
                     ..RenderedContent::default()
                 }
             }
-            Cell::Thinking(text) => thought_rows(
-                text,
+            Cell::Thinking(thought) => thought_rows(
+                &thought_time(
+                    thought.elapsed,
+                    width.saturating_sub(presentation.indent + 2),
+                ),
+                &thought.text,
                 width,
                 presentation.level,
                 presentation.indent,

@@ -45,6 +45,7 @@ mod settings_ui;
 mod spare;
 mod startup_report;
 mod steer;
+mod stopwatch;
 mod syntax;
 mod theme;
 mod tokens;

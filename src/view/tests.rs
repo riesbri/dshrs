@@ -2155,11 +2155,17 @@ fn thinking_full_wraps_and_survives_mode_changes_and_commit() {
         }
         thinking_command(&mut app, "collapsed");
         let collapsed = screen(&mut app, 80, 24);
-        assert!(
-            collapsed.contains("✻ first thought with enough words to wrap …"),
-            "{collapsed}"
-        );
-        assert!(!collapsed.contains("last thought"), "{collapsed}");
+        // One row: the latest while it streams, the first once committed.
+        let (shown, folded) = if committed {
+            (
+                "✻ first thought with enough words to wrap …",
+                "last thought",
+            )
+        } else {
+            ("✻ last thought", "first thought")
+        };
+        assert!(collapsed.contains(shown), "{collapsed}");
+        assert!(!collapsed.contains(folded), "{collapsed}");
         thinking_command(&mut app, "full");
     }
 }
@@ -2169,6 +2175,7 @@ fn ctrl_o_toggles_detailed_tools_without_touching_reasoning() {
     use crate::transport::Stream;
 
     let mut app = app();
+    app.apply(Update::TurnStarted);
     app.apply(Update::ToolCall {
         id: "tool".into(),
         name: "bash".into(),
@@ -2186,16 +2193,23 @@ fn ctrl_o_toggles_detailed_tools_without_touching_reasoning() {
     )));
     for committed in [false, true] {
         if committed {
+            app.apply(Update::Stream(Stream::Clear));
             app.apply(Update::Reasoning("first thought\nlast thought".into()));
         }
+        // One row: the latest while it streams, the first once committed.
+        let (shown, folded) = if committed {
+            ("✻ first thought", "last thought")
+        } else {
+            ("✻ last thought", "first thought")
+        };
         for detailed in [true, false] {
             app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
             assert_eq!(app.display == Display::Detailed, detailed);
             assert_eq!(app.thinking, Thinking::Collapsed);
             let text = screen(&mut app, 80, 24);
-            assert!(text.contains("✻ first thought"), "{text}");
             // Reasoning stays collapsed in both views.
-            assert!(!text.contains("last thought"), "{text}");
+            assert!(text.contains(shown), "{text}");
+            assert!(!text.contains(folded), "{text}");
             assert_eq!(text.contains("TOOL DETAILS"), detailed, "{text}");
         }
     }
@@ -5822,10 +5836,12 @@ fn a_streaming_thought_expands_by_its_marker_and_stays_expanded_when_committed()
     )));
     let t = Instant::now();
     let frame = screen(&mut app, 60, 20);
-    assert!(frame.contains("✻ first thought …"), "{frame}");
+    assert!(frame.contains("✻ second thought"), "{frame}");
+    assert!(!frame.contains("first thought"), "{frame}");
     let (x, y) = text_position(&frame, "✻");
     assert_eq!(click(&mut app, x, y, t), None);
     let frame = screen(&mut app, 60, 20);
+    assert!(frame.contains("✻ first thought"), "{frame}");
     assert!(frame.contains("second thought"), "{frame}");
     assert_eq!(app.thinking, Thinking::Collapsed);
     // Commit: the same thought stays expanded, now as a committed cell.
@@ -5843,7 +5859,7 @@ fn a_streaming_thought_expands_by_its_marker_and_stays_expanded_when_committed()
     // A new stream starts collapsed.
     app.apply(Update::Stream(Stream::Start));
     app.apply(Update::Stream(Stream::Reasoning(
-        "next\nhidden part".into(),
+        "hidden part\nnext".into(),
     )));
     assert!(!screen(&mut app, 60, 20).contains("hidden part"));
 }
@@ -5894,13 +5910,13 @@ fn a_click_whose_stream_ends_before_release_releases_the_hold() {
     // made on the previous one.
     streaming_thought(&mut app, "second\nnew details");
     let frame = screen(&mut app, 60, 20);
-    let (x, y) = text_position(&frame, "✻ second");
+    let (x, y) = text_position(&frame, "✻ new details");
     let t = t + Duration::from_secs(1);
     assert!(app.mouse_down_at(x, y, t));
     streaming_thought(&mut app, "third\nnewest details");
     assert_eq!(app.mouse_up_at(x, y, t), None);
     assert!(!app.selection.active());
-    assert!(!screen(&mut app, 60, 20).contains("newest details"));
+    assert!(!screen(&mut app, 60, 20).contains("third"));
 }
 
 #[test]
@@ -5941,7 +5957,7 @@ fn expanding_a_long_streaming_thought_keeps_its_marker_in_view() {
         .collect();
     streaming_thought(&mut app, &text.join("\n"));
     let frame = screen(&mut app, 60, 20);
-    let (x, y) = text_position(&frame, "✻ start");
+    let (x, y) = text_position(&frame, "✻ reasoning line 40");
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let frame = screen(&mut app, 60, 20);
     assert_eq!(text_position(&frame, "✻ start"), (x, y), "{frame}");
@@ -6014,13 +6030,13 @@ fn a_marker_drawn_for_a_replaced_stream_does_not_expand_its_successor() {
     let mut app = app();
     streaming_thought(&mut app, "alpha\nalpha details");
     let frame = screen(&mut app, 60, 20);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     // A new stream arrives, not drawn yet; the old marker is on screen.
     streaming_thought(&mut app, "beta\nbeta details");
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     assert!(!app.selection.active());
     let frame = screen(&mut app, 60, 20);
-    assert!(!frame.contains("beta details"), "{frame}");
+    assert!(frame.contains("✻ beta details"), "{frame}");
 }
 
 #[test]
@@ -6032,7 +6048,7 @@ fn identical_reasoning_of_an_older_step_does_not_take_the_expansion() {
     // Step B starts with identical reasoning; only B is expanded.
     streaming_thought(&mut app, text);
     let frame = screen(&mut app, 60, 20);
-    let (x, y) = text_position(&frame, "✻ same plan");
+    let (x, y) = text_position(&frame, "✻ same details");
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     // A's delayed commit: the transport does not end B for it.
     app.apply(Update::Stream(Stream::Commit(5)));
@@ -6062,9 +6078,9 @@ fn an_expansion_ends_with_an_abandoned_attempt_or_a_session() {
     let expand = |app: &mut App| {
         streaming_thought(app, text);
         let frame = screen(app, 60, 20);
-        let (x, y) = text_position(&frame, "✻ retry plan");
+        let (x, y) = text_position(&frame, "✻ retry details");
         assert_eq!(click(app, x, y, Instant::now()), None);
-        assert!(screen(app, 60, 20).contains("retry details"));
+        assert!(screen(app, 60, 20).contains("✻ retry plan"));
     };
     // Abandoned, then a collapsed retry with the same text commits.
     let mut app = app();
@@ -6217,11 +6233,16 @@ fn a_streaming_thought_does_not_reflow_the_active_run() {
     app.apply(Update::Stream(Stream::Start));
     app.apply(Update::Stream(Stream::Reasoning("next step\nmore".into())));
     let streaming = screen(&mut app, 60, 16);
-    assert!(streaming.contains("⎿ ✻ next step"), "{streaming}");
-    assert_eq!(streaming.matches("next step").count(), 1, "{streaming}");
-    // The thought commits into the run: the transcript does not change
-    // (only the status verb moves on from "Thinking").
-    let transcript = |text: &str| text.lines().take(10).map(str::to_owned).collect::<Vec<_>>();
+    assert!(streaming.contains("⎿ ✻ more"), "{streaming}");
+    assert!(!streaming.contains("next step"), "{streaming}");
+    // The thought commits into the run: no row moves, and the live line now
+    // names the thought by its first line.
+    let transcript = |text: &str| {
+        text.lines()
+            .take(10)
+            .map(|row| row.replace("✻ more", "✻ next step"))
+            .collect::<Vec<_>>()
+    };
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Stream(Stream::Commit(4)));
     app.apply(Update::Reasoning("next step\nmore".into()));
@@ -6270,6 +6291,13 @@ fn commit_thought(app: &mut App, text: &str) {
 fn streaming_thoughts_stay_in_place_in_every_display_mode() {
     use crate::transport::Stream;
     const THOUGHT: &str = "next step\nmore detail";
+    // A collapsed thought streams its latest row and commits as its first
+    // line, on the same row.
+    let as_committed = |rows: &[String], more: &str| {
+        rows.iter()
+            .map(|row| row.replace("✻ more detail", &format!("✻ next step{more}")))
+            .collect::<Vec<_>>()
+    };
 
     // Normal and Focus folded, default collapsed: absorbed into the hint
     // with zero transcript change on commit.
@@ -6280,11 +6308,11 @@ fn streaming_thoughts_stay_in_place_in_every_display_mode() {
         app.apply(Update::Stream(Stream::Reasoning(THOUGHT.into())));
         let before = transcript_above_status(&mut app, 60, 16);
         let text = before.join("\n");
-        assert!(text.contains("  ⎿ ✻ next step"), "{display:?}: {text}");
-        assert!(!text.contains("more detail"), "{display:?}: {text}");
+        assert!(text.contains("  ⎿ ✻ more detail"), "{display:?}: {text}");
+        assert!(!text.contains("next step"), "{display:?}: {text}");
         commit_thought(&mut app, THOUGHT);
         let after = transcript_above_status(&mut app, 60, 16);
-        assert_eq!(before, after, "{display:?}");
+        assert_eq!(as_committed(&before, ""), after, "{display:?}");
     }
 
     // Detailed opens the run: the thought renders in place as its member
@@ -6296,13 +6324,13 @@ fn streaming_thoughts_stay_in_place_in_every_display_mode() {
     let before = transcript_above_status(&mut app, 60, 16);
     let text = before.join("\n");
     assert!(
-        text.contains("  ⎿ ✻ next step") && text.contains("  ✻ next step …"),
+        !text.contains("⎿ ✻") && text.contains("  ✻ more detail"),
         "{text}"
     );
-    assert!(!text.contains("more detail"), "{text}");
+    assert!(!text.contains("next step"), "{text}");
     commit_thought(&mut app, THOUGHT);
     let after = transcript_above_status(&mut app, 60, 16);
-    assert_eq!(before, after);
+    assert_eq!(as_committed(&before, " …"), after);
 
     // Manually opened run in Normal behaves the same way.
     let mut app = folded_run_app();
@@ -6314,12 +6342,12 @@ fn streaming_thoughts_stay_in_place_in_every_display_mode() {
     let before = transcript_above_status(&mut app, 60, 16);
     let text = before.join("\n");
     assert!(
-        text.contains("  ⎿ ✻ next step") && text.contains("  ✻ next step …"),
+        !text.contains("⎿ ✻") && text.contains("  ✻ more detail"),
         "{text}"
     );
     commit_thought(&mut app, THOUGHT);
     assert_eq!(
-        before,
+        as_committed(&before, " …"),
         transcript_above_status(&mut app, 60, 16),
         "opened run commit reflowed"
     );
@@ -6351,10 +6379,11 @@ fn clicking_the_absorbed_thought_marker_expands_the_stream_not_the_run() {
         "next step\nmore detail".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ next step");
+    let (x, y) = text_position(&frame, "✻ more detail");
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let expanded = screen(&mut app, 60, 18);
-    assert!(expanded.contains("more detail"), "{expanded}");
+    assert!(expanded.contains("✻ next step"), "{expanded}");
+    assert!(expanded.contains("    more detail"), "{expanded}");
     // The marker expanded the thought, not the folded run's call row.
     assert!(!expanded.contains("Bash make"), "{expanded}");
     // Its commit keeps the expansion (confirmed sequence).
@@ -6373,15 +6402,14 @@ fn clicking_the_absorbed_thought_marker_expands_the_stream_not_the_run() {
         "alpha\nalpha details".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     app.apply(Update::Stream(Stream::Start));
     app.apply(Update::Stream(Stream::Reasoning(
         "beta\nbeta details".into(),
     )));
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let frame = screen(&mut app, 60, 18);
-    assert!(!frame.contains("beta details"), "{frame}");
-    assert!(frame.contains("⎿ ✻ beta"), "{frame}");
+    assert!(frame.contains("⎿ ✻ beta details"), "{frame}");
 }
 
 #[test]
@@ -6396,7 +6424,7 @@ fn absorbed_hint_marker_after_commit_or_a_new_stream_does_not_expand_the_wrong_s
         "alpha\nalpha details".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Stream(Stream::Commit(1)));
     app.apply(Update::Reasoning("alpha\nalpha details".into()));
@@ -6415,15 +6443,14 @@ fn absorbed_hint_marker_after_commit_or_a_new_stream_does_not_expand_the_wrong_s
         "alpha\nalpha details".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     app.apply(Update::Stream(Stream::Start));
     app.apply(Update::Stream(Stream::Reasoning(
         "beta\nbeta details".into(),
     )));
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let frame = screen(&mut app, 60, 18);
-    assert!(!frame.contains("beta details"), "{frame}");
-    assert!(frame.contains("⎿ ✻ beta"), "{frame}");
+    assert!(frame.contains("⎿ ✻ beta details"), "{frame}");
 
     // Neither does a marker whose stream committed before a successor
     // started, all before the next redraw.
@@ -6433,7 +6460,7 @@ fn absorbed_hint_marker_after_commit_or_a_new_stream_does_not_expand_the_wrong_s
         "alpha\nalpha details".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Stream(Stream::Commit(1)));
     app.apply(Update::Reasoning("alpha\nalpha details".into()));
@@ -6444,8 +6471,7 @@ fn absorbed_hint_marker_after_commit_or_a_new_stream_does_not_expand_the_wrong_s
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let frame = screen(&mut app, 60, 18);
     assert!(!frame.contains("alpha details"), "{frame}");
-    assert!(!frame.contains("beta details"), "{frame}");
-    assert!(frame.contains("⎿ ✻ beta"), "{frame}");
+    assert!(frame.contains("⎿ ✻ beta details"), "{frame}");
 }
 
 /// A running turn whose run has one call still running, at `t0`.
@@ -6941,6 +6967,16 @@ fn running_dots_pulse_by_colour_without_blink_or_cache_churn() {
     });
 }
 
+/// When the transcript page alone, without any pulse, asks to be drawn next.
+fn next_second(app: &mut App, width: u16, height: u16, now: Instant) -> Option<Instant> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut next = None;
+    terminal
+        .draw(|frame| next = transcript(app, frame, frame.area(), now, None))
+        .unwrap();
+    next
+}
+
 /// Foreground colour of the first cell drawing `symbol`.
 fn colour_of(app: &mut App, symbol: &str, now: Instant) -> Option<ratatui::style::Color> {
     let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
@@ -6979,6 +7015,8 @@ fn the_pulse_runs_only_while_a_turn_runs_in_colour_and_in_view() {
             pulsing
         };
         assert_eq!(pulsing(&mut app, at(1)), Some(at(600)));
+        // The call's time asks for its own frames.
+        assert_eq!(pulsing(&mut app, at(700)), Some(at(1000)));
         let next = activity_frames(&mut app, 60, 16, at(1)).next;
         assert!(next.is_some_and(|next| next <= at(600)), "{next:?}");
         for index in 0..20 {
@@ -9204,4 +9242,229 @@ fn closing_find_restores_a_reading_position_inside_a_live_reply() {
         "Esc restores the live reading offset: {closed}"
     );
     assert_eq!(before, closed);
+}
+
+#[test]
+fn a_thought_stays_in_view_below_many_edits_of_one_turn() {
+    use crate::transport::Stream;
+    let mut app = app();
+    app.apply(Update::TurnStarted);
+    app.apply(Update::Running(true));
+    for n in 0..6 {
+        app.apply(Update::ToolCall {
+            id: n.to_string(),
+            name: "edit".into(),
+            arguments: r#"{"file_path":"a.rs"}"#.into(),
+        });
+        app.apply(Update::ToolResult {
+            id: n.to_string(),
+            output: "Edited".into(),
+            error: false,
+            diffs: Some(crate::transport::AppliedDiffs {
+                hunks: vec![crate::transport::FileDiff {
+                    path: "a.rs".into(),
+                    old: Some(format!("old {n}")),
+                    new: format!("new {n}"),
+                }],
+                omitted: 0,
+            }),
+        });
+        app.apply(Update::Stream(Stream::Start));
+        app.apply(Update::Stream(Stream::Reasoning(format!("thought {n}"))));
+        let text = screen(&mut app, 70, 18);
+        assert!(text.contains(&format!("⎿ ✻ thought {n}")), "{text}");
+        assert!(text.contains(&format!("+ new {n}")), "{text}");
+        app.apply(Update::Stream(Stream::Tool {
+            index: 0,
+            name: Some("edit".into()),
+            bytes: 10,
+        }));
+        let text = screen(&mut app, 70, 18);
+        assert!(text.contains("⎿ Preparing Edit… · 10 B"), "{text}");
+        app.apply(Update::Stream(Stream::Clear));
+    }
+}
+
+#[test]
+fn a_call_prepared_after_visible_thinking_or_text_is_named_below_it() {
+    use crate::transport::Stream;
+    let mut app = folded_run_app();
+    app.thinking = Thinking::Full;
+    let prepare = || {
+        Update::Stream(Stream::Tool {
+            index: 1,
+            name: Some("bash".into()),
+            bytes: 10,
+        })
+    };
+    app.apply(Update::Stream(Stream::Start));
+    app.apply(Update::Stream(Stream::Reasoning("weigh it".into())));
+    app.apply(prepare());
+    let text = screen(&mut app, 60, 18);
+    let at = |text: &str, needle: &str| text_position(text, needle).1;
+    assert_eq!(
+        at(&text, "  ⎿ Preparing Bash"),
+        at(&text, "✻ weigh it") + 1,
+        "{text}"
+    );
+    // Text ends the run, so the call it leads to starts another.
+    app.apply(Update::Stream(Stream::Text("Running it.".into())));
+    app.apply(Update::Stream(Stream::Tool {
+        index: 2,
+        name: Some("bash".into()),
+        bytes: 10,
+    }));
+    let text = screen(&mut app, 60, 18);
+    assert!(
+        at(&text, "❯ Preparing Bash") > at(&text, "Running it."),
+        "{text}"
+    );
+    assert!(!text.contains("⎿ Preparing"), "{text}");
+}
+
+#[test]
+fn a_collapsed_thought_shows_what_is_being_written() {
+    use crate::transport::Stream;
+    for in_run in [false, true] {
+        let mut app = if in_run { folded_run_app() } else { app() };
+        app.apply(Update::Stream(Stream::Start));
+        let mut before = String::new();
+        // Every step is visible, on one row that never moves.
+        let mut row = None;
+        for delta in ["Look at the", " parser.", "\n\n", "Then its", " callers"] {
+            app.apply(Update::Stream(Stream::Reasoning(delta.into())));
+            let frame = screen(&mut app, 60, 16);
+            assert_eq!(frame == before, delta.trim().is_empty(), "{frame}");
+            let at = text_position(&frame, "✻");
+            assert_eq!(*row.get_or_insert(at), at, "{frame}");
+            before = frame;
+        }
+        assert!(before.contains("✻ Then its callers"), "{before}");
+        // A line longer than the row continues on it, at a word.
+        app.apply(Update::Stream(Stream::Reasoning(
+            " and whoever else reads the tokens that it has returned today".into(),
+        )));
+        let frame = screen(&mut app, 60, 16);
+        assert!(frame.contains("returned today"), "{frame}");
+        assert!(!frame.contains("Then its callers"), "{frame}");
+    }
+}
+
+#[test]
+fn a_thought_shows_its_time_where_there_is_room() {
+    use crate::transport::{Stream, Thought};
+    let t0 = Instant::now();
+    let at = |ms| t0 + Duration::from_millis(ms);
+    for in_run in [false, true] {
+        let mut app = if in_run { folded_run_app() } else { app() };
+        app.apply_at(Update::Running(true), t0);
+        app.apply_at(Update::Stream(Stream::Start), t0);
+        app.apply_at(Update::Stream(Stream::Reasoning("one two".into())), t0);
+        let frame = screen_at(&mut app, 80, 16, at(900));
+        assert!(frame.contains("✻ one two"), "{frame}");
+        // The frame that changes the seconds is asked for, and no text is.
+        assert_eq!(next_second(&mut app, 80, 16, at(900)), Some(at(1000)));
+        let frame = screen_at(&mut app, 80, 16, at(12_000));
+        assert!(frame.contains("✻ Thinking 12s · one two"), "{frame}");
+        // A call's arguments are not thinking.
+        let tool = Stream::Tool {
+            index: 1,
+            name: Some("bash".into()),
+            bytes: 3,
+        };
+        app.apply_at(Update::Stream(tool), at(12_500));
+        assert_eq!(next_second(&mut app, 80, 16, at(13_000)), None);
+        app.apply_at(Update::Stream(Stream::Clear), at(20_000));
+        app.apply_at(
+            Update::Reasoning(Thought {
+                text: "one two\nthree".into(),
+                elapsed: Some(Duration::from_millis(12_500)),
+            }),
+            at(20_000),
+        );
+        let frame = screen_at(&mut app, 80, 16, at(20_000));
+        assert!(
+            frame.contains("✻ Thought for 12s · one two"),
+            "{in_run}: {frame}"
+        );
+        // Too narrow for both: the text wins.
+        let frame = screen_at(&mut app, 40, 16, at(20_000));
+        assert!(frame.contains("✻ one two"), "{in_run}: {frame}");
+    }
+}
+
+#[test]
+fn a_time_that_is_not_shown_asks_for_no_frames() {
+    use crate::transport::Stream;
+    let t0 = Instant::now();
+    let at = |ms| t0 + Duration::from_millis(ms);
+    for in_run in [false, true] {
+        let mut app = if in_run { folded_run_app() } else { app() };
+        app.apply_at(Update::Stream(Stream::Start), t0);
+        app.apply_at(Update::Stream(Stream::Reasoning(" \n".into())), t0);
+        assert_eq!(next_second(&mut app, 80, 16, at(900)), None);
+        app.apply_at(Update::Stream(Stream::Reasoning("one".into())), t0);
+        assert_eq!(next_second(&mut app, 80, 16, at(900)), Some(at(1000)));
+        assert_eq!(next_second(&mut app, 40, 16, at(900)), None);
+        // It is on the last row: a page one row shorter shows it at the tail
+        // and not from the top.
+        let committed = app.transcript.height(77, app.transcript_view());
+        let rows = u16::try_from(committed + app.live_rows.lines.len()).unwrap();
+        let next = |app: &mut App| next_second(app, 80, rows - 1, at(900));
+        assert_eq!(next(&mut app), Some(at(1000)));
+        app.viewport.set_smooth(false);
+        app.viewport.top(at(900));
+        assert_eq!(next(&mut app), None);
+    }
+}
+
+#[test]
+fn a_running_call_shows_its_time_without_the_wait_for_an_approval() {
+    let t0 = Instant::now();
+    let at = |secs| t0 + Duration::from_secs(secs);
+    let mut app = running_call(t0);
+    let shows = |app: &mut App, secs, text: &str| {
+        let frame = screen_at(app, 60, 24, at(secs));
+        assert!(frame.contains(text), "{secs}s: {frame}");
+    };
+    let bare = |app: &mut App, secs| {
+        let frame = screen_at(app, 60, 24, at(secs));
+        assert!(!frame.contains("make · "), "{frame}");
+    };
+    bare(&mut app, 0);
+    shows(&mut app, 5, "⎿ make · 5s");
+    app.apply_at(
+        Update::Approval(crate::transport::Approval {
+            ticket: 1,
+            tool: "bash".into(),
+            call: Some("1".into()),
+            reason: None,
+            child_session: None,
+        }),
+        at(6),
+    );
+    assert_eq!(next_second(&mut app, 60, 24, at(30)), None);
+    app.apply_at(Update::ApprovalSettled { ticket: 1 }, at(60));
+    shows(&mut app, 62, "⎿ make · 8s");
+    // Finished: Harness's own record, also on the opened call.
+    app.apply_at(
+        Update::ToolResult {
+            id: "1".into(),
+            output: "ok".into(),
+            error: false,
+            diffs: None,
+        },
+        at(63),
+    );
+    app.apply_at(
+        Update::ToolTook {
+            id: "1".into(),
+            elapsed: Duration::from_secs(9),
+        },
+        at(63),
+    );
+    shows(&mut app, 90, "⎿ ✓ make · 9s");
+    assert_eq!(next_second(&mut app, 60, 24, at(90)), None);
+    app.display = Display::Detailed;
+    shows(&mut app, 90, "❯ Bash make · 9s");
 }

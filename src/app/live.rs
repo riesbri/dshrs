@@ -5,11 +5,13 @@ use crate::{
     display::safe_text_owned,
     live::{Live, LiveKind, LiveTool},
     transcript::{
-        Cell, RenderedContent, Thinking, View, reasoning_rows_indented, reasoning_rows_with_copy,
+        Cell, LIVE_LINE_LEAD, RenderedContent, Thinking, View, more_reasoning_rows,
+        reasoning_rows_indented, streaming_thought_row, streaming_thought_time, thought_shows_time,
     },
-    transport::Stream,
+    transport::{Stream, Thought},
     wrap::RowCopy,
 };
+use std::{ops::Range, time::Instant};
 
 /// Confirmed expansions waiting for their commit; streams rarely run more
 /// than a step or two ahead of the SDK, so overflow is a documented
@@ -18,6 +20,41 @@ const PENDING_EXPANSIONS: usize = 32;
 
 /// Reasoning commits remembered for a late confirmation.
 const RECENT_COMMITS: usize = 16;
+
+/// Where the last line of a thought shown in full starts, and the rows above
+/// it, of the `head` rows the thought takes. Zero while it has one line.
+fn stable_thought(reasoning: &str, width: usize, indent: usize, head: usize) -> (usize, usize) {
+    let text = reasoning.trim_end();
+    match text.rfind('\n') {
+        Some(end) if !text[..end].trim().is_empty() => {
+            let last = more_reasoning_rows(&text[end + 1..], width, indent);
+            (end + 1, head - last.lines.len())
+        }
+        _ => (0, 0),
+    }
+}
+
+/// The rows a streaming thought draws of its own.
+fn thought_rows(
+    live: &mut Live,
+    width: usize,
+    thinking: Thinking,
+    expanded: bool,
+    placement: LiveThoughtPlacement,
+    now: Instant,
+) -> RenderedContent {
+    let indent = match placement {
+        LiveThoughtPlacement::Absorbed => return RenderedContent::default(),
+        LiveThoughtPlacement::InRun => 2,
+        LiveThoughtPlacement::Standalone => 0,
+    };
+    if thinking == Thinking::Collapsed && !expanded {
+        let room = width.saturating_sub(indent + 2);
+        let (time, room) = streaming_thought_time(live.thinking().elapsed(now), room);
+        return streaming_thought_row(&time, live.thought_row(room), width, indent);
+    }
+    reasoning_rows_indented(&live.reasoning, width, thinking, expanded, indent)
+}
 
 /// The commit whose updates are being applied (`Stream::Commit`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +71,7 @@ pub(super) enum LiveThoughtPlacement {
     Standalone,
     /// Inside the active tail run, matching the committed thought's rows.
     InRun,
-    /// Folded into the run's `⎿` hint, drawing no rows of its own.
+    /// Folded into the run's live line, drawing no rows of its own.
     Absorbed,
 }
 
@@ -51,7 +88,7 @@ pub(super) struct LiveLayoutKey {
 /// reply streams.
 ///
 /// `live_rows` holds a spacer and the reasoning rows (`head` rows, none
-/// without reasoning), then a spacer and the Markdown rows of the text (none
+/// without reasoning, of which a delta redoes only the last line's), then a spacer and the Markdown rows of the text (none
 /// while the text is blank). The first `stable_len` bytes of the text were
 /// rendered as the first `stable_rows` Markdown rows, which later text cannot
 /// change, so each delta renders only the rest. A width, view or theme change
@@ -62,8 +99,13 @@ pub(super) struct LiveLayout {
     pub(super) key: LiveLayoutKey,
     pub(super) laid_out: bool,
     pub(super) reasoning_len: usize,
+    /// Whole seconds of thinking a collapsed thought shows.
+    seconds: u64,
     pub(super) text_len: usize,
     pub(super) head: usize,
+    /// Bytes of a thought shown in full before its last line, and the head
+    /// rows they take: later deltas cannot change those.
+    thought_stable: (usize, usize),
     pub(super) stable_len: usize,
     pub(super) stable_rows: usize,
     pub(super) after: Option<crate::markdown::After>,
@@ -78,14 +120,21 @@ impl LiveLayout {
             key,
             laid_out: false,
             reasoning_len: 0,
+            seconds: 0,
             text_len: 0,
             head: 0,
+            thought_stable: (0, 0),
             stable_len: 0,
             stable_rows: 0,
             after: None,
             whole: false,
             caret_on_stable: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn thought_continues(&self) -> bool {
+        self.thought_stable.0 > 0
     }
 }
 
@@ -94,24 +143,18 @@ impl Live {
     /// match exactly.
     #[cfg(test)]
     pub(super) fn render(
-        &self,
+        &mut self,
         width: usize,
         view: View,
         expanded: bool,
         placement: LiveThoughtPlacement,
+        now: Instant,
     ) -> RenderedContent {
         use ratatui::text::{Line, Span};
         let t = crate::theme::get();
         let mut content = RenderedContent::default();
-        let reasoning = match placement {
-            LiveThoughtPlacement::Absorbed => RenderedContent::default(),
-            LiveThoughtPlacement::InRun => {
-                reasoning_rows_indented(&self.reasoning, width, view.thinking, expanded, 2)
-            }
-            LiveThoughtPlacement::Standalone => {
-                reasoning_rows_with_copy(&self.reasoning, width, view.thinking, expanded)
-            }
-        };
+        self.forget_thought_row();
+        let reasoning = thought_rows(self, width, view.thinking, expanded, placement, now);
         if !reasoning.lines.is_empty() {
             let spacer = usize::from(placement == LiveThoughtPlacement::Standalone);
             if spacer > 0 {
@@ -160,7 +203,7 @@ impl App {
 
     /// Refresh the single provisional row cache only when presenting the
     /// current transcript, never while a selection owns the last layout.
-    pub fn layout_live(&mut self, width: usize, view: View) {
+    pub fn layout_live(&mut self, width: usize, view: View, now: Instant) {
         use ratatui::text::{Line, Span};
         // The preparing row follows every other provisional row. Take it off
         // first, so the incremental layout below only sees its own rows.
@@ -169,11 +212,13 @@ impl App {
         self.live_rows.lines.truncate(keep);
         self.live_rows.copy.truncate(keep);
         self.live_rows.pulses.clear();
-        self.layout_live_rows(width, view);
+        self.transcript.set_now(now);
+        self.layout_live_rows(width, view, now);
         // Streaming call arguments are shown by size only: as the active
-        // run's hint, or, before the turn has a run, as a provisional row at
-        // the tail whose place the run's summary takes when the call
-        // commits. Its dot sits where the summary's dot will be.
+        // run's live line, or, before the turn has a run or below other
+        // provisional rows, as a row at the tail. Without a run, the run's
+        // summary takes its place when the call commits, so its dot sits
+        // where the summary's dot will be.
         let Some(status) = self.preparing().map(LiveTool::status) else {
             self.transcript.set_preparing(None);
             return;
@@ -182,13 +227,28 @@ impl App {
             .preparing()
             .and_then(|tool| tool.name.as_deref())
             .map_or("●", crate::transcript::run_icon);
-        if self.transcript.tail_run_open(view).is_some() {
+        let in_run = self.transcript.tail_run_open(view).is_some();
+        if in_run && self.live_rows.lines.is_empty() {
             self.transcript.set_preparing(Some(status));
             return;
         }
         self.transcript.set_preparing(None);
         let t = crate::theme::get();
+        let replying = self
+            .live
+            .as_ref()
+            .is_some_and(|live| !live.text.trim().is_empty());
         let rows = &mut self.live_rows;
+        if in_run && !replying {
+            // Below a thought in the run, where the run's live line would be.
+            rows.lines.push(Line::from(Span::styled(
+                crate::transcript::truncate(&format!("  ⎿ {status}"), width),
+                t.muted(),
+            )));
+            rows.copy.push(RowCopy::hidden());
+            self.live_tail = 1;
+            return;
+        }
         rows.lines.push(Line::default());
         rows.copy.push(RowCopy::default());
         rows.pulses.push(crate::transcript::Pulse {
@@ -204,6 +264,67 @@ impl App {
         ]));
         rows.copy.push(RowCopy::hidden());
         self.live_tail = 2;
+    }
+
+    /// When a time shown for running work changes next, with the `page` rows
+    /// in view and the provisional ones after `committed`. As for every other
+    /// animation, none does behind a dialog or while the user decides.
+    pub(crate) fn next_second(
+        &self,
+        now: Instant,
+        width: usize,
+        committed: usize,
+        page: Range<usize>,
+    ) -> Option<Instant> {
+        if self.modal.is_some() || !self.interactions.is_empty() {
+            return None;
+        }
+        // The active run's live line ends the committed rows.
+        let live_line = committed.saturating_sub(1);
+        let expanded = self.live_thought_expanded;
+        let thinking = self
+            .live
+            .as_ref()
+            .filter(|live| {
+                let placement = self.live_thought_placement(self.transcript_view(), expanded);
+                let (row, lead) = match placement {
+                    LiveThoughtPlacement::Absorbed => (live_line, LIVE_LINE_LEAD),
+                    LiveThoughtPlacement::InRun => (committed, 4),
+                    LiveThoughtPlacement::Standalone => (committed + 1, 2),
+                };
+                self.thinking == Thinking::Collapsed
+                    && !expanded
+                    && !live.reasoning.trim().is_empty()
+                    && thought_shows_time(width.saturating_sub(lead))
+                    && page.contains(&row)
+            })
+            .and_then(|live| live.thinking().next_second(now));
+        let running = self
+            .transcript
+            .next_second(now)
+            .filter(|_| page.contains(&live_line));
+        [thinking, running].into_iter().flatten().min()
+    }
+
+    /// Stops the time of calls that wait for the user's approval.
+    pub(super) fn hold_waiting_calls(&mut self, now: Instant) {
+        if self.interactions.is_empty() && self.held_calls.is_empty() {
+            return;
+        }
+        let waiting: Vec<String> = self
+            .interactions
+            .iter()
+            .filter_map(|interaction| interaction.approval_call().map(str::to_owned))
+            .collect();
+        for call in &self.held_calls {
+            if !waiting.contains(call) {
+                self.transcript.hold_call(call, false, now);
+            }
+        }
+        for call in &waiting {
+            self.transcript.hold_call(call, true, now);
+        }
+        self.held_calls = waiting;
     }
 
     /// How a streaming thought should be laid out relative to the committed
@@ -226,25 +347,29 @@ impl App {
         }
     }
 
-    fn layout_live_rows(&mut self, width: usize, view: View) {
+    fn layout_live_rows(&mut self, width: usize, view: View, now: Instant) {
         use ratatui::text::{Line, Span};
-        let Some(live) = &self.live else {
+        let expanded = self.live_thought_expanded;
+        let placement = self.live_thought_placement(view, expanded);
+        let Some(live) = &mut self.live else {
             self.live_rows = RenderedContent::default();
             self.live_layout = None;
             self.transcript.set_streaming_thought(None);
+            self.transcript.set_thought_in_place(false);
             return;
         };
         self.live_rows_epoch = self.live_epoch;
-        let expanded = self.live_thought_expanded;
-        let placement = self.live_thought_placement(view, expanded);
-        // While streaming into a live run, the hint names the thought even
-        // when its own rows are visible in place: on commit the latest
-        // committed thought becomes the hint, so the rows stay unchanged.
-        let streaming = (placement != LiveThoughtPlacement::Standalone
-            && view.thinking != Thinking::Hidden)
-            .then(|| live.reasoning.trim().lines().next().map(str::to_owned))
-            .flatten();
+        // A thought streaming into a live run is either its live line or
+        // rows of its own, never both, and its commit keeps that choice.
+        let thought = !live.reasoning.trim().is_empty();
+        let streaming = (thought && placement == LiveThoughtPlacement::Absorbed).then(|| {
+            let room = width.saturating_sub(LIVE_LINE_LEAD);
+            let (time, room) = streaming_thought_time(live.thinking().elapsed(now), room);
+            time + live.thought_row(room)
+        });
         self.transcript.set_streaming_thought(streaming);
+        self.transcript
+            .set_thought_in_place(thought && placement == LiveThoughtPlacement::InRun);
         let thinking = match placement {
             LiveThoughtPlacement::Absorbed => Thinking::Hidden,
             _ => view.thinking,
@@ -267,16 +392,26 @@ impl App {
             }
         };
         let rows = &mut self.live_rows;
-        if !layout.laid_out || layout.reasoning_len != live.reasoning.len() {
-            let reasoning = match placement {
-                LiveThoughtPlacement::Absorbed => RenderedContent::default(),
-                LiveThoughtPlacement::InRun => {
-                    reasoning_rows_indented(&live.reasoning, width, view.thinking, expanded, 2)
-                }
-                LiveThoughtPlacement::Standalone => {
-                    reasoning_rows_with_copy(&live.reasoning, width, thinking, expanded)
-                }
-            };
+        let seconds = live.thinking().elapsed(now).as_secs();
+        let ticked = thinking == Thinking::Collapsed && !expanded && layout.seconds != seconds;
+        layout.seconds = seconds;
+        let indent = if placement == LiveThoughtPlacement::InRun {
+            2
+        } else {
+            0
+        };
+        if layout.thought_stable.0 > 0 && layout.reasoning_len != live.reasoning.len() {
+            // Only the last line of a thought shown in full can still grow.
+            let (from, keep) = layout.thought_stable;
+            let more = more_reasoning_rows(live.reasoning[from..].trim_end(), width, indent);
+            let head = keep + more.lines.len();
+            rows.lines.splice(keep..layout.head, more.lines);
+            rows.copy.splice(keep..layout.head, more.copy);
+            layout.head = head;
+            layout.reasoning_len = live.reasoning.len();
+            layout.thought_stable = stable_thought(&live.reasoning, width, indent, head);
+        } else if !layout.laid_out || ticked || layout.reasoning_len != live.reasoning.len() {
+            let reasoning = thought_rows(live, width, thinking, expanded, placement, now);
             let spacer = usize::from(
                 placement == LiveThoughtPlacement::Standalone && !reasoning.lines.is_empty(),
             );
@@ -309,6 +444,9 @@ impl App {
             );
             layout.head = head;
             layout.reasoning_len = live.reasoning.len();
+            if head > 0 && (thinking == Thinking::Full || expanded) {
+                layout.thought_stable = stable_thought(&live.reasoning, width, indent, head);
+            }
         }
         if layout.laid_out && layout.text_len == live.text.len() {
             return;
@@ -456,9 +594,10 @@ impl App {
         self.committing = None;
     }
 
-    pub(super) fn reasoning_committed(&mut self, text: String) {
-        if !text.trim().is_empty() {
-            self.push(Cell::Thinking(safe_text_owned(text)));
+    pub(super) fn reasoning_committed(&mut self, mut thought: Thought) {
+        if !thought.text.trim().is_empty() {
+            thought.text = safe_text_owned(thought.text);
+            self.push(Cell::Thinking(thought));
             if let Some(id) = self.transcript.last_id()
                 && let Some(committing) = self.committing
             {
@@ -479,7 +618,7 @@ impl App {
     }
 
     /// Provisional output of the attempt being streamed.
-    pub(super) fn stream(&mut self, stream: Stream) {
+    pub(super) fn stream(&mut self, stream: Stream, now: Instant) {
         match stream {
             Stream::Start => {
                 self.clear_live();
@@ -493,6 +632,7 @@ impl App {
             Stream::Text(_) | Stream::Reasoning(_) | Stream::Tool { .. } => {
                 if let Some(live) = &mut self.live {
                     live.push(stream);
+                    live.track(now);
                 }
             }
             Stream::Clear => self.clear_live(),
