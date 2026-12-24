@@ -147,7 +147,7 @@ impl PasteEditor {
     }
 
     pub fn key(&mut self, key: KeyEvent, kills: &mut KillRing) -> Step {
-        let quiet = self.notice.take().is_none();
+        self.notice = None;
         let armed = std::mem::take(&mut self.discard_armed);
         let plain = key.modifiers.is_empty();
         let control = key.modifiers == KeyModifiers::CONTROL;
@@ -215,8 +215,8 @@ impl PasteEditor {
                     KeyCode::PageDown => locked.top += page,
                     KeyCode::Home => locked.top = 0,
                     KeyCode::End => locked.top = usize::MAX,
-                    // Typing goes nowhere: say why, once.
-                    KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace if quiet => {
+                    // Typing goes nowhere: say why.
+                    KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace => {
                         self.notify("Read-only · ctrl+g edit in your editor · esc close");
                     }
                     _ => {}

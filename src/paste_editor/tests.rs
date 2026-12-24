@@ -190,3 +190,16 @@ fn typing_into_a_full_panel_says_why_nothing_happens() {
         assert!(screen.contains("too large to edit here"), "{key:?}");
     }
 }
+
+#[test]
+fn a_read_only_panel_keeps_its_notice_while_typing_goes_on() {
+    let mut panel = panel("a\x1b[31mb");
+    for _ in 0..3 {
+        press(&mut panel, KeyCode::Char('x'), KeyModifiers::NONE);
+        let screen = draw(&mut panel, 80, 24).join("\n");
+        assert!(screen.contains("ctrl+g edit in your editor"), "{screen}");
+    }
+    press(&mut panel, KeyCode::Down, KeyModifiers::NONE);
+    let screen = draw(&mut panel, 80, 24).join("\n");
+    assert!(!screen.contains("edit in your editor"), "{screen}");
+}
