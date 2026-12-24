@@ -874,8 +874,10 @@ impl App {
         }
         // What was typed meanwhile belongs to the session being opened.
         let live = self.take_live_stash();
+        let pasting = self.pasting.take();
         self.begin_switch_to(Some(&target));
         self.restore_stash(live);
+        self.pasting = pasting;
         self.connection = Connection::Resuming;
         self.effects.push(Effect::Resume(target));
     }

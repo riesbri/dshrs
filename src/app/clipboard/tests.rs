@@ -371,6 +371,82 @@ fn a_late_clipboard_never_reaches_another_panel_or_session() {
 }
 
 #[test]
+fn a_late_clipboard_stays_with_the_prompt_it_was_asked_in() {
+    // Asked before any session, it lands in the first one, and only there.
+    let unattached = || {
+        let mut app = app();
+        app.info.session.clear();
+        control(&mut app, 'v');
+        app.session_started("s1".into());
+        app
+    };
+    let mut app = unattached();
+    app.clipboard_text("first");
+    assert_eq!(app.draft.text(), "first");
+    let mut app = unattached();
+    app.session_started("s2".into());
+    app.clipboard_text("late");
+    assert_eq!(app.draft.text(), "");
+    assert_eq!(toast(&app), "Not pasted: the session changed");
+
+    // `/new` clears the prompt before Harness names the next session.
+    let mut app = self::app();
+    control(&mut app, 'v');
+    app.begin_switch_to(None);
+    app.clipboard_text("late");
+    assert_eq!(app.draft.text(), "");
+
+    // The old read neither holds the new prompt back nor blocks its own.
+    control(&mut app, 'v');
+    app.session_started("s2".into());
+    app.clipboard_text("mine");
+    assert_eq!(app.draft.text(), "mine");
+    control(&mut app, 'v');
+    app.begin_switch_to(None);
+    app.session_started("s3".into());
+    app.draft.set("next");
+    let enter = press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(enter, Some(Effect::Submit("next".into())));
+    assert_eq!(control(&mut app, 'v'), PASTE);
+}
+
+#[test]
+fn a_paste_moves_with_the_prompt_into_the_session_continued_at_startup() {
+    use crate::{
+        app::{Launch, LaunchResume},
+        transport::{Catalog, SessionCatalog, SessionEntry},
+    };
+    let mut app = App::new(app().info.clone());
+    app.set_launch(Launch {
+        prompt: Some("go on".into()),
+        resume: LaunchResume::Latest {
+            cwd: "/w".into(),
+            last: None,
+        },
+    });
+    app.apply(Update::Bridge(true));
+    app.apply(Update::Ready);
+    control(&mut app, 'v');
+    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+        entries: vec![SessionEntry {
+            id: "last".into(),
+            title: None,
+            opened_ms: 1,
+            cwd: Some("/w".into()),
+            live: false,
+            delegated: false,
+            title_unavailable: false,
+            resume_id: None,
+        }],
+        root_total: 1,
+        delegated_total: 0,
+    })));
+    assert!(app.take_effects().contains(&Effect::Resume("last".into())));
+    app.clipboard_text("!");
+    assert_eq!(app.draft.text(), "go on!");
+}
+
+#[test]
 fn text_pastes_when_the_message_holds_no_more_images() {
     let mut app = app();
     for _ in 0..crate::attachments::MAX_IMAGES {
