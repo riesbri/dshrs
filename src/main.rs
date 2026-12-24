@@ -34,6 +34,7 @@ mod paste_editor;
 mod phase;
 mod picker;
 mod prompt_history;
+mod prompt_store;
 mod provider_editor;
 mod review_ui;
 mod review_wire;
@@ -419,6 +420,11 @@ fn main() -> io::Result<()> {
     ));
     app.apply_preferences(&saved);
     let launch_cwd = cwd.to_string_lossy().into_owned();
+    // Only a convenience: without it, history holds this session's prompts.
+    let prompts = prompt_store::PromptStore::open(&launch_cwd).ok();
+    if let Some(Ok(past)) = prompts.as_ref().map(prompt_store::PromptStore::load) {
+        app.set_past_prompts(past);
+    }
     app.set_launch(app::Launch {
         prompt: options.prompt.take(),
         resume: if options.pick_session {
@@ -455,8 +461,10 @@ fn main() -> io::Result<()> {
             waker,
             input_tx,
             spare: spare.as_ref(),
+            prompts: prompts.as_ref(),
         },
     );
+    save_prompts(prompts.as_ref(), &mut app);
     signal_handle.close();
     drop(terminal);
     drop(raw);
@@ -649,6 +657,7 @@ struct Wiring<'a> {
     input_tx: std::sync::mpsc::SyncSender<wake::Wake>,
     /// The next window's Harness, still to be prepared.
     spare: Option<&'a spare::Spare>,
+    prompts: Option<&'a prompt_store::PromptStore>,
 }
 
 /// A dropped frame is retried after this long.
@@ -800,6 +809,7 @@ fn run(
         waker,
         input_tx,
         mut spare,
+        prompts,
     } = wiring;
     let mut input = Some(input::spawn(input_tx.clone())?);
     phase::mark("input_started", "-");
@@ -876,6 +886,7 @@ fn run(
         if applied {
             redraw = true;
             herdr_dirty = true;
+            save_prompts(prompts, app);
         }
         // Not before: two Harnesses booting at once would slow this one down.
         if app.connection == app::Connection::Ready
@@ -1134,6 +1145,22 @@ fn run(
         herdr_dirty = true;
     }
     Ok(())
+}
+
+/// Adds newly sent prompts to this directory's history on disk.
+fn save_prompts(store: Option<&prompt_store::PromptStore>, app: &mut App) {
+    let sent = app.take_unsaved_prompts();
+    if let Some(store) = store.filter(|_| !sent.is_empty())
+        && let Err(error) = store.append(&sent)
+    {
+        app.notify(
+            format!(
+                "Prompt history not saved: {}",
+                display::single_line(&error.to_string())
+            ),
+            app::Tone::Warning,
+        );
+    }
 }
 
 /// What draining the effects of an update or timer turn did.

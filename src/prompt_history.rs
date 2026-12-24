@@ -56,6 +56,47 @@ impl Prompt {
         self.shape.is_some()
     }
 
+    /// One line for the prompt store.
+    pub fn to_json(&self, cwd: &str) -> String {
+        let mut line = serde_json::json!({"cwd": cwd, "text": self.text});
+        if let Some(shape) = &self.shape {
+            let blocks: Vec<_> = shape.blocks.iter().map(|b| [b.start, b.end]).collect();
+            line["blocks"] = blocks.into();
+            line["pasted"] = shape.pasted.into();
+        }
+        line.to_string()
+    }
+
+    /// A stored line, if it is a prompt of `cwd`.
+    pub fn from_json(line: &[u8], cwd: &str) -> Option<Self> {
+        let line: serde_json::Value = serde_json::from_slice(line).ok()?;
+        let text = line["text"].as_str().filter(|text| !text.is_empty())?;
+        if line["cwd"] != cwd {
+            return None;
+        }
+        // The file can be damaged: a range must fit the text exactly.
+        let mut at = 0;
+        let blocks = line["blocks"].as_array().and_then(|blocks| {
+            blocks
+                .iter()
+                .map(|block| {
+                    let edge = |index: usize| usize::try_from(block[index].as_u64()?).ok();
+                    let range = edge(0)?..edge(1)?;
+                    let fits = at <= range.start && !range.is_empty();
+                    at = range.end;
+                    (fits && text.get(range.clone()).is_some()).then_some(range)
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+        Some(Self {
+            text: text.to_owned(),
+            shape: blocks.map(|blocks| Shape {
+                blocks,
+                pasted: line["pasted"] == true,
+            }),
+        })
+    }
+
     /// The prompt as it looked, with the caret at its end.
     pub fn compose(&self) -> Composer {
         match &self.shape {

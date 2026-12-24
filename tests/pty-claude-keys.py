@@ -181,7 +181,27 @@ def preferences(home):
     assert json.loads(saved[0].read_text()) == {**config, "diffs": False}
 
 
-for case in (approvals, edit_approval, editor, suspend, preferences):
+def prompt_history(home):
+    tui = dshrs(home, "clean up")
+    tui.shows("Allow bash?")
+    tui.send("\x1b")
+    tui.wait(lambda: "Allow bash?" not in tui.text(), "the approval to close")
+    tui.send("never sent")
+    tui.shows("never sent")
+    tui.close()
+    # A new session in the same directory: Up brings back what was sent.
+    tui = dshrs(home)
+    tui.shows("ready")
+    assert "clean up" not in tui.text(), tui.text()
+    tui.send("\x1b[A")
+    tui.shows("› clean up")
+    tui.close()
+    saved, = Path(home).rglob("prompts/*.jsonl")
+    assert saved.stat().st_mode & 0o777 == 0o600
+    assert [json.loads(line)["text"] for line in saved.read_text().splitlines()] == ["clean up"]
+
+
+for case in (approvals, edit_approval, editor, suspend, preferences, prompt_history):
     with tempfile.TemporaryDirectory(prefix="dshrs-keys-") as home:
         case(home)
         print("ok", case.__name__)

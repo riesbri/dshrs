@@ -580,3 +580,44 @@ fn a_new_session_still_says_that_the_draft_was_stashed() {
     app.session_started("s2".into());
     assert!(app.toast.as_ref().unwrap().0.contains("stashed"));
 }
+
+#[test]
+fn up_reaches_earlier_sessions_after_this_ones_prompts() {
+    let mut app = app();
+    app.set_past_prompts(vec!["older".into(), "/plan".into()]);
+    say(&mut app, "now");
+    app.apply(Update::Running(false));
+    type_text(&mut app, "never sent");
+    control(&mut app, 'c');
+    let saved = app.take_unsaved_prompts();
+    assert_eq!(
+        saved,
+        ["now"],
+        "cleared drafts and old prompts are not saved"
+    );
+    for expected in ["never sent", "now", "/plan", "older"] {
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.draft.text(), expected);
+    }
+    app.session_started("s2".into());
+    assert_eq!(app.history, ["older", "/plan", "now"]);
+}
+
+#[test]
+fn a_resumed_sessions_prompts_come_first_and_only_once() {
+    let mut app = app();
+    let mut draft = Composer::default();
+    draft.paste_collapsed("1\n2\n3\n4");
+    app.set_past_prompts(vec![Prompt::of(&draft), "other session".into()]);
+    app.apply(Update::HistoryStart);
+    for text in ["1\n2\n3\n4", "mine"] {
+        app.apply(Update::HistoricalInput(text.into()));
+    }
+    app.apply(Update::HistoryEnd {
+        complete: true,
+        oldest_seq: None,
+    });
+    assert_eq!(app.history, ["other session", "1\n2\n3\n4", "mine"]);
+    assert!(app.history[1].is_known(), "it keeps its block");
+    assert!(app.take_unsaved_prompts().is_empty());
+}

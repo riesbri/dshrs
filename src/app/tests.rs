@@ -13883,7 +13883,7 @@ fn adjacent_duplicate_prompts_are_recorded_once() {
 }
 
 #[test]
-fn clear_keeps_history_but_a_new_session_resets_it() {
+fn sent_prompts_outlive_clear_and_the_session() {
     let mut app = app();
     type_text(&mut app, "kept");
     press(&mut app, KeyCode::Enter);
@@ -13892,10 +13892,7 @@ fn clear_keeps_history_but_a_new_session_resets_it() {
     press(&mut app, KeyCode::Enter);
     assert_eq!(app.history, ["kept"], "/clear keeps recorded prompts");
     app.session_started("s2".into());
-    assert!(
-        app.history.is_empty(),
-        "/new or a successful resume resets prompt history"
-    );
+    assert_eq!(app.history, ["kept"], "a new session starts with it");
 }
 
 #[test]
