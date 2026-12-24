@@ -183,15 +183,22 @@ with tempfile.TemporaryDirectory() as home:
         finish_copy(child, end, before, full_row)
         before = drag(child, end, start)
         finish_copy(child, start, before, full_row)
-        # Ctrl+C copies the selection again and leaves the draft alone; the
-        # desktop's clipboard has it too, and Ctrl+V pastes it from there.
+        # Ctrl+C copies the selection again and leaves the draft alone. No
+        # earlier drag copied this text: once the desktop's clipboard has it,
+        # no write is left, and what appears there next is Ctrl+C's.
+        part = b"width-check"
+        before = drag(child, start, right(start, len(part)))
+        finish_copy(child, right(start, len(part)), before, part)
+        native = fake_clipboard.TEXT
+        wait(child, lambda: native.exists() and native.read_bytes() == part, "the native copy of the drag")
+        native.unlink()
         child.sendcontrol("c")
-        wait(child, lambda: len(copies()) == len(before) + 2, "Ctrl+C copied the selection")
-        assert copies()[-1] == full_row and full_row.decode() in text(), "Ctrl+C cleared the draft"
-        wait(child, lambda: fake_clipboard.TEXT.exists() and fake_clipboard.TEXT.read_bytes() == full_row,
-             "the native copy")
+        wait(child, lambda: copies() == before + [part, part], "Ctrl+C copied the selection")
+        assert full_row.decode() in text(), "Ctrl+C cleared the draft"
+        wait(child, lambda: native.exists() and native.read_bytes() == part, "the native copy of Ctrl+C")
+        # Ctrl+V pastes it from there.
         child.send(b"\x05\x16")
-        wait(child, lambda: text().count(full_row.decode()) == 2, "Ctrl+V pasted the text")
+        wait(child, lambda: text().count(part.decode()) == 2, "Ctrl+V pasted the text")
         child.sendcontrol("c")
         wait(child, lambda: "Type a message" in text(), "exact-width draft cleared")
 

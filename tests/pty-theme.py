@@ -50,7 +50,7 @@ def run(binary, no_color):
         fifo = Path(home) / "question.fifo"
         os.mkfifo(fifo)
         env = {"HOME": home, "XDG_CONFIG_HOME": home, "XDG_STATE_HOME": home,
-               "XDG_DATA_HOME": home, "XDG_CACHE_HOME": home, "PATH": os.defpath,
+               "XDG_DATA_HOME": home, "XDG_CACHE_HOME": home, "PATH": os.environ["PATH"],
                "LANG": "C.UTF-8", "TERM": "xterm-256color", "DSHRS_THEME": "tide",
                "THEME_QUESTION_FIFO": str(fifo)}
         if no_color:

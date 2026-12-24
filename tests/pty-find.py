@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix="dshrs-find-") as home:
         "XDG_STATE_HOME": home,
         "XDG_DATA_HOME": home,
         "XDG_CACHE_HOME": home,
-        "PATH": os.defpath,
+        "PATH": os.environ["PATH"],
         "LANG": "C.UTF-8",
         "TERM": "xterm-256color",
     }
