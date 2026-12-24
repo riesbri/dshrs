@@ -9,12 +9,17 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Times:** thoughts and tool calls that take a second or longer show how long they took, and count while they run. Waiting for your approval does not count.
 - **Copy and paste around a selection:** Ctrl+C copies selected text, and typing, pasting, Backspace, Delete and Ctrl+X act on a selection in the prompt. Ctrl+V pastes text when the clipboard has no image. Copies also reach the desktop's clipboard outside SSH.
 - **More editing keys:** redo, Alt+Y to swap in an earlier deletion, and ⌘ shortcuts on terminals that pass them on. See the [key bindings](docs/keybindings.md#editing).
+- **Edit a pasted block:** Ctrl+P opens it in a panel with the prompt's editing keys. Ctrl+P and Ctrl+N also step through prompt history.
 
 ### Changed
 
 - **Recalled prompts** come back as they looked, with pasted blocks still collapsed. Your draft and any edits to a recalled prompt survive moving through history, and ↑ and ↓ keep browsing when a recalled prompt is a command.
 - **Live line:** the last line of a running tool run stays below its diffs, and follows a thought while it is written instead of showing its first line.
 - **Pastes** of at most three lines and 800 characters stay inline. Tabs and line endings are sent exactly as pasted, and Ctrl+G leaves blocks you do not touch collapsed.
+
+### Fixed
+
+- Pressing Ctrl, Alt or Shift alone no longer counts as a key on terminals with the Kitty protocol, and ⌘ shortcuts no longer act on dialogs and approvals.
 
 ## [0.1.0] - 2026-12-23
 

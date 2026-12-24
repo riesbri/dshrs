@@ -2,24 +2,23 @@
 //! where the system clipboard's contents land.
 
 use super::{App, Connection, Effect, Tone};
-use crate::{attachments::Image, composer::Composer, display::safe_text};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::{
+    attachments::Image,
+    composer::{Composer, Replaced, chord},
+    display::safe_text,
+    modal::Modal,
+};
+use crossterm::event::{KeyEvent, KeyEventKind};
 use std::ops::Range;
 
 /// Ctrl-V, while the system clipboard is read.
 pub(super) struct Pasting {
     session: String,
     resuming: bool,
-    /// The selection it replaces, valid while the draft has this revision.
+    /// The Ctrl-P panel it was asked for in; the text goes nowhere else.
+    panel: Option<u64>,
+    /// The selection it replaces, valid while the text has this revision.
     over: Option<(Range<usize>, u64)>,
-}
-
-/// Ctrl or Cmd with `letter`; Cmd arrives only where the terminal passes it on.
-fn chord(key: KeyEvent, letter: char) -> bool {
-    key.modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
-        && !key.modifiers.contains(KeyModifiers::ALT)
-        && matches!(key.code, KeyCode::Char(ch) if ch.eq_ignore_ascii_case(&letter))
 }
 
 impl App {
@@ -39,6 +38,9 @@ impl App {
         let selected = self.selection_text()?;
         self.copy_held = true;
         self.quit_armed = None;
+        if let Some(editor) = &mut self.paste_editor {
+            editor.disarm();
+        }
         self.cancel_selection();
         if selected.is_none() {
             self.notify("The selected text is gone · nothing copied", Tone::Warning);
@@ -49,6 +51,12 @@ impl App {
     /// The highlighted text, wherever it is; `Some(None)` when what is
     /// highlighted can no longer be read.
     fn selection_text(&self) -> Option<Option<String>> {
+        if let Some(editor) = &self.paste_editor
+            && matches!(self.modal, Some(Modal::PasteEditor))
+            && let Some(text) = editor.selected_text()
+        {
+            return Some(Some(text));
+        }
         if let Some(text) = self.mouse.text.text() {
             return Some(Some(text));
         }
@@ -79,7 +87,7 @@ impl App {
             .flatten()
     }
 
-    fn composer_focused(&self) -> bool {
+    pub(super) fn composer_focused(&self) -> bool {
         self.modal.is_none() && self.interactions.is_empty() && self.find.is_none()
     }
 
@@ -90,52 +98,21 @@ impl App {
         range: Range<usize>,
         key: KeyEvent,
     ) -> Option<Option<Effect>> {
-        let modifiers = key.modifiers;
-        let control = modifiers.contains(KeyModifiers::CONTROL);
-        let plain =
-            !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | super::keys::COMMAND);
         let mut effect = None;
-        match key.code {
-            _ if chord(key, 'x') => {
-                let text = self.draft.text().get(range.clone())?.to_owned();
-                let count = text.chars().count();
-                self.notify(format!("Cut · copy sent · {count} characters"), Tone::Info);
-                effect = Some(Effect::Copy(text));
-                self.draft.replace_range(range, |_| true);
-            }
-            KeyCode::Backspace | KeyCode::Delete => {
-                self.draft.replace_range(range, |_| true);
-            }
-            KeyCode::Char('d') if control => {
-                self.draft.replace_range(range, |_| true);
-            }
-            KeyCode::Enter
-                if modifiers.intersects(
-                    KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL,
-                ) =>
-            {
-                self.type_over(range, '\n');
-            }
-            KeyCode::Char('j') if control => self.type_over(range, '\n'),
-            KeyCode::Char('y') if control && !self.kills.is_empty() => {
-                let kills = &mut self.kills;
-                if !self.draft.replace_range(range, |draft| kills.yank(draft)) {
-                    self.notify("Not pasted: the prompt is at its limit", Tone::Warning);
-                }
-            }
-            KeyCode::Char(ch) if plain => self.type_over(range, ch),
-            KeyCode::Char('v') if control => return Some(self.paste_key(Some(range))),
-            _ => return None,
+        match self.draft.selection_key(&mut self.kills, range, key)? {
+            Replaced::Done => {}
+            Replaced::Refused(reason) => self.notify(reason, Tone::Warning),
+            Replaced::Cut(text) => effect = Some(self.cut_text(text)),
+            Replaced::Paste(range) => return Some(self.paste_key(Some(range))),
         }
         self.popup = 0;
         Some(effect)
     }
 
-    fn type_over(&mut self, range: Range<usize>, ch: char) {
-        self.draft.replace_range(range, |draft| {
-            draft.insert(ch);
-            true
-        });
+    pub(super) fn cut_text(&mut self, text: String) -> Effect {
+        let count = text.chars().count();
+        self.notify(format!("Cut · copy sent · {count} characters"), Tone::Info);
+        Effect::Copy(text)
     }
 
     /// The space a tap of the dictation key types.
@@ -144,7 +121,7 @@ impl App {
         let range = self.editable_selection();
         self.cancel_selection();
         match range {
-            Some(range) => self.type_over(range, ' '),
+            Some(range) => self.draft.type_over(range, ' '),
             None => self.draft.insert(' '),
         }
     }
@@ -154,13 +131,18 @@ impl App {
         if self.pasting.is_some() {
             return None;
         }
+        let panel = self
+            .focused_paste_editor()
+            .map(|editor| (editor.serial, editor.revision()));
+        let revision = panel.map_or(self.draft.revision(), |(_, revision)| revision);
         self.pasting = Some(Pasting {
+            panel: panel.map(|(serial, _)| serial),
             session: self.info.session.clone(),
             resuming: self.connection == Connection::Resuming,
-            over: over.map(|range| (range, self.draft.revision())),
+            over: over.map(|range| (range, revision)),
         });
         Some(Effect::PasteClipboard {
-            images: self.image_slots_left() > 0,
+            images: panel.is_none() && self.image_slots_left() > 0,
         })
     }
 
@@ -179,6 +161,21 @@ impl App {
         let Some(pasting) = self.take_pasting() else {
             return;
         };
+        if let Some(serial) = pasting.panel {
+            let Some(editor) = self
+                .focused_paste_editor()
+                .filter(|editor| editor.serial == serial)
+            else {
+                self.notify("Not pasted: the pasted text was closed", Tone::Warning);
+                return;
+            };
+            let over = pasting
+                .over
+                .filter(|(_, revision)| *revision == editor.revision())
+                .map(|(range, _)| range);
+            editor.paste(text, over);
+            return;
+        }
         if !self.composer_focused() {
             self.notify(
                 "Not pasted: another panel opened · press Ctrl+V again",

@@ -27,7 +27,7 @@ pub const SHORTCUTS: [(&str, &str); 22] = [
     ("ctrl+r", "search prompt history"),
     ("/", "commands and skills"),
     ("@", "files"),
-    ("ctrl+g", "edit in $EDITOR"),
+    ("ctrl+g · ctrl+p", "edit in $EDITOR · edit a paste"),
     ("ctrl+v", "paste clipboard image or text"),
     ("ctrl+s", "stash prompt · restore it"),
     ("shift+tab", "cycle reasoning effort"),
@@ -228,10 +228,8 @@ pub enum Modal {
         scroll: usize,
         page: usize,
     },
-    PastedBlock {
-        text: String,
-        scroll: usize,
-    },
+    /// `App::paste_editor` is open; it holds the panel.
+    PasteEditor,
     Conflict {
         session: String,
         message: String,
@@ -367,12 +365,6 @@ fn scroll_key(code: KeyCode, scroll: &mut usize, page: usize) -> bool {
 }
 
 impl Modal {
-    /// Inspect a paste without allowing it to be edited or submitted.
-    pub fn pasted_block(text: String) -> Self {
-        let text = crate::display::modal(&text);
-        Self::PastedBlock { text, scroll: 0 }
-    }
-
     pub fn history() -> Self {
         Self::History {
             query: Composer::default(),
@@ -433,7 +425,7 @@ impl Modal {
             Self::Help
             | Self::Context { .. }
             | Self::Cache { .. }
-            | Self::PastedBlock { .. }
+            | Self::PasteEditor
             | Self::Conflict { .. } => {}
         }
     }
@@ -446,6 +438,7 @@ impl Modal {
                 | Self::ProviderEditor(_)
                 | Self::Settings(_)
                 | Self::Sessions(_)
+                | Self::PasteEditor
         ) {
             unreachable!("delegated modal keys are routed by the app")
         }
@@ -453,10 +446,6 @@ impl Modal {
             return Action::Close;
         }
         match self {
-            Self::PastedBlock { scroll, .. } => {
-                scroll_key(key.code, scroll, 10);
-                Action::Stay
-            }
             Self::Inspection(panel) => {
                 match key.code {
                     KeyCode::Up => panel.scroll_by(-1),
@@ -547,7 +536,8 @@ impl Modal {
             | Self::Work(_)
             | Self::ProviderEditor(_)
             | Self::Settings(_)
-            | Self::Sessions(_) => unreachable!("delegated modal keys are routed by the app"),
+            | Self::Sessions(_)
+            | Self::PasteEditor => unreachable!("delegated modal keys are routed by the app"),
         }
     }
 
@@ -576,8 +566,8 @@ impl Modal {
             }
             // Explicit invocations perform the same read, but never open a list.
             Self::PermissionRead { .. } => return,
-            // The docked inspection panel is drawn by the main view layout.
-            Self::Inspection(_) => return,
+            // The main view layout draws these.
+            Self::Inspection(_) | Self::PasteEditor => return,
             Self::Picker { picker, .. } => {
                 picker.render_in(frame, dock);
                 return;
@@ -602,7 +592,6 @@ impl Modal {
                 ui.render(frame);
                 return;
             }
-            Self::PastedBlock { text, scroll } => StandardModal::PastedBlock { text, scroll },
             Self::Conflict {
                 session,
                 message,
@@ -630,12 +619,6 @@ impl Modal {
         };
         let t = theme::get();
         let (title, height, width, hint) = match &standard {
-            StandardModal::PastedBlock { .. } => (
-                " Pasted block ",
-                frame.area().height.saturating_sub(2).max(4),
-                96,
-                "↑↓ scroll · pgup/pgdn page · home/end · esc close",
-            ),
             StandardModal::Conflict { in_herdr, .. } => (
                 " Session in use ",
                 if *in_herdr { 10 } else { 8 },
@@ -676,11 +659,6 @@ impl Modal {
         let budget = usize::from(inner.height);
         let mut rows = Vec::new();
         match standard {
-            StandardModal::PastedBlock { text, scroll } => {
-                let lines = wrap_paste(text, room);
-                *scroll = (*scroll).min(lines.len().saturating_sub(budget.max(1)));
-                rows.extend(lines.into_iter().skip(*scroll).take(budget).map(Line::raw));
-            }
             StandardModal::Conflict {
                 session,
                 message,
@@ -824,10 +802,6 @@ impl Modal {
 }
 
 enum StandardModal<'a> {
-    PastedBlock {
-        text: &'a str,
-        scroll: &'a mut usize,
-    },
     Conflict {
         session: &'a str,
         message: &'a str,
@@ -900,27 +874,6 @@ fn render_dashboard(
     crate::dialog::backdrop(frame);
     let inner = crate::dialog::frame(frame, popup, title, counter.as_deref(), hint);
     frame.render_widget(Paragraph::new(visible), inner);
-}
-
-fn wrap_paste(text: &str, width: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthChar;
-    let width = width.max(1);
-    let mut lines = Vec::new();
-    for line in text.split('\n') {
-        let mut row = String::new();
-        let mut used = 0;
-        for ch in line.chars() {
-            let w = ch.width().unwrap_or(0);
-            if used > 0 && used + w > width {
-                lines.push(std::mem::take(&mut row));
-                used = 0;
-            }
-            row.push(ch);
-            used += w;
-        }
-        lines.push(row);
-    }
-    lines
 }
 
 /// Entries that contain `query`, also inside their pasted blocks, newest

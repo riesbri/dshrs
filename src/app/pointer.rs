@@ -4,6 +4,7 @@
 use super::{App, Effect, Tone};
 use crate::{
     commands::Command,
+    composer_selection::ComposerSelection,
     modal::{Modal, PickerKind},
     mouse::{Chip, Mode, Target},
     select::{self, Direction},
@@ -96,6 +97,12 @@ impl App {
             }
             Some(Modal::Inspection(_)) => {
                 self.inspection_wheel(down);
+            }
+            Some(Modal::PasteEditor) => {
+                let rows = usize::from(self.viewport.wheel_rows.max(1));
+                if let Some(editor) = &mut self.paste_editor {
+                    editor.wheel(down, rows);
+                }
             }
             Some(Modal::Help | Modal::Secret { .. } | Modal::Conflict { .. }) => return false,
             Some(modal) => match modal.list() {
@@ -247,6 +254,9 @@ impl App {
     /// Another button or a modifier took over: what was pressed is no click.
     fn abandon_gesture(&mut self) {
         self.reset_word_clicks();
+        if let Some(editor) = &mut self.paste_editor {
+            editor.cancel_selection();
+        }
         self.composer_selection.cancel();
         self.chrome_selection.cancel();
         self.mouse.rest();
@@ -254,6 +264,9 @@ impl App {
 
     pub fn reset_word_clicks(&mut self) {
         self.reset_transcript_clicks();
+        if let Some(editor) = &mut self.paste_editor {
+            editor.reset_clicks();
+        }
         self.composer_selection.reset_clicks();
         self.chrome_selection.reset_clicks();
     }
@@ -265,6 +278,9 @@ impl App {
 
     pub fn cancel_selection(&mut self) {
         self.mouse.text.cancel();
+        if let Some(editor) = &mut self.paste_editor {
+            editor.cancel_selection();
+        }
         self.cancel_page_selection();
     }
 
@@ -290,15 +306,27 @@ impl App {
         }
     }
 
+    /// A drag under way in the Ctrl-P panel.
+    fn panel_drag(&mut self) -> Option<&mut ComposerSelection> {
+        self.focused_paste_editor()?
+            .selection()
+            .filter(|selection| selection.dragging())
+    }
+
     pub fn selection_deadline(&self) -> Option<Instant> {
-        self.composer_selection
-            .deadline()
+        self.paste_editor
+            .as_ref()
+            .and_then(|editor| editor.deadline())
+            .or(self.composer_selection.deadline())
             .or(self.selection.deadline())
     }
 
     /// Advance an auto-scroll at the pointer's edge. Returns true when the
     /// viewport moved and the next frame must be drawn.
     pub fn selection_tick(&mut self, now: Instant) -> bool {
+        if let Some(selection) = self.panel_drag() {
+            return selection.tick(now);
+        }
         self.reconcile_composer_selection();
         if self.composer_selection.dragging() {
             return self.composer_selection.tick(now);
@@ -344,6 +372,11 @@ impl App {
         if !self.mouse.down(x, y, now) {
             self.cancel_selection();
             return false;
+        }
+        if let Some(editor) = self.focused_paste_editor()
+            && let Some(selection) = editor.selection()
+        {
+            return selection.down(x, y, now);
         }
         if self.mouse.over_surface(x, y) {
             self.cancel_selection();
@@ -396,6 +429,10 @@ impl App {
         if self.mouse.dragged(x, y) {
             return true;
         }
+        if let Some(selection) = self.panel_drag() {
+            selection.extend(x, y, now);
+            return true;
+        }
         if self.mouse.text.dragging() {
             self.mouse.text.extend(x, y);
             return true;
@@ -441,6 +478,10 @@ impl App {
         if let Some(target) = self.mouse.up(x, y, now) {
             self.cancel_selection();
             return self.click(target, now);
+        }
+        if self.panel_drag().is_some() {
+            let text = self.focused_paste_editor()?.mouse_up(x, y, now)?;
+            return Some(self.copy_text(text));
         }
         if self.mouse.text.dragging() {
             let text = self.mouse.text.up(x, y)?;

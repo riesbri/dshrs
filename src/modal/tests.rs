@@ -237,22 +237,6 @@ fn context_dashboard_scrolls_overflowing_warnings_at_narrow_sizes() {
 }
 
 #[test]
-fn pasted_block_is_sanitized_and_read_only() {
-    let mut modal = Modal::pasted_block("a\x1b[31m\nb\u{202e}".into());
-    if let Modal::PastedBlock { text, .. } = &modal {
-        assert_eq!(text, "a�[31m\nb�");
-        assert_eq!(wrap_paste(text, 3), ["a�[", "31m", "b�"]);
-    } else {
-        panic!("wrong modal");
-    }
-    modal.paste("ignored");
-    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-    assert!(matches!(modal.key(key(KeyCode::Enter), &[]), Action::Stay));
-    assert!(matches!(modal.key(key(KeyCode::Down), &[]), Action::Stay));
-    assert!(matches!(modal.key(key(KeyCode::Esc), &[]), Action::Close));
-}
-
-#[test]
 fn history_sanitizes_display_but_recalls_raw_text() {
     let raw = "hello\x1b\u{202e}world";
     assert_eq!(crate::display::modal(raw), "hello��world");

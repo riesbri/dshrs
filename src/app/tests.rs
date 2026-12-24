@@ -8781,7 +8781,7 @@ fn mode_shortcut_repeats_never_reach_editing() {
         app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
         None
     );
-    assert!(matches!(app.modal, Some(Modal::PastedBlock { .. })));
+    assert!(matches!(app.modal, Some(Modal::PasteEditor)));
 }
 
 #[test]
@@ -16771,14 +16771,100 @@ fn command_chords_edit_or_do_nothing_but_never_type() {
     control(&mut app, 'y');
     assert_eq!(app.draft.text(), ">one two<");
 
-    // Nor into a dialog or the find bar.
-    control(&mut app, 'r');
-    command(&mut app, KeyCode::Char('v'), none);
-    assert!(matches!(&app.modal, Some(Modal::History { query, .. }) if query.is_empty()));
+    command(&mut app, KeyCode::Esc, none);
     press(&mut app, KeyCode::Esc);
+    command(&mut app, KeyCode::Esc, none);
+    assert_eq!(app.draft.text(), ">one two<");
+}
+
+#[test]
+fn command_chords_do_nothing_in_dialogs_find_and_approvals() {
+    let keys = [
+        KeyCode::Char('v'),
+        KeyCode::Backspace,
+        KeyCode::Delete,
+        KeyCode::Left,
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::Enter,
+        KeyCode::Esc,
+    ];
+    let none = KeyModifiers::NONE;
+    let mut app = app();
+    app.bridge = true;
+    app.apply(Update::Running(true));
+
+    control(&mut app, 'r');
+    type_text(&mut app, "ab");
+    for key in keys {
+        command(&mut app, key, none);
+    }
+    let Some(Modal::History { query, .. }) = &app.modal else {
+        panic!("the dialog closed");
+    };
+    assert_eq!((query.text(), query.search_window(9).1), ("ab", 2));
+    press(&mut app, KeyCode::Esc);
+
     control(&mut app, 'f');
-    command(&mut app, KeyCode::Char('v'), none);
-    assert!(app.find.as_ref().unwrap().query.is_empty());
+    type_text(&mut app, "ab");
+    for key in keys {
+        command(&mut app, key, none);
+    }
+    let query = &app.find.as_ref().expect("find stays open").query;
+    assert_eq!((query.text(), query.search_window(9).1), ("ab", 2));
+    press(&mut app, KeyCode::Esc);
+
+    app.paste("a\nb\nc\nd");
+    control(&mut app, 'p');
+    command(&mut app, KeyCode::Esc, none);
+    assert!(app.paste_editor.is_some(), "Cmd+Esc is not Esc");
+    command(&mut app, KeyCode::Right, none);
+    press(&mut app, KeyCode::Char('!'));
+    assert_eq!(app.paste_editor.as_ref().unwrap().text(), "a!\nb\nc\nd");
+    press(&mut app, KeyCode::Esc);
+
+    app.apply(Update::Approval(crate::transport::Approval {
+        ticket: 1,
+        tool: "fixture-write".into(),
+        call: None,
+        reason: None,
+        child_session: None,
+    }));
+    assert!(app.approval_input_idle());
+    for key in keys {
+        command(&mut app, key, none);
+    }
+    assert!(app.approval_active());
+    assert!(press(&mut app, KeyCode::Enter).is_some(), "still on Yes");
+}
+
+/// With the Kitty protocol, Ctrl and Alt are keys of their own.
+#[test]
+fn pressing_a_modifier_is_not_a_key() {
+    use crossterm::event::ModifierKeyCode::{LeftAlt, LeftControl};
+    let hold = |app: &mut App, key, modifiers| {
+        assert_eq!(chord(app, KeyCode::Modifier(key), modifiers), None);
+    };
+    let mut app = app();
+    type_text(&mut app, "one two three");
+    for _ in 0..2 {
+        hold(&mut app, LeftControl, KeyModifiers::CONTROL);
+        control(&mut app, 'w');
+    }
+    assert_eq!(app.draft.text(), "one ");
+    // Any other key ends the run, also one that leaves the prompt alone.
+    press(&mut app, KeyCode::PageUp);
+    control(&mut app, 'w');
+    control(&mut app, 'y');
+    assert_eq!(app.draft.text(), "one ");
+    hold(&mut app, LeftAlt, KeyModifiers::ALT);
+    chord(&mut app, KeyCode::Char('y'), KeyModifiers::ALT);
+    assert_eq!(app.draft.text(), "two three");
+
+    control(&mut app, 'c');
+    control(&mut app, 'c');
+    hold(&mut app, LeftControl, KeyModifiers::CONTROL);
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Quit));
 }
 
 /// Kitty reports Shift with a letter as the capital alone: crossterm parses
@@ -16792,6 +16878,13 @@ fn shifted_chords_work_when_only_the_capital_says_so() {
         assert!(app.draft.is_empty());
         assert_eq!(chord(&mut app, KeyCode::Char('Z'), modifier), None);
         assert_eq!(app.draft.text(), "one");
+        // Also in the paste panel.
+        app.paste("a\nb\nc\nd");
+        control(&mut app, 'p');
+        type_text(&mut app, "e");
+        control(&mut app, '_');
+        chord(&mut app, KeyCode::Char('Z'), modifier);
+        assert_eq!(app.paste_editor.as_ref().unwrap().text(), "ea\nb\nc\nd");
     }
     let mut app = app();
     assert_eq!(control(&mut app, 'G'), Some(Effect::Submit("/plan".into())));
@@ -16831,16 +16924,16 @@ fn word_kills_accumulate_until_another_key() {
 }
 
 #[test]
-fn ctrl_p_inspects_the_nearest_block_from_anywhere() {
+fn ctrl_p_opens_the_nearest_block_from_anywhere() {
     let mut app = app();
     control(&mut app, 'p');
     assert!(app.modal.is_none());
     app.paste("first\n2\n3\n4");
     type_text(&mut app, " and more");
     control(&mut app, 'p');
-    assert!(
-        matches!(&app.modal, Some(Modal::PastedBlock { text, .. }) if text.starts_with("first"))
-    );
+    assert!(matches!(app.modal, Some(Modal::PasteEditor)));
+    let editor = app.paste_editor.as_ref().unwrap();
+    assert!(editor.text().starts_with("first"));
 }
 
 #[test]
@@ -17138,4 +17231,40 @@ fn continue_opens_the_session_last_used_here() {
         resumed(None, "/none").contains(&Effect::Submit("go on".into())),
         "with nothing to continue, the prompt starts a session"
     );
+}
+
+#[test]
+fn ctrl_p_and_ctrl_n_step_through_history_without_a_block() {
+    let mut app = app();
+    for text in ["older", "a\nb\nc\nd\ne", "newest"] {
+        let mut prompt = Composer::default();
+        prompt.paste_text(text);
+        app.remember_input(Prompt::of(&prompt));
+    }
+    type_text(&mut app, "draft");
+    // Stepping past a recalled block does not open it.
+    for expected in ["newest", "a\nb\nc\nd\ne", "older"] {
+        control(&mut app, 'p');
+        assert_eq!(app.draft.text(), expected);
+    }
+    for expected in ["a\nb\nc\nd\ne", "newest", "draft"] {
+        control(&mut app, 'n');
+        assert_eq!(app.draft.text(), expected);
+    }
+    control(&mut app, 'p');
+    control(&mut app, 'p');
+    press(&mut app, KeyCode::Left);
+    control(&mut app, 'p');
+    assert!(app.paste_editor.is_some(), "after another key it does");
+}
+
+#[test]
+fn ctrl_p_and_ctrl_n_move_in_the_completion_menu() {
+    let mut app = app();
+    type_text(&mut app, "/");
+    control(&mut app, 'n');
+    assert_eq!(app.popup, 1);
+    control(&mut app, 'p');
+    assert_eq!(app.popup, 0);
+    assert_eq!(app.draft.text(), "/");
 }

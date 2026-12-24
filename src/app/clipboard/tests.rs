@@ -4,7 +4,7 @@ use crate::{
     transcript::{Cell, Info},
     transport::{Approval, Update},
 };
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::time::Instant;
 
@@ -384,4 +384,23 @@ fn a_failed_read_is_reported_and_can_be_retried() {
     app.clipboard_failed("The clipboard has no image or text");
     assert_eq!(toast(&app), "The clipboard has no image or text");
     assert_eq!(control(&mut app, 'v'), PASTE);
+}
+
+#[test]
+fn a_terminal_paste_with_only_carriage_returns_gets_line_feeds() {
+    for (sent, kept) in [
+        ("a\rb\r", "a\nb\n"),
+        ("a\r\nb", "a\r\nb"),
+        ("a\rb\nc", "a\rb\nc"),
+        ("a\nb", "a\nb"),
+    ] {
+        let mut app = app();
+        app.terminal_paste(sent);
+        assert_eq!(app.draft.text(), kept);
+    }
+    // The clipboard is read directly, so it is kept as it is.
+    let mut app = app();
+    control(&mut app, 'v');
+    app.clipboard_text("a\rb");
+    assert_eq!(app.draft.text(), "a\rb");
 }

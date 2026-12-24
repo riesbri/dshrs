@@ -5,6 +5,7 @@ mod dictation;
 mod find_bar;
 mod keys;
 mod live;
+mod paste_editor;
 mod permissions;
 mod pointer;
 mod providers;
@@ -40,6 +41,7 @@ use crate::{
     live::{Live, LiveKind},
     modal::{Modal, PickerKind},
     mouse::Mouse,
+    paste_editor::PasteEditor,
     picker::{Item, Picker},
     prompt_history::{Browsing, Prompt, Shape},
     review_ui::{Action as ReviewAction, Review},
@@ -515,6 +517,14 @@ pub struct App {
     clear_armed: Option<Instant>,
     /// A prompt reached Harness in this session.
     prompted: bool,
+    /// The Ctrl-P panel, kept while something else is open over it.
+    pub paste_editor: Option<Box<PasteEditor>>,
+    /// How many have been opened, for their serials.
+    paste_editors: u64,
+    /// The panel whose text is in the external editor.
+    editing_paste: Option<u64>,
+    /// The previous key was Ctrl-P or Ctrl-N used as Up or Down.
+    stepping: bool,
     /// A Ctrl-V whose clipboard is still being read.
     pasting: Option<clipboard::Pasting>,
     /// The Ctrl-C now held down copied a selection.
@@ -687,6 +697,10 @@ impl App {
             quit_armed: None,
             clear_armed: None,
             prompted: false,
+            paste_editor: None,
+            paste_editors: 0,
+            editing_paste: None,
+            stepping: false,
             pasting: None,
             copy_held: false,
             kills: KillRing::default(),
