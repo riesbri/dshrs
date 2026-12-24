@@ -260,6 +260,20 @@ fn an_editor_result_for_a_closed_panel_goes_to_history() {
 }
 
 #[test]
+fn an_oversized_editor_result_for_a_closed_panel_is_not_called_kept() {
+    let mut app = open();
+    app.editor_text();
+    app.commit_session("s2".into(), false);
+    app.draft.clear();
+    app.restore_paste_editor();
+    let entries = app.history.len();
+    app.edited(Ok("x".repeat(LIMIT + 1)));
+    assert_eq!(app.history.len(), entries);
+    let toast = &app.toast.as_ref().expect("the loss is reported").0;
+    assert!(toast.contains("too large"), "{toast}");
+}
+
+#[test]
 fn the_mouse_places_the_caret_and_edits_a_selection() {
     let mut app = open();
     let (x, y) = find(&mut app, "three");

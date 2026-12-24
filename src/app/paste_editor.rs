@@ -82,8 +82,8 @@ impl App {
         // The prompt can change behind the panel, for example when Harness
         // accepts it: only the very block that was opened is replaced.
         if self.draft.block(editor.block) != Some(&editor.original) {
-            if let Some(editor) = self.close_paste_editor() {
-                self.keep_edited_paste(&editor);
+            if let Some(editor) = self.close_paste_editor().filter(|e| e.changed()) {
+                self.keep_edited_paste(editor.text());
             }
             return;
         }
@@ -96,12 +96,18 @@ impl App {
     }
 
     /// The block is gone, so its edited text goes to prompt history.
-    fn keep_edited_paste(&mut self, editor: &PasteEditor) {
-        if !editor.changed() || editor.text().is_empty() {
+    fn keep_edited_paste(&mut self, text: &str) {
+        if text.is_empty() {
             return;
         }
         let mut block = Composer::default();
-        block.paste_text(editor.text());
+        if !block.paste_text(text) {
+            self.notify(
+                "The prompt changed · your edited paste is too large to keep",
+                Tone::Error,
+            );
+            return;
+        }
         self.remember_input(Prompt::of(&block));
         self.notify(
             "The prompt changed · your edited paste is kept in history (Ctrl+R)",
@@ -120,8 +126,8 @@ impl App {
             // The first session starts under the prompt that is already there.
             editor.session.clone_from(&self.info.session);
         } else if editor.session != self.info.session {
-            if let Some(editor) = self.close_paste_editor() {
-                self.keep_edited_paste(&editor);
+            if let Some(editor) = self.close_paste_editor().filter(|e| e.changed()) {
+                self.keep_edited_paste(editor.text());
             }
             return;
         }
@@ -155,16 +161,8 @@ impl App {
             (Some(editor), Err(reason)) => {
                 editor.notify(format!("{} · unchanged", safe_text(&reason)));
             }
-            (None, Ok(text)) if !text.is_empty() => {
-                let mut block = Composer::default();
-                block.paste_text(&text);
-                self.remember_input(Prompt::of(&block));
-                self.notify(
-                    "The prompt changed · your edited paste is kept in history (Ctrl+R)",
-                    Tone::Warning,
-                );
-            }
-            (None, _) => {}
+            (None, Ok(text)) => self.keep_edited_paste(&text),
+            (None, Err(_)) => {}
         }
     }
 }
