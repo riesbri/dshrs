@@ -117,6 +117,19 @@ fn the_next_ctrl_c_has_its_usual_meaning() {
 }
 
 #[test]
+fn a_copy_ends_the_wait_for_a_second_esc() {
+    let mut app = app();
+    app.draft.set("alpha beta");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    select(&mut app, "beta");
+    assert_eq!(control(&mut app, 'c'), copy("beta"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.draft.text(), "alpha beta");
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.draft.is_empty(), "two in a row still clear it");
+}
+
+#[test]
 fn holding_ctrl_c_after_a_copy_never_clears_or_interrupts() {
     let held = KeyEvent::new_with_kind(
         KeyCode::Char('c'),

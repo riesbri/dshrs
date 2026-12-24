@@ -40,6 +40,7 @@ impl App {
         let selected = self.selection_text()?;
         self.copy_held = true;
         self.quit_armed = None;
+        self.clear_armed = None;
         if let Some(editor) = &mut self.paste_editor {
             editor.disarm();
         }
