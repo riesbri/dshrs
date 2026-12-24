@@ -468,16 +468,13 @@ fn loading_failure_unavailable_and_refresh_are_graceful() {
         request_id,
         Ok(SettingsReply::Snapshot(SettingsSnapshot {
             capable: true,
-            reason: Some("No reviewed DeepSeek settings are active in this Harness profile".into()),
+            reason: Some("No reviewed settings are active in this Harness profile".into()),
             subagents: None,
             settings: Vec::new(),
         })),
     );
     let text = flat(&draw(&ui, 80, 24));
-    assert!(
-        text.contains("No reviewed DeepSeek settings are active"),
-        "{text}"
-    );
+    assert!(text.contains("No reviewed settings are active"), "{text}");
 
     let Step::Send { request_id, call } = ui.key(key(KeyCode::F(5))) else {
         panic!("refresh must request a read")
@@ -1596,4 +1593,115 @@ fn wrapped_settings_text_sanitizes_raw_protocol_reasons() {
     assert!(text.contains("Read-only:"), "{text:#?}");
     assert!(text.contains("Overridden"), "{text:#?}");
     assert!(text.contains('\u{fffd}'), "{text:#?}");
+}
+
+fn limit_editor(value: f64, source: SettingSource) -> SettingsUi {
+    let (mut ui, _) = opened();
+    let limit = SettingView {
+        base_value: 8.0,
+        ..view(SettingId::ActiveSubagents, value, source, 4)
+    };
+    let timeout = view(
+        SettingId::DeepSeekApiKeyModelTimeout,
+        5000.0,
+        SettingSource::Default,
+        0,
+    );
+    load(&mut ui, vec![timeout, limit]);
+    ui
+}
+
+#[test]
+fn the_subagent_limit_leads_the_browser_under_its_own_heading() {
+    let ui = limit_editor(8.0, SettingSource::Default);
+    let rows = draw(&ui, 100, 30);
+    let at = |text: &str| rows.iter().position(|row| row.contains(text)).unwrap();
+    assert!(at("Subagents") < at("Active at once"), "{rows:#?}");
+    assert!(at("Active at once") < at("Providers"), "{rows:#?}");
+    assert!(rows[at("Active at once")].contains('8'));
+    assert_eq!(ui.selected, Some(Row::Setting(SettingId::ActiveSubagents)));
+
+    // Its source shows only when it is not Harness's own number.
+    let row = |source| {
+        let rows = draw(&limit_editor(16.0, source), 100, 30);
+        rows.into_iter()
+            .find(|row| row.contains("Active at once"))
+            .unwrap()
+    };
+    assert!(row(SettingSource::User).contains("16 · Custom"));
+    assert!(row(SettingSource::External).contains("16 · External"));
+}
+
+#[test]
+fn a_typed_number_is_listed_chosen_and_sent() {
+    let mut ui = limit_editor(8.0, SettingSource::Default);
+    assert_eq!(ui.key(key(KeyCode::Enter)), Step::Stay);
+    typed(&mut ui, "0x24");
+    let text = flat(&draw(&ui, 100, 30));
+    assert!(text.contains("24 at once Your number"), "{text}");
+    assert!(text.contains("type a number"), "{text}");
+    assert!(!text.contains("rate limits, and costs"), "{text}");
+    let step = ui.key(key(KeyCode::Enter));
+    let (_, action) = send_step(step);
+    assert_eq!(action, SettingsAction::Set(24.0));
+    // The save under way is not changed by more typing.
+    typed(&mut ui, "9");
+    assert!(flat(&draw(&ui, 100, 30)).contains("24 at once"));
+}
+
+#[test]
+fn typing_a_listed_number_highlights_it_and_backspace_goes_back() {
+    let mut ui = limit_editor(16.0, SettingSource::User);
+    ui.key(key(KeyCode::Enter));
+    let selected = |ui: &SettingsUi| match &ui.mode {
+        Mode::Edit(edit) => (edit.choices.len(), edit.choices[edit.selected].value),
+        _ => panic!("editor closed"),
+    };
+    assert_eq!(selected(&ui), (5, 16.0));
+    typed(&mut ui, "32");
+    assert_eq!(selected(&ui), (5, 32.0));
+    ui.key(key(KeyCode::Backspace));
+    assert_eq!(selected(&ui), (6, 3.0));
+    ui.key(key(KeyCode::Backspace));
+    ui.key(key(KeyCode::Backspace));
+    assert_eq!(selected(&ui), (5, 16.0));
+    // Harness's own number resets the override instead of storing it.
+    typed(&mut ui, "8");
+    let (_, action) = send_step(ui.key(key(KeyCode::Enter)));
+    assert_eq!(action, SettingsAction::Reset);
+}
+
+#[test]
+fn many_subagents_warn_before_enter_without_resizing_the_dialog() {
+    let mut ui = limit_editor(8.0, SettingSource::Default);
+    ui.key(key(KeyCode::Enter));
+    let height = |rows: &[String]| rows.iter().filter(|row| row.contains('│')).count();
+    let before = draw(&ui, 100, 30);
+    ui.key(key(KeyCode::PageDown));
+    let after = draw(&ui, 100, 30);
+    assert!(flat(&after).contains("That is a lot at once"), "{after:#?}");
+    assert_eq!(height(&before), height(&after), "{after:#?}");
+
+    ui.paste("999\n");
+    let text = flat(&draw(&ui, 100, 30));
+    assert!(text.contains("999 at once Your number"), "{text}");
+    assert!(text.contains("That is a lot at once"), "{text}");
+    typed(&mut ui, "9");
+    assert!(!flat(&draw(&ui, 100, 30)).contains("9999"));
+    for (width, height) in [(1, 1), (20, 6), (40, 10), (80, 24)] {
+        draw(&ui, width, height);
+    }
+}
+
+#[test]
+fn a_timeout_takes_no_typed_number() {
+    let mut ui = limit_editor(8.0, SettingSource::Default);
+    ui.key(key(KeyCode::Down));
+    ui.key(key(KeyCode::Enter));
+    typed(&mut ui, "42");
+    let text = flat(&draw(&ui, 100, 30));
+    assert!(
+        !text.contains("42 ms") && !text.contains("Your number"),
+        "{text}"
+    );
 }

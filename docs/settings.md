@@ -19,10 +19,13 @@ Choose which models the main agent may give a subagent. Then ask for one by its 
 
 - **Allowed models:** a searchable checklist of every model Harness lists. Enter allows or removes the highlighted one. With none allowed, subagents run on the session's model.
 - **Default model:** what a subagent runs on when you name no model.
+- **Active at once:** how many subagents a session may run at the same time. Harness's default is 8. Pick a number or type one, up to 999. More than 32 shows a warning: many agents at once can hit your provider's rate limits, and their cost adds up quickly.
 
-Changes apply to the next subagent, in running sessions too. The transcript names the model each subagent really runs on.
+A `workflow` runs as many agents at once as this limit allows, and the rest wait their turn; one workflow stops at 120. If you set `maxConcurrentAgents` on the `workflow-ptc` row of your Harness profile, workflows keep that number instead.
 
-- Only the `subagent` tool follows these settings. A forked subagent always runs on the session's model, and so does a `workflow` unless its script names another.
+Changes apply to the next subagent, in running sessions too. A lower limit stops nothing that is already running. The transcript names the model each subagent really runs on.
+
+- Only the `subagent` tool follows the model settings. A forked subagent always runs on the session's model, and so does a `workflow` unless its script names another.
 - The list of allowed models becomes part of the main agent's prompt.
 - The first change adds a row to your Harness profile. Rows set by `--patch`, added by the shared home patch, switched off or written with `!!js` are read-only here.
 - If another window changed the selection or a higher layer controls it, a refused save leaves your profile unchanged. If a first save fails halfway, Harness may keep a disabled row that the next save reuses. If undoing the change also fails, reopen `/settings` to check the current selection.

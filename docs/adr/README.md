@@ -21,3 +21,4 @@ Decisions that are durable, not obvious and expensive to reverse. Numbers are no
 - 0022 [Schedules in Work, and watching with a script](0022-schedules-and-watching.md)
 - 0023 [Resume restores the session's saved model](0023-resume-restores-saved-route.md)
 - 0024 [Prompt history across sessions](0024-prompt-history-across-sessions.md)
+- 0025 [Workflows follow the subagent limit](0025-workflows-follow-subagent-limit.md)

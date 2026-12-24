@@ -66,6 +66,7 @@
 //     setting while command-line overlays return read-only, and unset removes
 //     only the override. Harness 0.3 edits an existing home-patch override in
 //     place, so home-patch values are editable here.
+//     `value` is a number: milliseconds, or how many subagents may be active.
 //   settings/subagents {allowed, default, revision} -> {outcome: "updated"|
 //     "conflict"|"read-only"|"unavailable", subagents?, reason?}; replaces the
 //     whole choice, and turns on model selection for the `subagent` tool.
@@ -133,6 +134,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { openSync, writeSync } from 'node:fs'
 import net from 'node:net'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 export const name = 'dshrs-bridge'
 export const inject = ['agents', 'llm']
@@ -3475,6 +3477,7 @@ export function apply(ctx, config) {
   // schemas, config layers and raw Harness errors are never returned.
   // -------------------------------------------------------------------------
   const SETTINGS_MAX_MS = 2147483647
+  // `provider` rows exist only while that provider is active.
   const SETTINGS_TABLE = [
     {
       id: 'deepseek-official.modelsTimeoutMs', provider: 'deepseek-official',
@@ -3483,6 +3486,10 @@ export function apply(ctx, config) {
     {
       id: 'deepseek-account.modelsTimeoutMs', provider: 'deepseek-account',
       ns: 'llm-deepseek-account', path: ['modelsTimeoutMs'], max: SETTINGS_MAX_MS,
+    },
+    {
+      id: 'subagent.maxActiveSubagents',
+      ns: 'subagent', path: ['maxActiveSubagents'], max: Number.MAX_SAFE_INTEGER, integer: true,
     },
   ]
   const SETTINGS_BY_ID = new Map(SETTINGS_TABLE.map(entry => [entry.id, entry]))
@@ -3525,6 +3532,7 @@ export function apply(ctx, config) {
 
   function settingsNumber(value, entry) {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= entry.max
+      && (entry.integer !== true || Number.isInteger(value))
   }
 
   function settingsOwnPath(node, path) {
@@ -3636,10 +3644,12 @@ export function apply(ctx, config) {
     const byId = new Map()
     for (const entry of SETTINGS_TABLE) {
       try {
-        const row = configurable.find(candidate => candidate?.provider === entry.provider
-          && candidate.settingsNs === entry.ns
-          && Array.isArray(candidate.settingsPath) && candidate.settingsPath.length === 0)
-        if (row === undefined || !active.has(entry.provider)) continue
+        if (entry.provider !== undefined) {
+          const row = configurable.find(candidate => candidate?.provider === entry.provider
+            && candidate.settingsNs === entry.ns
+            && Array.isArray(candidate.settingsPath) && candidate.settingsPath.length === 0)
+          if (row === undefined || !active.has(entry.provider)) continue
+        }
         const descriptor = descriptors.get(entry.ns)
         if (descriptor === undefined) continue
         const view = settingsView(entry, descriptor, configEditor)
@@ -3654,7 +3664,7 @@ export function apply(ctx, config) {
       capable: true,
       settings: views,
       views: byId,
-      ...views.length === 0 ? { reason: 'No reviewed DeepSeek settings are active in this Harness profile' } : {},
+      ...views.length === 0 ? { reason: 'No reviewed settings are active in this Harness profile' } : {},
     }
   }
 
@@ -3897,6 +3907,67 @@ export function apply(ctx, config) {
       text: context => subagentModelsPrompt(context.agent),
     })
   })
+
+  // Harness sizes a workflow by CPU count, not by its subagent limit, and the
+  // first agent over that limit ends the whole run. Each run is as wide as the
+  // limit instead, and waits when other subagents hold the slots
+  // (docs/adr/0025). A run reads both fields only after `start` has returned.
+  ctx.inject?.(['workflowEngine', 'subagents'], scope => {
+    const engine = permissionIdentity(scope.workflowEngine)
+    const start = engine?.start
+    if (typeof start !== 'function') return
+    const following = function (request) {
+      const run = start.call(this, request)
+      try {
+        followSubagentLimit(run, engine.config?.maxConcurrentAgents, request.parent)
+      } catch {
+        // The run has started; it keeps Harness's own width.
+      }
+      return run
+    }
+    engine.start = following
+    scope.effect(() => () => {
+      if (engine.start === following) delete engine.start
+    })
+  })
+
+  // Harness ends a script that has 128 calls pending, and each agent holds one.
+  const WORKFLOW_MAX_WIDTH = 120
+  const WORKFLOW_SLOT_MS = 200
+
+  function followSubagentLimit(run, configured, parent) {
+    const { subagents } = run
+    const limits = run.init?.limits
+    if (typeof subagents?.startActivation !== 'function' || typeof limits?.maxConcurrentAgents !== 'number') return
+    const free = () => {
+      const { running, limit } = subagents.capacityOf(parent)
+      return limit - running
+    }
+    // A subagent's own workflow holds a slot itself, so waiting for one could
+    // last forever: it gets what is free now and otherwise fails as before.
+    const nested = (parent.session.header.delegationDepth ?? 0) > 0
+    // A width set in the profile stays; 0 is Harness's automatic one.
+    if (configured === 0) {
+      const width = nested ? free() : subagents.capacityOf(parent).limit
+      limits.maxConcurrentAgents = Math.max(1, Math.min(WORKFLOW_MAX_WIDTH, width))
+    }
+    if (nested) return
+    run.subagents = {
+      async startActivation(spec) {
+        for (;;) {
+          if (free() > 0) {
+            try {
+              return await subagents.startActivation(spec)
+            } catch (error) {
+              // Another start took the slot first.
+              if (error?.code !== 'ACTIVATION_LIMIT_REACHED') throw error
+            }
+          }
+          await delay(WORKFLOW_SLOT_MS, undefined, { signal: spec.signal })
+        }
+      },
+    }
+  }
 
   // Left to itself, the model watches a pull request with a schedule: a whole
   // turn each time, even when nothing changed. A script that exits on a change

@@ -29,6 +29,9 @@ const PINNED_DSH = process.env.DSHRS_PINNED_RUNTIME === undefined
 
 const API = 'deepseek-official.modelsTimeoutMs'
 const ACCOUNT = 'deepseek-account.modelsTimeoutMs'
+const LIMIT = 'subagent.maxActiveSubagents'
+/** The provider rows; tests/workflow-limit-harness.mjs covers the subagent limit. */
+const routes = snapshot => snapshot.settings.filter(setting => setting.id !== LIMIT)
 const CANARIES = [
   'sk-CANARY-RAW-DESCRIPTOR-SECRET-0001',
   'Bearer CANARY-HEADER-0003',
@@ -254,8 +257,8 @@ test('both reviewed routes expose defaults, persist overrides and reset without 
     const before = await harness.bridge.request('settings/describe', {})
     responses.push(before)
     assert.equal(before.capable, true)
-    assert.deepEqual(before.settings.map(setting => setting.id), [API, ACCOUNT])
-    assert.deepEqual(before.settings.map(({ value, source, baseSource, editable }) => ({
+    assert.deepEqual(before.settings.map(setting => setting.id), [API, ACCOUNT, LIMIT])
+    assert.deepEqual(routes(before).map(({ value, source, baseSource, editable }) => ({
       value, source, baseSource, editable,
     })), [
       { value: 5000, source: 'default', baseSource: 'default', editable: true },
@@ -294,7 +297,7 @@ test('both reviewed routes expose defaults, persist overrides and reset without 
 
     const both = await harness.bridge.request('settings/describe', {})
     responses.push(both)
-    assert.deepEqual(both.settings.map(({ value, source }) => ({ value, source })), [
+    assert.deepEqual(routes(both).map(({ value, source }) => ({ value, source })), [
       { value: 300, source: 'user' },
       { value: 750, source: 'user' },
     ])
@@ -349,7 +352,7 @@ test('both reviewed routes expose defaults, persist overrides and reset without 
   try {
     const after = await harness.bridge.request('settings/describe', {})
     responses.push(after)
-    assert.deepEqual(after.settings.map(({ value, source }) => ({ value, source })), [
+    assert.deepEqual(routes(after).map(({ value, source }) => ({ value, source })), [
       { value: 5000, source: 'default' },
       { value: 5000, source: 'default' },
     ])
@@ -648,7 +651,7 @@ test('a disabled official account route is unavailable for editing', { skip }, a
   const harness = await open(root)
   try {
     const before = await harness.bridge.request('settings/describe', {})
-    assert.deepEqual(before.settings.map(setting => setting.id), [API])
+    assert.deepEqual(before.settings.map(setting => setting.id), [API, LIMIT])
     const unavailable = await harness.bridge.request('settings/update', {
       id: ACCOUNT, action: 'set', value: 300, revision: 0,
     })
