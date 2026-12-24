@@ -164,3 +164,29 @@ fn a_paste_over_a_selection_counts_only_what_stays() {
     panel.paste("Z", Some(0..EDITABLE_BYTES));
     assert!(panel.text() == "Z");
 }
+
+#[test]
+fn no_way_of_inserting_text_passes_the_panels_limit() {
+    let mut draft = Composer::plain("ab ", 4);
+    draft.insert('c');
+    draft.insert('d');
+    assert_eq!(draft.text(), "ab c");
+    assert!(!draft.paste_exact("\t"));
+    // One byte goes, two would come: the selected text stays.
+    draft.type_over(0..1, 'é');
+    assert_eq!(draft.text(), "ab c");
+    draft.type_over(0..1, 'x');
+    assert_eq!(draft.text(), "xb c");
+}
+
+#[test]
+fn typing_into_a_full_panel_says_why_nothing_happens() {
+    let mut panel = panel(&"x".repeat(EDITABLE_BYTES));
+    for key in [KeyCode::Char('y'), KeyCode::Enter, KeyCode::Tab] {
+        press(&mut panel, KeyCode::Right, KeyModifiers::NONE);
+        press(&mut panel, key, KeyModifiers::NONE);
+        assert!(!panel.changed());
+        let screen = draw(&mut panel, 90, 24).join("\n");
+        assert!(screen.contains("too large to edit here"), "{key:?}");
+    }
+}

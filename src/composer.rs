@@ -299,7 +299,7 @@ impl Composer {
     }
 
     /// A field for `text` that shows everything in it: what comes back from the
-    /// kill ring is never a block, and nothing larger than `limit` does.
+    /// kill ring is never a block, and no insertion takes it past `limit`.
     pub fn plain(text: &str, limit: usize) -> Self {
         Self {
             plain_limit: Some(limit),
@@ -316,6 +316,9 @@ impl Composer {
     }
 
     pub fn insert(&mut self, ch: char) {
+        if !self.fits(ch.len_utf8()) {
+            return;
+        }
         // Each typed word is its own undo step.
         if !ch.is_whitespace() && self.text[..self.cursor].ends_with(char::is_whitespace) {
             self.last_edit = None;
@@ -323,6 +326,12 @@ impl Composer {
         self.checkpoint(Edit::Type);
         self.insert_raw(ch);
         self.edited(Edit::Type);
+    }
+
+    /// Whether `bytes` more stay within what this draft may hold.
+    fn fits(&self, bytes: usize) -> bool {
+        let limit = self.plain_limit.map_or(LIMIT, |limit| limit.min(LIMIT));
+        self.text.len().saturating_add(bytes) <= limit
     }
 
     /// Remembers the draft before an edit, unless the edit continues the last.
@@ -504,7 +513,7 @@ impl Composer {
     }
 
     fn insert_raw(&mut self, ch: char) {
-        if (ch == '\n' || !ch.is_control()) && self.text.len() + ch.len_utf8() <= LIMIT {
+        if (ch == '\n' || !ch.is_control()) && self.fits(ch.len_utf8()) {
             self.shift_insert(ch.len_utf8());
             self.text.insert(self.cursor, ch);
             self.cursor += ch.len_utf8();
@@ -558,7 +567,7 @@ impl Composer {
             .chars()
             .filter(|ch| matches!(ch, '\n' | '\t') || !ch.is_control())
             .collect();
-        if kept.is_empty() || self.text.len().saturating_add(kept.len()) > LIMIT {
+        if kept.is_empty() || !self.fits(kept.len()) {
             return;
         }
         self.checkpoint(Edit::Other);
@@ -571,7 +580,7 @@ impl Composer {
     /// if it is too large or has characters the composer cannot draw for what
     /// they are; callers may collapse it instead.
     pub fn paste_exact(&mut self, text: &str) -> bool {
-        if self.text.len().saturating_add(text.len()) > LIMIT || !blocks::displayable(text) {
+        if !self.fits(text.len()) || !blocks::displayable(text) {
             return false;
         }
         if text.is_empty() {

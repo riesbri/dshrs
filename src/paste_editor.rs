@@ -25,6 +25,7 @@ const EDITABLE_BYTES: usize = 512 * 1024;
 const WIDTH: u16 = 100;
 const HIDDEN: &str = "Read-only: it has characters the prompt cannot show";
 const LARGE: &str = "Read-only: too large to edit here";
+const FULL: &str = "Not inserted: too large to edit here · ctrl+g edit in your editor";
 /// Columns a tab takes, as in the composer.
 const TAB: usize = 4;
 
@@ -150,6 +151,7 @@ impl PasteEditor {
         let armed = std::mem::take(&mut self.discard_armed);
         let plain = key.modifiers.is_empty();
         let control = key.modifiers == KeyModifiers::CONTROL;
+        let before = self.revision();
         if let Some(range) = self.selected() {
             let mut key = key;
             if key.code == KeyCode::Enter {
@@ -160,7 +162,12 @@ impl PasteEditor {
             {
                 self.cancel_selection();
                 return match replaced {
-                    Replaced::Done => Step::Stay,
+                    Replaced::Done => {
+                        if types(key) && self.revision() == before {
+                            self.notify(FULL);
+                        }
+                        Step::Stay
+                    }
                     Replaced::Refused(reason) => {
                         self.notify(reason);
                         Step::Stay
@@ -222,12 +229,15 @@ impl PasteEditor {
             KeyCode::End if control => draft.place(draft.text().len()),
             KeyCode::Char('d') if control => draft.delete(),
             KeyCode::Tab if plain => {
-                draft.paste_exact("\t");
+                if !draft.paste_exact("\t") {
+                    self.notify(FULL);
+                }
             }
             _ if chord(key, 'v') && !key.modifiers.intersects(COMMAND) => {
                 return Step::Paste(None);
             }
             _ => match draft.edit_key(kills, key, self.width) {
+                Edited::Done if types(key) && draft.revision() == before => self.notify(FULL),
                 Edited::Done | Edited::Ignored => {}
                 Edited::Refused(reason) => self.notify(reason),
                 // No history here: the ends of the text are the ends.
@@ -473,6 +483,16 @@ impl PasteEditor {
                 frame.render_widget(Paragraph::new(lines), body);
             }
         }
+    }
+}
+
+/// Whether the key puts a character in the text.
+fn types(key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Enter => true,
+        KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => true,
+        KeyCode::Char(_) => key.modifiers.difference(KeyModifiers::SHIFT).is_empty(),
+        _ => false,
     }
 }
 

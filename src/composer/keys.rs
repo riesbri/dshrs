@@ -191,8 +191,9 @@ impl Composer {
 
     pub fn type_over(&mut self, range: Range<usize>, ch: char) {
         self.replace_range(range, |draft| {
+            let before = draft.text().len();
             draft.insert(ch);
-            true
+            draft.text().len() > before
         });
     }
 }
