@@ -13,21 +13,27 @@ pub use subagents::{ModelRoute, SubagentModels, SubagentOutcome};
 /// The DeepSeek listing timeout schema upper bound (2^31 - 1 ms).
 pub const MAX_TIMEOUT_MS: f64 = 2_147_483_647.0;
 
+/// More active subagents than this come with a warning.
+const MANY_SUBAGENTS: f64 = 32.0;
+
 /// Stable wire identifiers for reviewed settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SettingId {
+    ActiveSubagents,
     DeepSeekApiKeyModelTimeout,
     DeepSeekAccountModelTimeout,
 }
 
 impl SettingId {
-    pub const ALL: [Self; 2] = [
+    pub const ALL: [Self; 3] = [
+        Self::ActiveSubagents,
         Self::DeepSeekApiKeyModelTimeout,
         Self::DeepSeekAccountModelTimeout,
     ];
 
     pub const fn wire(self) -> &'static str {
         match self {
+            Self::ActiveSubagents => "subagent.maxActiveSubagents",
             Self::DeepSeekApiKeyModelTimeout => "deepseek-official.modelsTimeoutMs",
             Self::DeepSeekAccountModelTimeout => "deepseek-account.modelsTimeoutMs",
         }
@@ -40,42 +46,79 @@ impl SettingId {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingCategory {
+    Subagents,
     Providers,
 }
 
 impl SettingCategory {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Subagents => "Subagents",
             Self::Providers => "Providers",
         }
     }
 }
 
+/// What a setting's number means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TimeoutPreset {
-    pub ms: u64,
+pub enum ValueKind {
+    Milliseconds,
+    Subagents,
+}
+
+impl ValueKind {
+    fn valid(self, value: f64) -> bool {
+        match self {
+            Self::Milliseconds => value.is_finite() && value > 0.0 && value <= MAX_TIMEOUT_MS,
+            Self::Subagents => value >= 1.0 && value.fract() == 0.0 && value < (1_u64 << 53) as f64,
+        }
+    }
+
+    pub fn format(self, value: f64) -> String {
+        match self {
+            Self::Milliseconds => format_ms(value),
+            Self::Subagents => format!("{value} at once"),
+        }
+    }
+
+    /// Whether the editor takes a typed number besides the presets.
+    pub fn typed(self) -> bool {
+        self == Self::Subagents
+    }
+
+    /// What to know before choosing this value.
+    pub fn warning(self, value: f64) -> Option<&'static str> {
+        (self == Self::Subagents && value > MANY_SUBAGENTS).then_some(
+            "That is a lot at once: expect provider rate limits, and costs that add up quickly.",
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preset {
+    pub value: u64,
     pub detail: &'static str,
 }
 
-pub const TIMEOUT_PRESETS: &[TimeoutPreset] = &[
-    TimeoutPreset {
-        ms: 300,
+pub const TIMEOUT_PRESETS: &[Preset] = &[
+    Preset {
+        value: 300,
         detail: "Fast fallback",
     },
-    TimeoutPreset {
-        ms: 500,
+    Preset {
+        value: 500,
         detail: "Short wait",
     },
-    TimeoutPreset {
-        ms: 750,
+    Preset {
+        value: 750,
         detail: "Balanced",
     },
-    TimeoutPreset {
-        ms: 1_000,
+    Preset {
+        value: 1_000,
         detail: "More time for discovery",
     },
-    TimeoutPreset {
-        ms: 2_000,
+    Preset {
+        value: 2_000,
         detail: "Patient discovery",
     },
 ];
@@ -90,10 +133,39 @@ pub struct SettingDef {
     pub short_provider: &'static str,
     pub name: &'static str,
     pub description: &'static str,
-    pub presets: &'static [TimeoutPreset],
+    pub kind: ValueKind,
+    pub presets: &'static [Preset],
 }
 
 const DESCRIPTION: &str = "Shorter waits reduce startup delays, but timeouts fall back to bundled model info; newly listed models, metadata and admission checks may be unavailable until a refresh succeeds. Affects model discovery, not inference timeouts; takes effect on the next launch.";
+
+const ACTIVE_SUBAGENTS: SettingDef = SettingDef {
+    id: SettingId::ActiveSubagents,
+    category: SettingCategory::Subagents,
+    provider: "Subagents",
+    short_provider: "Subagents",
+    name: "Active at once",
+    description: "How many subagents a session may run at the same time, workflows included. The rest of a workflow waits its turn. A change applies to the next subagent or workflow; running ones finish.",
+    kind: ValueKind::Subagents,
+    presets: &[
+        Preset {
+            value: 4,
+            detail: "Easy on rate limits",
+        },
+        Preset {
+            value: 16,
+            detail: "Larger workflows",
+        },
+        Preset {
+            value: 32,
+            detail: "Swarms",
+        },
+        Preset {
+            value: 64,
+            detail: "Check your rate limits first",
+        },
+    ],
+};
 
 const DEEPSEEK_API_KEY: SettingDef = SettingDef {
     id: SettingId::DeepSeekApiKeyModelTimeout,
@@ -102,6 +174,7 @@ const DEEPSEEK_API_KEY: SettingDef = SettingDef {
     short_provider: "API key",
     name: "Model discovery timeout",
     description: DESCRIPTION,
+    kind: ValueKind::Milliseconds,
     presets: TIMEOUT_PRESETS,
 };
 
@@ -112,11 +185,13 @@ const DEEPSEEK_ACCOUNT: SettingDef = SettingDef {
     short_provider: "Account",
     name: "Model discovery timeout",
     description: DESCRIPTION,
+    kind: ValueKind::Milliseconds,
     presets: TIMEOUT_PRESETS,
 };
 
 pub fn definition(id: SettingId) -> &'static SettingDef {
     match id {
+        SettingId::ActiveSubagents => &ACTIVE_SUBAGENTS,
         SettingId::DeepSeekApiKeyModelTimeout => &DEEPSEEK_API_KEY,
         SettingId::DeepSeekAccountModelTimeout => &DEEPSEEK_ACCOUNT,
     }
@@ -361,10 +436,6 @@ pub fn format_ms(value: f64) -> String {
     }
 }
 
-fn valid_timeout(value: f64) -> bool {
-    value.is_finite() && value > 0.0 && value <= MAX_TIMEOUT_MS
-}
-
 fn valid_revision(value: u64) -> bool {
     value < (1_u64 << 53)
 }
@@ -389,15 +460,16 @@ fn parse_view(value: &Value) -> Result<SettingView, String> {
         .and_then(Value::as_str)
         .and_then(SettingId::from_wire)
         .ok_or_else(|| "setting view has an unknown id".to_owned())?;
+    let kind = definition(id).kind;
     let value = object
         .get("value")
         .and_then(Value::as_f64)
-        .filter(|value| valid_timeout(*value))
+        .filter(|value| kind.valid(*value))
         .ok_or_else(|| "setting view has an invalid value".to_owned())?;
     let base_value = object
         .get("baseValue")
         .and_then(Value::as_f64)
-        .filter(|value| valid_timeout(*value))
+        .filter(|value| kind.valid(*value))
         .ok_or_else(|| "setting view has an invalid base value".to_owned())?;
     let base_source = object
         .get("baseSource")

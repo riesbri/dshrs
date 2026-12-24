@@ -12,7 +12,6 @@ use crate::{
     settings::{
         BaseSource, SettingDef, SettingId, SettingSource, SettingView, SettingsAction,
         SettingsCall, SettingsError, SettingsOutcome, SettingsReply, SettingsSnapshot, definition,
-        format_ms,
     },
     theme,
     transcript::truncate,
@@ -97,6 +96,7 @@ struct ChoiceRow {
     label: String,
     detail: String,
     badge: Option<&'static str>,
+    value: f64,
     action: ChoiceAction,
 }
 
@@ -104,6 +104,8 @@ struct EditState {
     setting: SettingId,
     choices: Vec<ChoiceRow>,
     selected: usize,
+    /// Digits typed for a number that is not listed.
+    typed: String,
     error: Option<String>,
 }
 
@@ -178,7 +180,10 @@ fn current_badge(source: SettingSource) -> &'static str {
     }
 }
 
-fn build_choices(entry: &SettingView) -> (Vec<ChoiceRow>, usize) {
+/// Longest number the editor takes.
+const MAX_DIGITS: usize = 3;
+
+fn build_choices(entry: &SettingView, typed: Option<f64>) -> (Vec<ChoiceRow>, usize) {
     let def = definition(entry.id);
     let mut choices = Vec::with_capacity(def.presets.len() + 2);
     let default_label = match entry.base_source {
@@ -188,7 +193,7 @@ fn build_choices(entry: &SettingView) -> (Vec<ChoiceRow>, usize) {
     };
     let default_detail = format!(
         "{} · {}",
-        format_ms(entry.base_value),
+        def.kind.format(entry.base_value),
         entry.base_source.label()
     );
     let default_current = entry.source != SettingSource::User && entry.value == entry.base_value;
@@ -196,6 +201,7 @@ fn build_choices(entry: &SettingView) -> (Vec<ChoiceRow>, usize) {
         label: default_label.into(),
         detail: default_detail,
         badge: default_current.then(|| current_badge(entry.source)),
+        value: entry.base_value,
         action: if entry.reset_allowed() {
             ChoiceAction::Reset
         } else {
@@ -206,30 +212,46 @@ fn build_choices(entry: &SettingView) -> (Vec<ChoiceRow>, usize) {
     let preset_match = def
         .presets
         .iter()
-        .any(|preset| preset.ms as f64 == entry.value);
+        .any(|preset| preset.value as f64 == entry.value);
     if entry.source == SettingSource::User && !preset_match {
         current_index = Some(choices.len());
         choices.push(ChoiceRow {
-            label: format_ms(entry.value),
+            label: def.kind.format(entry.value),
             detail: "Current custom value".into(),
             badge: Some("custom"),
+            value: entry.value,
             action: ChoiceAction::NoOp,
         });
     }
     for preset in def.presets {
-        let value = preset.ms as f64;
+        let value = preset.value as f64;
         let matching = entry.value == value;
         if matching && current_index.is_none() {
             current_index = Some(choices.len());
         }
         choices.push(ChoiceRow {
-            label: format_ms(value),
+            label: def.kind.format(value),
             detail: preset.detail.into(),
             badge: matching.then(|| current_badge(entry.source)),
+            value,
             action: ChoiceAction::Set(value),
         });
     }
-    (choices, current_index.unwrap_or(0))
+    let Some(value) = typed else {
+        return (choices, current_index.unwrap_or(0));
+    };
+    let listed = choices.iter().position(|choice| choice.value == value);
+    let index = listed.unwrap_or(choices.len());
+    if listed.is_none() {
+        choices.push(ChoiceRow {
+            label: def.kind.format(value),
+            detail: "Your number".into(),
+            badge: None,
+            value,
+            action: ChoiceAction::Set(value),
+        });
+    }
+    (choices, index)
 }
 
 impl Mode {
@@ -468,13 +490,14 @@ impl SettingsUi {
                     self.notice = Some((format!("Read-only: {reason}"), Tone::Warning));
                     return Step::Stay;
                 }
-                let (choices, selected) = build_choices(&entry);
+                let (choices, selected) = build_choices(&entry, None);
                 self.notice = None;
                 self.reset_detail_scroll();
                 self.mode = Mode::Edit(EditState {
                     setting: entry.id,
                     choices,
                     selected,
+                    typed: String::new(),
                     error: None,
                 });
                 Step::Stay
@@ -603,9 +626,15 @@ impl SettingsUi {
                         } else if entry.source == SettingSource::Unknown {
                             "Configuration source is unavailable; nothing to reset".into()
                         } else if entry.source == SettingSource::User {
-                            format!("No change · {} · Custom", format_ms(entry.value))
+                            format!(
+                                "No change · {} · Custom",
+                                Self::def(&entry).kind.format(entry.value)
+                            )
                         } else {
-                            format!("Already using Harness default · {}", format_ms(entry.value))
+                            format!(
+                                "Already using Harness default · {}",
+                                Self::def(&entry).kind.format(entry.value)
+                            )
                         };
                         self.back_to_browser(Some((message, Tone::Info)))
                     }
@@ -621,7 +650,7 @@ impl SettingsUi {
                     ChoiceAction::Set(value) => {
                         if entry.value == value {
                             return self.back_to_browser(Some((
-                                format!("Already set to {}", format_ms(value)),
+                                format!("Already set to {}", Self::def(&entry).kind.format(value)),
                                 Tone::Info,
                             )));
                         }
@@ -657,6 +686,20 @@ impl SettingsUi {
                 self.set_editor_selected((selected.saturating_add(8)).min(count.saturating_sub(1)));
                 Step::Stay
             }
+            KeyCode::Char(ch)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.type_digits(ch.encode_utf8(&mut [0; 4]));
+                Step::Stay
+            }
+            KeyCode::Backspace => {
+                self.retype(|typed| {
+                    typed.pop();
+                });
+                Step::Stay
+            }
             KeyCode::Left => {
                 self.scroll_detail(false);
                 Step::Stay
@@ -667,6 +710,35 @@ impl SettingsUi {
             }
             _ => Step::Stay,
         }
+    }
+
+    /// Lists the number typed so far, and highlights it.
+    fn retype(&mut self, change: impl FnOnce(&mut String)) {
+        let Mode::Edit(edit) = &self.mode else { return };
+        if self.pending.is_some() || !definition(edit.setting).kind.typed() {
+            return;
+        }
+        let Some(entry) = self.entry(edit.setting).cloned() else {
+            return;
+        };
+        if let Mode::Edit(edit) = &mut self.mode {
+            change(&mut edit.typed);
+            (edit.choices, edit.selected) = build_choices(&entry, edit.typed.parse().ok());
+            edit.error = None;
+        }
+    }
+
+    fn type_digits(&mut self, text: &str) {
+        self.retype(|typed| {
+            for digit in text.trim().chars() {
+                if !digit.is_ascii_digit() || typed.len() == MAX_DIGITS {
+                    break;
+                }
+                if digit != '0' || !typed.is_empty() {
+                    typed.push(digit);
+                }
+            }
+        });
     }
 
     fn set_editor_selected(&mut self, selected: usize) {
@@ -697,9 +769,10 @@ impl SettingsUi {
         if let Mode::Models(list) = &mut self.mode {
             return list.paste(text);
         }
-        if matches!(self.mode, Mode::Edit(_))
-            || !matches!(self.status, Status::Loading | Status::Ready { .. })
-        {
+        if matches!(self.mode, Mode::Edit(_)) {
+            return self.type_digits(text);
+        }
+        if !matches!(self.status, Status::Loading | Status::Ready { .. }) {
             return;
         }
         self.query.paste(&text.replace(['\n', '\r'], " "));
@@ -828,7 +901,7 @@ impl SettingsUi {
                     let message = format!(
                         "Updated {} · {} · {}",
                         definition(view.id).provider,
-                        format_ms(view.value),
+                        definition(view.id).kind.format(view.value),
                         view.source.label()
                     );
                     self.replace_entry(view);
@@ -847,7 +920,7 @@ impl SettingsUi {
                 let message = format!(
                     "No change · {} · {}",
                     definition(view.id).provider,
-                    format_ms(view.value)
+                    definition(view.id).kind.format(view.value)
                 );
                 self.replace_entry(view);
                 self.back_to_browser(Some((message, Tone::Info)))
@@ -924,6 +997,9 @@ impl SettingsUi {
                 Status::Unavailable(_) => "esc close",
             },
             Mode::Models(_) => "",
+            Mode::Edit(edit) if definition(edit.setting).kind.typed() => {
+                "↑↓ select or type a number · enter apply · esc back"
+            }
             Mode::Edit(_) => "↑↓ select · enter apply · esc back · ←→ detail",
         };
         if !scrollable {
@@ -1006,7 +1082,7 @@ impl SettingsUi {
 
     fn current_rows(entry: &SettingView, room: usize) -> Vec<Line<'static>> {
         let t = theme::get();
-        let value = format_ms(entry.value);
+        let value = Self::def(entry).kind.format(entry.value);
         let source = entry.source.label();
         let value_style = match entry.source {
             SettingSource::External => t.fg(t.warn),
@@ -1086,7 +1162,7 @@ impl SettingsUi {
         // The effective value leads the detail row, and the distinguishing
         // provider label (API key vs Account) is kept even on narrow terminals
         // by shortening "DeepSeek · …" or wrapping it onto its own line.
-        let value = format_ms(entry.value);
+        let value = Self::def(entry).kind.format(entry.value);
         let indent = if room >= 4 { "  " } else { "" };
         let avail = room.saturating_sub(indent.width());
         let full = format!("{value} · {}", def.provider);
@@ -1518,7 +1594,14 @@ impl SettingsUi {
         } else if self.pending_write() {
             Self::push_wrapped(&mut status, "Applying…".into(), t.muted(), room, 1);
         }
-        let detail = Self::wrapped_lines(def.description, t.muted(), room);
+        let mut detail = Self::wrapped_lines(def.description, t.muted(), room);
+        let chosen = edit.choices.get(edit.selected);
+        if let Some(warning) = chosen.and_then(|choice| def.kind.warning(choice.value)) {
+            // Takes the description's lines, so the dialog keeps its size.
+            let mut lines = Self::wrapped_lines(warning, t.fg(t.warn), room);
+            lines.resize(detail.len().max(lines.len()), Line::default());
+            detail = lines;
+        }
         let max_inner = usize::from(area.height).saturating_sub(2).max(1);
         if rows.len() + status.len() > max_inner {
             rows.truncate(max_inner);

@@ -11,6 +11,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **More editing keys:** redo, Alt+Y to swap in an earlier deletion, and ⌘ shortcuts on terminals that pass them on. See the [key bindings](docs/keybindings.md#editing).
 - **Edit a pasted block:** Ctrl+P opens it in a panel with the prompt's editing keys. Ctrl+P and Ctrl+N also step through prompt history.
 - **Prompt history across sessions:** ↑ and Ctrl+R also bring back prompts and commands sent from the same directory before. They are saved as plain text in files only you can read; the [guide](docs/guide.md#prompts) says how to forget them.
+- **Subagent limit:** `/settings` → **Subagents** → **Active at once** sets how many subagents a session may run at the same time.
 
 ### Changed
 
@@ -27,6 +28,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Running a command or switching sessions while a recalled prompt is shown no longer loses the draft behind it.
 - Enter right after Ctrl+V waits for the clipboard instead of sending without the paste. A paste right after a copy never brings back older text or lands in another session, and quitting ends a clipboard tool that hangs.
 - Subagent approvals show the full command or edit, and approvals without call details warn, preselect **No**, and reject on Enter.
+- A workflow with more agents than the subagent limit no longer fails as soon as it starts. It runs as many as the limit allows and the rest wait.
 
 ## [0.1.0] - 2026-12-23
 

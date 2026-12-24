@@ -156,6 +156,28 @@ def run(binary):
             assert re.search(r"defaultModel:", patch.read_text()), patch.read_text()
             tui.child.send(DOWN)
 
+            # The subagent limit: a typed number, a warning for many, a reset.
+            tui.child.send(ENTER)
+            tui.shows("Current: 8 at once · Default")
+            tui.child.send("150")
+            tui.shows("150 at once")
+            tui.shows("That is a lot at once")
+            snap(tui, "limit-warning")
+            tui.child.send("\x7f" * 3 + "24")
+            tui.wait(lambda: "24 at once" in tui.text() and "That is a lot" not in tui.text(), "a number without a warning")
+            snap(tui, "limit")
+            assert "maxActiveSubagents" not in patch.read_text(), patch.read_text()
+            tui.child.send(ENTER)
+            tui.shows("Updated Subagents · 24 at once · Custom")
+            snap(tui, "limit-saved")
+            assert re.search(r"maxActiveSubagents:\s*24\b", patch.read_text()), patch.read_text()
+            tui.child.send(ENTER)
+            tui.shows("Current: 24 at once · Custom")
+            tui.child.send("8" + ENTER)
+            tui.shows("Updated Subagents · 8 at once · Default")
+            assert "maxActiveSubagents" not in patch.read_text(), patch.read_text()
+            tui.child.send(DOWN)
+
             # API-key route: selector -> 300 ms -> persisted profile override.
             tui.child.send(ENTER)
             tui.shows("Current: 5,000 ms · Default")

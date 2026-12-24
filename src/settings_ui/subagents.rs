@@ -10,7 +10,8 @@ use crate::{
     dialog,
     display::{review_flat, safe_text},
     settings::{
-        ModelRoute, SettingsCall, SettingsError, SettingsReply, SubagentModels, SubagentOutcome,
+        ModelRoute, SettingId, SettingSource, SettingsCall, SettingsError, SettingsReply,
+        SubagentModels, SubagentOutcome,
     },
     theme,
     transcript::truncate,
@@ -521,10 +522,26 @@ impl SettingsUi {
         Step::Stay
     }
 
+    /// The number, and where it comes from unless that is Harness itself.
+    fn limit_summary(&self, id: SettingId) -> String {
+        let Some(entry) = self.entry(id) else {
+            return String::new();
+        };
+        match entry.source {
+            SettingSource::Default => entry.value.to_string(),
+            source => format!("{} · {}", entry.value, source.label()),
+        }
+    }
+
     pub(super) fn subagent_blocks(&self, room: usize) -> Vec<BrowserBlock> {
         let t = theme::get();
         let shown = self.visible_subagents();
-        if shown.is_empty() || !matches!(self.status, Status::Ready { .. }) {
+        let limit = self
+            .visible_ids()
+            .contains(&SettingId::ActiveSubagents)
+            .then(|| self.entry(SettingId::ActiveSubagents))
+            .flatten();
+        if (shown.is_empty() && limit.is_none()) || !matches!(self.status, Status::Ready { .. }) {
             return Vec::new();
         }
         let column = SubagentRow::ALL
@@ -534,12 +551,21 @@ impl SettingsUi {
             .unwrap_or(0)
             + 3;
         let mut blocks = vec![BrowserBlock::heading("Subagents")];
-        for (index, row) in shown.into_iter().enumerate() {
-            let selected = self.selected == Some(Row::Subagent(row));
-            let name = truncate(row.name(), room.saturating_sub(2));
+        let models = shown
+            .into_iter()
+            .map(|row| (Row::Subagent(row), row.name()));
+        let limit = limit.map(|entry| (Row::Setting(entry.id), Self::def(entry).name));
+        for (index, (row, name)) in models.chain(limit).enumerate() {
+            let selected = self.selected == Some(row);
+            let name = truncate(name, room.saturating_sub(2));
             let gap = column.saturating_sub(name.width());
             let left = room.saturating_sub(2 + name.width() + gap);
-            let value = truncate(&self.subagents.summary(row, left), left);
+            let value = match row {
+                Row::Subagent(row) => self.subagents.summary(row, left),
+                Row::Setting(id) => self.limit_summary(id),
+                Row::Own(_) => String::new(),
+            };
+            let value = truncate(&value, left);
             blocks.push(BrowserBlock {
                 selected,
                 row: Some(index),

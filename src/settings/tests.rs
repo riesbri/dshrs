@@ -24,17 +24,23 @@ fn setting_ids_and_presets_are_stable_and_unique() {
         assert_eq!(SettingId::from_wire(id.wire()), Some(id));
         let def = definition(id);
         assert_eq!(def.id, id);
-        assert_eq!(def.category, SettingCategory::Providers);
         assert!(!def.provider.is_empty());
         assert!(!def.short_provider.is_empty());
         assert!(def.short_provider.chars().count() <= def.provider.chars().count());
         assert!(!def.description.is_empty());
-        assert_eq!(def.presets, TIMEOUT_PRESETS);
+        let timeout = def.kind == ValueKind::Milliseconds;
+        assert_eq!(timeout, def.category == SettingCategory::Providers);
+        assert_eq!(timeout, def.presets == TIMEOUT_PRESETS);
+        assert!(
+            def.presets
+                .iter()
+                .all(|preset| def.kind.valid(preset.value as f64))
+        );
     }
     assert_eq!(
         TIMEOUT_PRESETS
             .iter()
-            .map(|preset| preset.ms)
+            .map(|preset| preset.value)
             .collect::<Vec<_>>(),
         [300, 500, 750, 1000, 2000]
     );
@@ -346,4 +352,24 @@ fn subagent_models_round_trip_and_malformed_ones_are_refused() {
     ] {
         assert!(reply(&call, &bad).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn active_subagents_are_whole_numbers_with_a_warning_for_many() {
+    let kind = definition(SettingId::ActiveSubagents).kind;
+    assert_eq!(kind.format(16.0), "16 at once");
+    for refused in [0.0, -1.0, 1.5, f64::NAN, f64::INFINITY] {
+        let item = view_json(SettingId::ActiveSubagents, refused, "user");
+        assert!(parse_view(&item).is_err(), "{refused}");
+    }
+    let mut item = view_json(SettingId::ActiveSubagents, 1.0, "user");
+    item["baseValue"] = json!(8);
+    assert_eq!(parse_view(&item).unwrap().value, 1.0);
+    item["baseValue"] = json!(8.5);
+    assert!(parse_view(&item).is_err());
+
+    assert_eq!(kind.warning(32.0), None);
+    assert!(kind.warning(33.0).is_some());
+    // A timeout of the same size is nothing to warn about.
+    assert_eq!(ValueKind::Milliseconds.warning(2000.0), None);
 }

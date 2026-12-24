@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { apply } from '../src/bridge/dshrs-bridge.mjs'
 
 const MAX_MS = 2147483647
@@ -327,7 +328,7 @@ test('describe distinguishes default, inherited, external overlay and unavailabl
   const noneSnapshot = await noneCall('settings/describe', {})
   assert.equal(noneSnapshot.capable, true)
   assert.deepEqual(noneSnapshot.settings, [])
-  assert.match(noneSnapshot.reason, /No reviewed DeepSeek settings are active/)
+  assert.match(noneSnapshot.reason, /No reviewed settings are active/)
 
   const missingEditor = await openBridge(t, harness({ missingConfigEditor: true }).services)
   const editorSnapshot = await missingEditor('settings/describe', {})
@@ -837,4 +838,113 @@ test('a save that can be neither finished nor taken back says so', async t => {
       error => /could not be undone/.test(error.message) && !error.message.includes(CANARIES[4]))
     assert.deepEqual((await read()).allowed, [FLASH])
   }
+})
+
+test('the subagent limit is offered without a provider and takes whole numbers only', async t => {
+  const mutations = []
+  let value = 8
+  const services = {
+    settings: {
+      describe: () => [{ ns: 'subagent', revision: 3, value: { maxActiveSubagents: value, maxDepth: 1 }, base: { maxActiveSubagents: 8, maxDepth: 1 }, user: value === 8 ? {} : { maxActiveSubagents: value } }],
+      async mutate(...args) { mutations.push(args); value = args[1][0].value ?? 8 },
+    },
+    llm: { listProviders: () => [], listConfigurableProviders: () => [] },
+  }
+  const call = await openBridge(t, services)
+  const id = 'subagent.maxActiveSubagents'
+  const [setting, ...rest] = (await call('settings/describe', {})).settings
+  assert.deepEqual(rest, [])
+  assert.equal(setting.id, id)
+  assert.equal(setting.value, 8)
+  assert.equal(JSON.stringify(setting).includes('maxDepth'), false)
+  for (const bad of [0, -1, 1.5, '16', null, 2 ** 53]) {
+    await assert.rejects(call('settings/update', { id, action: 'set', value: bad, revision: 3 }), /invalid setting value/)
+  }
+  assert.deepEqual(mutations, [])
+  const { outcome, setting: saved } = await call('settings/update', { id, action: 'set', value: 16, revision: 3 })
+  assert.deepEqual([outcome, saved.value, saved.source], ['updated', 16, 'user'])
+  assert.deepEqual(mutations, [['subagent', [{ op: 'set', path: ['maxActiveSubagents'], value: 16 }], 3]])
+})
+
+/** The parts of Harness's workflow engine and subagent service a run uses. */
+function workflows({ limit = 8, width = 0, running = 0, start, run } = {}) {
+  const state = { limit, running, attempts: 0 }
+  const subagents = {
+    capacityOf: () => ({ running: state.running, limit: state.limit }),
+    async startActivation(spec) {
+      state.attempts += 1
+      return start === undefined ? { childId: spec.label } : start(state, spec)
+    },
+  }
+  class Engine {
+    config = { maxConcurrentAgents: width }
+    start() { return run ?? { subagents, init: { limits: { maxConcurrentAgents: width === 0 ? 12 : width } } } }
+  }
+  const engine = new Engine()
+  const disposers = []
+  apply({
+    get: () => undefined, on() {}, effect() {},
+    inject(names, use) {
+      if (names.includes('workflowEngine')) use({ workflowEngine: engine, subagents, effect: run => disposers.push(run()) })
+    },
+  }, { socket: join(tmpdir(), 'dshrs-no-such.sock') })
+  const parent = (depth = 0) => ({ session: { header: { delegationDepth: depth } } })
+  return { engine, state, subagents, parent, dispose: () => disposers.forEach(run => run()) }
+}
+const widthOf = run => run.init.limits.maxConcurrentAgents
+
+test('a workflow is as wide as the subagent limit of the moment', () => {
+  const { engine, state, parent, dispose } = workflows()
+  const first = engine.start({ parent: parent() })
+  assert.equal(widthOf(first), 8)
+  state.limit = 40
+  assert.equal(widthOf(engine.start({ parent: parent() })), 40)
+  assert.equal(widthOf(first), 8, 'a run keeps the width it started with')
+  state.limit = 5000
+  assert.equal(widthOf(engine.start({ parent: parent() })), 120)
+  assert.equal(widthOf(workflows({ width: 3 }).engine.start({ parent: parent() })), 3, 'a width set in the profile stays')
+  dispose()
+  assert.equal(widthOf(engine.start({ parent: parent() })), 12, 'Harness has its own start back')
+})
+
+test('a workflow waits for a slot, also when another start takes it first', async () => {
+  const taken = Object.assign(new Error('limit'), { code: 'ACTIVATION_LIMIT_REACHED' })
+  const { engine, state, parent } = workflows({
+    limit: 2, running: 2, start: current => { if (current.attempts === 1) throw taken; return 'started' },
+  })
+  const run = engine.start({ parent: parent() })
+  let settled = false
+  const child = run.subagents.startActivation({ signal: new AbortController().signal }).finally(() => { settled = true })
+  await delay(300)
+  assert.deepEqual([settled, state.attempts], [false, 0], 'a full tree is not even asked')
+  state.running = 1
+  assert.equal(await child, 'started')
+  assert.equal(state.attempts, 2)
+})
+
+test('cancelling ends the wait, and other start errors are not retried', async () => {
+  const full = workflows({ limit: 1, running: 1 })
+  const cancel = new AbortController()
+  const waiting = full.engine.start({ parent: full.parent() }).subagents.startActivation({ signal: cancel.signal })
+  cancel.abort()
+  await assert.rejects(waiting, { name: 'AbortError' })
+  assert.equal(full.state.attempts, 0)
+
+  const broken = workflows({ start: () => { throw new Error('no such model') } })
+  const run = broken.engine.start({ parent: broken.parent() })
+  await assert.rejects(run.subagents.startActivation({}), /no such model/)
+  assert.equal(broken.state.attempts, 1)
+})
+
+test("a subagent's own workflow never waits, and an unknown engine is left alone", () => {
+  const { engine, subagents, parent } = workflows({ limit: 8, running: 5 })
+  const nested = engine.start({ parent: parent(1) })
+  assert.equal(widthOf(nested), 3)
+  assert.equal(nested.subagents, subagents)
+  assert.equal(widthOf(workflows({ limit: 2, running: 2 }).engine.start({ parent: parent(1) })), 1)
+
+  const unknown = Object.freeze({ result: 'another shape' })
+  assert.equal(workflows({ run: unknown }).engine.start({ parent: parent() }), unknown)
+  // Failing to read the limit must not fail a run that has already started.
+  assert.equal(widthOf(engine.start({ parent: undefined })), 12)
 })
