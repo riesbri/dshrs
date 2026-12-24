@@ -27,7 +27,7 @@ Timers are deadlines, computed each turn and passed to the wait. With none activ
 | --- | --- |
 | Activity shimmer, elapsed time and status-dot pulse (`view::render_at`) | something animated is visible and Harness is working |
 | New-session whale (24 fps) | the empty page is visible during the single breach; one final redraw clears the spray |
-| Time of a streaming thought or a running call (`App::next_second`) | it is in view and no dialog or decision is open |
+| Time of a streaming thought or a running call, each second (`App::next_second`) | its row is in view and wide enough to show it, and no dialog or decision is open |
 | Page glide or wheel burst (8 ms), token count catch-up (16 ms) | the view is still moving |
 | Work spinner (120 ms) and clocks (1 s) | the dashboard shows one |
 | Toasts and confirmations (`App::deadline`) | one is visible or pending |

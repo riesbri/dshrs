@@ -6,12 +6,12 @@ use crate::{
     live::{Live, LiveKind, LiveTool},
     transcript::{
         Cell, LIVE_LINE_LEAD, RenderedContent, Thinking, View, more_reasoning_rows,
-        reasoning_rows_indented, streaming_thought_row, streaming_thought_time,
+        reasoning_rows_indented, streaming_thought_row, streaming_thought_time, thought_shows_time,
     },
     transport::{Stream, Thought},
     wrap::RowCopy,
 };
-use std::time::Instant;
+use std::{ops::Range, time::Instant};
 
 /// Confirmed expansions waiting for their commit; streams rarely run more
 /// than a step or two ahead of the SDK, so overflow is a documented
@@ -266,21 +266,44 @@ impl App {
         self.live_tail = 2;
     }
 
-    /// When a time shown for running work changes next. As for every other
+    /// When a time shown for running work changes next, with the `page` rows
+    /// in view and the provisional ones after `committed`. As for every other
     /// animation, none does behind a dialog or while the user decides.
-    pub(crate) fn next_second(&self, now: Instant) -> Option<Instant> {
+    pub(crate) fn next_second(
+        &self,
+        now: Instant,
+        width: usize,
+        committed: usize,
+        page: Range<usize>,
+    ) -> Option<Instant> {
         if self.modal.is_some() || !self.interactions.is_empty() {
             return None;
         }
+        // The active run's live line ends the committed rows.
+        let live_line = committed.saturating_sub(1);
+        let expanded = self.live_thought_expanded;
         let thinking = self
             .live
             .as_ref()
-            .filter(|_| self.thinking == Thinking::Collapsed && !self.live_thought_expanded)
+            .filter(|live| {
+                let placement = self.live_thought_placement(self.transcript_view(), expanded);
+                let (row, lead) = match placement {
+                    LiveThoughtPlacement::Absorbed => (live_line, LIVE_LINE_LEAD),
+                    LiveThoughtPlacement::InRun => (committed, 4),
+                    LiveThoughtPlacement::Standalone => (committed + 1, 2),
+                };
+                self.thinking == Thinking::Collapsed
+                    && !expanded
+                    && !live.reasoning.trim().is_empty()
+                    && thought_shows_time(width.saturating_sub(lead))
+                    && page.contains(&row)
+            })
             .and_then(|live| live.thinking().next_second(now));
-        [thinking, self.transcript.next_second(now)]
-            .into_iter()
-            .flatten()
-            .min()
+        let running = self
+            .transcript
+            .next_second(now)
+            .filter(|_| page.contains(&live_line));
+        [thinking, running].into_iter().flatten().min()
     }
 
     /// Stops the time of calls that wait for the user's approval.

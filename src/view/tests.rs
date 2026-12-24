@@ -6958,6 +6958,16 @@ fn running_dots_pulse_by_colour_without_blink_or_cache_churn() {
     });
 }
 
+/// When the transcript page alone, without any pulse, asks to be drawn next.
+fn next_second(app: &mut App, width: u16, height: u16, now: Instant) -> Option<Instant> {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut next = None;
+    terminal
+        .draw(|frame| next = transcript(app, frame, frame.area(), now, None))
+        .unwrap();
+    next
+}
+
 /// Foreground colour of the first cell drawing `symbol`.
 fn colour_of(app: &mut App, symbol: &str, now: Instant) -> Option<ratatui::style::Color> {
     let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
@@ -9344,7 +9354,7 @@ fn a_thought_shows_its_time_where_there_is_room() {
         let frame = screen_at(&mut app, 80, 16, at(900));
         assert!(frame.contains("✻ one two"), "{frame}");
         // The frame that changes the seconds is asked for, and no text is.
-        assert_eq!(app.next_second(at(900)), Some(at(1000)));
+        assert_eq!(next_second(&mut app, 80, 16, at(900)), Some(at(1000)));
         let frame = screen_at(&mut app, 80, 16, at(12_000));
         assert!(frame.contains("✻ Thinking 12s · one two"), "{frame}");
         // A call's arguments are not thinking.
@@ -9354,7 +9364,7 @@ fn a_thought_shows_its_time_where_there_is_room() {
             bytes: 3,
         };
         app.apply_at(Update::Stream(tool), at(12_500));
-        assert_eq!(app.next_second(at(13_000)), None);
+        assert_eq!(next_second(&mut app, 80, 16, at(13_000)), None);
         app.apply_at(Update::Stream(Stream::Clear), at(20_000));
         app.apply_at(
             Update::Reasoning(Thought {
@@ -9371,6 +9381,31 @@ fn a_thought_shows_its_time_where_there_is_room() {
         // Too narrow for both: the text wins.
         let frame = screen_at(&mut app, 40, 16, at(20_000));
         assert!(frame.contains("✻ one two"), "{in_run}: {frame}");
+    }
+}
+
+#[test]
+fn a_time_that_is_not_shown_asks_for_no_frames() {
+    use crate::transport::Stream;
+    let t0 = Instant::now();
+    let at = |ms| t0 + Duration::from_millis(ms);
+    for in_run in [false, true] {
+        let mut app = if in_run { folded_run_app() } else { app() };
+        app.apply_at(Update::Stream(Stream::Start), t0);
+        app.apply_at(Update::Stream(Stream::Reasoning(" \n".into())), t0);
+        assert_eq!(next_second(&mut app, 80, 16, at(900)), None);
+        app.apply_at(Update::Stream(Stream::Reasoning("one".into())), t0);
+        assert_eq!(next_second(&mut app, 80, 16, at(900)), Some(at(1000)));
+        assert_eq!(next_second(&mut app, 40, 16, at(900)), None);
+        // It is on the last row: a page one row shorter shows it at the tail
+        // and not from the top.
+        let committed = app.transcript.height(77, app.transcript_view());
+        let rows = u16::try_from(committed + app.live_rows.lines.len()).unwrap();
+        let next = |app: &mut App| next_second(app, 80, rows - 1, at(900));
+        assert_eq!(next(&mut app), Some(at(1000)));
+        app.viewport.set_smooth(false);
+        app.viewport.top(at(900));
+        assert_eq!(next(&mut app), None);
     }
 }
 
@@ -9399,7 +9434,7 @@ fn a_running_call_shows_its_time_without_the_wait_for_an_approval() {
         }),
         at(6),
     );
-    assert_eq!(app.next_second(at(30)), None);
+    assert_eq!(next_second(&mut app, 60, 24, at(30)), None);
     app.apply_at(Update::ApprovalSettled { ticket: 1 }, at(60));
     shows(&mut app, 62, "⎿ make · 8s");
     // Finished: Harness's own record, also on the opened call.
@@ -9420,7 +9455,7 @@ fn a_running_call_shows_its_time_without_the_wait_for_an_approval() {
         at(63),
     );
     shows(&mut app, 90, "⎿ ✓ make · 9s");
-    assert_eq!(app.next_second(at(90)), None);
+    assert_eq!(next_second(&mut app, 60, 24, at(90)), None);
     app.display = Display::Detailed;
     shows(&mut app, 90, "❯ Bash make · 9s");
 }

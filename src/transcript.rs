@@ -6,6 +6,7 @@ mod tools;
 
 pub use cells::{
     more_reasoning_rows, reasoning_rows_indented, streaming_thought_row, streaming_thought_time,
+    thought_shows_time,
 };
 pub(crate) use runs::run_icon;
 use runs::{Hint, Kind, Summary, ToolFacts, kind, summary_row};

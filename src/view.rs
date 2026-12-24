@@ -511,10 +511,9 @@ fn transcript(
     // on the cloned page, so the phase never invalidates the render cache.
     // The provisional preparing row is laid out each frame but pulses the
     // same way, so the two sources share one pass.
-    // The times are on the run's last row or below it.
     let mut pulsing = app
-        .next_second(now)
-        .filter(|_| held.is_none() && top + page >= committed);
+        .next_second(now, width, committed, top..top + page)
+        .filter(|_| held.is_none());
     if let Some((bright, next)) = pulse {
         let style = t.pulse(bright);
         let live = app.live_rows.pulses.iter().filter_map(|pulse| {
