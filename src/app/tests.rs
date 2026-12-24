@@ -13917,7 +13917,7 @@ fn busy_new_and_resume_are_refused_without_effects() {
         app.toast.as_ref().unwrap().0.contains("before /new"),
         "busy /new is refused with a warning"
     );
-    assert_eq!(app.draft.text(), "", "the consumed command text is gone");
+    assert_eq!(app.draft.text(), "/new", "a refused command stays");
     clear(&mut app);
     type_text(&mut app, "/resume s0");
     assert_eq!(press(&mut app, KeyCode::Enter), None);
@@ -13925,6 +13925,9 @@ fn busy_new_and_resume_are_refused_without_effects() {
         app.toast.as_ref().unwrap().0.contains("before /resume"),
         "busy /resume is refused with a warning"
     );
+    assert_eq!(app.draft.text(), "/resume s0");
+    assert!(app.history.is_empty());
+    assert!(app.take_unsaved_prompts().is_empty());
     clear(&mut app);
     app.apply(Update::Running(false));
 

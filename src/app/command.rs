@@ -97,6 +97,26 @@ impl App {
             );
             return None;
         }
+        if self.busy() {
+            let refusal = match command {
+                Command::New => Some("Wait for the current turn before /new · draft kept"),
+                Command::Resume if !argument.is_empty() => {
+                    Some("Wait for the current turn before /resume · draft kept")
+                }
+                _ => None,
+            };
+            if let Some(refusal) = refusal {
+                self.notify(refusal, Tone::Warning);
+                return None;
+            }
+        }
+        if command == Command::Image && !self.image_slot_free() {
+            return None;
+        }
+        if command == Command::Reasoning && !argument.is_empty() && !self.model_selected() {
+            return None;
+        }
+        // From here on the command runs: history keeps it.
         self.drop_command(command);
         match command {
             Command::Find => self.open_find(&argument),
@@ -135,9 +155,6 @@ impl App {
                 self.viewport.follow_tail();
                 self.notify("Screen cleared · Harness keeps the session", Tone::Info);
             }
-            Command::New if self.busy() => {
-                self.notify("Wait for the current turn before /new", Tone::Warning)
-            }
             Command::New => {
                 self.begin_switch_to(None);
                 return Some(Effect::NewSession);
@@ -155,9 +172,6 @@ impl App {
             Command::Resume if argument.is_empty() => {
                 return self.open_sessions_picker();
             }
-            Command::Resume if self.busy() => {
-                self.notify("Wait for the current turn before /resume", Tone::Warning)
-            }
             Command::Resume => {
                 self.begin_switch_to(Some(&argument));
                 return Some(Effect::Resume(argument));
@@ -166,7 +180,6 @@ impl App {
                 self.cwd_pending = true;
                 return Some(Effect::Cd(argument));
             }
-            Command::Image if !self.image_slot_free() => {}
             Command::Image => return Some(Effect::Attach(argument)),
             Command::Attach => {
                 self.notify(format!("Attaching {argument}…"), Tone::Info);

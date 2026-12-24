@@ -261,15 +261,23 @@ impl App {
             .retain(|_, purpose| *purpose != InfoFor::ReasoningCycle);
     }
 
+    /// Whether there is a model to change; says so when there is not.
+    pub(super) fn model_selected(&mut self) -> bool {
+        let selected = self.info.model.contains('/');
+        if !selected {
+            self.notify("No model is selected yet", Tone::Warning);
+        }
+        selected
+    }
+
     pub(super) fn set_effort(&mut self, wanted: &str) -> Option<Effect> {
         // A model switch still in flight keeps its own status.
         let effort_change = self.model_change != ModelChange::Pending || self.effort_change;
         self.supersede_reasoning_cycle();
-        let route = self.info.model.clone();
-        if !route.contains('/') {
-            self.notify("No model is selected yet", Tone::Warning);
+        if !self.model_selected() {
             return None;
         }
+        let route = self.info.model.clone();
         let effort = (wanted != "default").then(|| wanted.to_owned());
         self.effort_change = effort_change;
         Some(Effect::Control(Control::SelectModel { route, effort }))

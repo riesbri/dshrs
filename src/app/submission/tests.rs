@@ -642,6 +642,29 @@ fn history_keeps_the_commands_dshrs_runs() {
 }
 
 #[test]
+fn refused_commands_stay_in_the_prompt_and_out_of_history() {
+    let mut app = app();
+    app.info.model = "unknown".into();
+    for _ in 0..attachments::MAX_IMAGES {
+        app.stage(Image {
+            name: "a.png".into(),
+            mime: "image/png",
+            bytes: 1,
+            data: Default::default(),
+            file: None,
+        });
+    }
+    for command in ["/image a.png", "/reasoning high"] {
+        type_text(&mut app, command);
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert_eq!(app.draft.text(), command);
+        app.draft.clear();
+    }
+    assert!(app.history.is_empty());
+    assert!(app.take_unsaved_prompts().is_empty());
+}
+
+#[test]
 fn a_command_over_a_history_entry_is_kept_and_the_draft_returns() {
     let mut app = app();
     say(&mut app, "sent");
