@@ -1,6 +1,6 @@
 # 0024: Prompt history across sessions
 
-**Status:** Accepted. An exception to [ADR 0001](0001-harness-ownership.md).
+**Status:** Accepted. The one exception to [ADR 0001](0001-harness-ownership.md)'s rule that dshrs keeps no second durable history: the prompts that ↑ recalls.
 
 ## Context
 
