@@ -58,9 +58,9 @@ Text with characters the prompt cannot show, such as terminal escapes, and text 
 
 | Key | Action |
 | --- | --- |
-| Esc | Interrupt the running turn or `/compact`. When idle, twice clears the prompt, which stays in history |
-| Ctrl+C | With text selected anywhere, copy it and nothing else. Otherwise, close the dialog or clear the prompt. On an empty prompt, interrupt the turn, or twice to quit |
-| Ctrl+D twice on an empty prompt | Quit |
+| Esc | Close the `/` or `@` menu, else interrupt the running turn or `/compact`. When idle, twice clears the prompt, which stays in history |
+| Ctrl+C | With text selected anywhere, copy it and nothing else. Otherwise each press takes one step back: close the dialog, interrupt the turn (the prompt stays), clear the prompt, then twice to quit |
+| Ctrl+D twice on an empty prompt | Quit. This ends a running turn, and dshrs says so first |
 | Ctrl+Z | Suspend to the shell; `fg` returns. A running turn continues |
 | Shift+Tab | Next reasoning effort |
 | Alt+G | Toggle plan mode |

@@ -135,7 +135,11 @@ impl App {
             }
             Update::SteerUnconfirmed { key, reason } => self.steer_unconfirmed(key, &reason),
             Update::SteerSyncLost(reason) => self.steer_sync_lost(&reason),
-            Update::TurnStarted => self.turn_started(),
+            Update::TurnStarted => {
+                // An interrupt stops one turn, not the queued one after it.
+                self.stopping = false;
+                self.turn_started();
+            }
             Update::TurnEnded { problem } => self.turn_ended(problem),
             Update::Reply(text) => self.reply_committed(text),
             Update::Reasoning(thought) => self.reasoning_committed(thought),
@@ -412,6 +416,7 @@ impl App {
     }
 
     pub(super) fn turn_ended(&mut self, problem: Option<String>) {
+        self.stopping = false;
         // The turn's runs are settled from this frame on; an
         // interrupted call with no result is unresolved, not running.
         self.transcript.set_live(false);
@@ -584,6 +589,8 @@ impl App {
     }
 
     pub(super) fn operation_failed(&mut self, message: &str) {
+        // It may be the interrupt that failed: let the user ask again.
+        self.stopping = false;
         if message.starts_with("Could not switch model") {
             // Effort-only failures report Stable, so release the latch
             // here instead of relying on Unconfirmed.

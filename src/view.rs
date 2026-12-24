@@ -882,6 +882,7 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
                         COMPACTING_SHORT.into()
                     }
                 }
+                _ if app.stopping => "Stopping…".into(),
                 // Preparing a call reads as `Working` here: the transcript
                 // names the call and its size, so the status row does not.
                 _ => working.map_or("Working", Verb::label).to_owned(),
@@ -902,7 +903,7 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
                 schedule(activity_clock_step_ms(elapsed));
             }
             detail(&mut spans, format_duration(elapsed_ms as u64));
-            if !has_nav && app.running && app.bridge {
+            if !has_nav && app.running && app.bridge && !app.stopping {
                 detail(&mut spans, "Esc interrupt".into());
             } else if !has_nav && app.cancellable_compaction().is_some() {
                 detail(&mut spans, "Esc cancel".into());

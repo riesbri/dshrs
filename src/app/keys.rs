@@ -547,7 +547,10 @@ impl App {
             return self.interaction_key(key);
         }
         if control && key.code == KeyCode::Char('c') {
-            return self.interrupt_key(now);
+            // A held key is one press: it must not go on to clear or quit.
+            return (key.kind == KeyEventKind::Press)
+                .then(|| self.interrupt_key(now))
+                .flatten();
         }
         self.quit_armed = None;
 
@@ -709,7 +712,8 @@ impl App {
         }
     }
 
-    /// Ctrl+C: closes what is open, then clears, interrupts or arms quitting.
+    /// Ctrl+C: closes what is open, else interrupts the turn, else clears the
+    /// draft, else quits on the second press.
     fn interrupt_key(&mut self, now: Instant) -> Option<Effect> {
         if matches!(self.modal, Some(Modal::Work(_))) {
             self.quit_armed = None;
@@ -719,22 +723,46 @@ impl App {
             self.quit_armed = None;
             return None;
         }
+        if self.running && self.bridge && !self.stopping {
+            return self.interrupt();
+        }
         if !self.draft.is_empty() {
             self.clear_draft();
             return None;
         }
-        if self.running && self.bridge {
-            self.notify("Interrupt requested", Tone::Warning);
-            return Some(Effect::Interrupt);
-        }
         if self.cancellable_compaction().is_some() {
             return self.cancel_compaction();
         }
-        if self.quit_armed.take().is_some() {
+        self.quit_key("ctrl+c", now)
+    }
+
+    /// Stops the running turn. Asking twice changes nothing, and could hit the
+    /// queued turn that starts next.
+    fn interrupt(&mut self) -> Option<Effect> {
+        if self.stopping {
+            self.notify("Still stopping", Tone::Info);
+            return None;
+        }
+        self.stopping = true;
+        self.quit_armed = None;
+        self.notify("Interrupt requested", Tone::Warning);
+        Some(Effect::Interrupt)
+    }
+
+    /// Quits on the second press, after saying what that would end.
+    pub(super) fn quit_key(&mut self, key: &str, now: Instant) -> Option<Effect> {
+        if self.quit_armed.take().is_some_and(|at| now < at + TOAST) {
             return Some(Effect::Quit);
         }
-        self.quit_armed = Some(Instant::now());
-        self.notify("Press ctrl+c again to quit", Tone::Warning);
+        self.quit_armed = Some(now);
+        let hint = if self.stopping {
+            format!("Still stopping · press {key} again to quit")
+        } else if self.running {
+            format!("A turn is running · press {key} again to quit")
+        } else {
+            format!("Press {key} again to quit")
+        };
+        self.notify(hint, Tone::Warning);
         None
     }
 
@@ -865,16 +893,16 @@ impl App {
             {
                 return self.cancel_sign_in(active.id);
             }
+            // Esc closes the slash menu together with the command that opened it.
+            KeyCode::Esc if !self.suggestions().is_empty() => self.close_command(),
             KeyCode::Esc if self.running && self.bridge => {
-                self.notify("Interrupt requested", Tone::Warning);
-                return Some(Effect::Interrupt);
+                // The repeats of a press that closed something stop nothing.
+                return (key.kind == KeyEventKind::Press)
+                    .then(|| self.interrupt())
+                    .flatten();
             }
             KeyCode::Esc if self.cancellable_compaction().is_some() => {
                 return self.cancel_compaction();
-            }
-            // Esc closes the slash menu together with the command that opened it.
-            KeyCode::Esc if !self.suggestions().is_empty() => {
-                self.close_command();
             }
             KeyCode::Esc if self.draft.is_empty() => {}
             KeyCode::Esc if clear_armed && key.kind == KeyEventKind::Press => self.clear_draft(),

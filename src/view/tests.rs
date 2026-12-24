@@ -3014,6 +3014,11 @@ fn interrupt_cue_yields_to_the_way_back_while_browsing() {
     let now = Instant::now();
     let tail = screen_at(&mut app, 60, 16, now);
     assert!(tail.contains("Esc interrupt"), "{tail}");
+    app.stopping = true;
+    let stopping = screen_at(&mut app, 60, 16, now);
+    assert!(stopping.contains("Stopping…"), "{stopping}");
+    assert!(!stopping.contains("Esc interrupt"), "{stopping}");
+    app.stopping = false;
 
     key_at(&mut app, KeyCode::PageUp, now);
     let browsing = screen_at(&mut app, 60, 16, now + GLIDE);

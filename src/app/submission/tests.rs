@@ -680,3 +680,93 @@ fn a_command_over_a_history_entry_is_kept_and_the_draft_returns() {
     press(&mut app, KeyCode::Down);
     assert_eq!(app.draft.text(), "draft");
 }
+
+/// A turn is running and can be interrupted.
+fn turn() -> App {
+    let mut app = app();
+    app.apply(Update::Bridge(true));
+    app.apply(Update::Running(true));
+    app.apply(Update::TurnStarted);
+    app
+}
+
+fn toast(app: &App) -> &str {
+    &app.toast.as_ref().unwrap().0
+}
+
+#[test]
+fn ctrl_c_steps_back_from_a_turn_to_the_draft_to_quitting() {
+    let mut app = turn();
+    type_text(&mut app, "draft");
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Interrupt));
+    assert_eq!(app.draft.text(), "draft", "stopping keeps the draft");
+    // The turn hangs: the next presses still lead out.
+    assert_eq!(control(&mut app, 'c'), None);
+    assert!(app.draft.is_empty());
+    assert_eq!(control(&mut app, 'c'), None);
+    assert_eq!(toast(&app), "Still stopping · press ctrl+c again to quit");
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Quit));
+}
+
+#[test]
+fn a_turn_is_interrupted_once_until_it_ends_or_the_interrupt_fails() {
+    let ends: [fn() -> Update; 5] = [
+        || Update::TurnEnded { problem: None },
+        || Update::TurnStarted,
+        || Update::Settled { error: None },
+        || Update::Failed("Interrupt not confirmed: timed out.".into()),
+        || Update::Bridge(true),
+    ];
+    for (index, end) in ends.iter().enumerate() {
+        let mut app = turn();
+        assert_eq!(press(&mut app, KeyCode::Esc), Some(Effect::Interrupt));
+        assert_eq!(press(&mut app, KeyCode::Esc), None);
+        assert_eq!(toast(&app), "Still stopping");
+        app.apply(end());
+        assert_eq!(app.stopping, index == 4, "{index}");
+        app.apply(Update::Running(true));
+        let again = (index != 4).then_some(Effect::Interrupt);
+        assert_eq!(press(&mut app, KeyCode::Esc), again, "{index}");
+    }
+}
+
+#[test]
+fn escape_closes_the_slash_menu_before_it_interrupts() {
+    let mut app = turn();
+    type_text(&mut app, "/st");
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert!(app.draft.is_empty());
+    let held = KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Repeat);
+    assert_eq!(app.key(held), None, "holding it goes no further");
+    assert_eq!(press(&mut app, KeyCode::Esc), Some(Effect::Interrupt));
+}
+
+#[test]
+fn a_held_ctrl_c_is_one_press() {
+    let held = KeyEvent::new_with_kind(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+        KeyEventKind::Repeat,
+    );
+    let mut app = turn();
+    type_text(&mut app, "draft");
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Interrupt));
+    assert_eq!(app.key(held), None);
+    assert_eq!(app.draft.text(), "draft");
+    app.apply(Update::Settled { error: None });
+    app.draft.clear();
+    assert_eq!(control(&mut app, 'c'), None);
+    assert_eq!(app.key(held), None);
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Quit));
+}
+
+#[test]
+fn quitting_says_that_a_turn_is_running() {
+    let mut app = turn();
+    assert_eq!(control(&mut app, 'd'), None);
+    assert_eq!(
+        toast(&app),
+        "A turn is running · press ctrl+d again to quit"
+    );
+    assert_eq!(control(&mut app, 'd'), Some(Effect::Quit));
+}

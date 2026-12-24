@@ -173,6 +173,7 @@ impl App {
             self.finished = None;
         }
         if !running {
+            self.stopping = false;
             // An idle session has no live turn. A running status on its own
             // does not make the previous turn live again: only `TurnStarted`
             // does that.

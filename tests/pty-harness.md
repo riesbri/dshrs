@@ -24,7 +24,7 @@ Every case also checks that the terminal is restored and that Harness is gone.
 | Case | What it verifies |
 | --- | --- |
 | `missing-resume` | A failed `--resume` sends nothing until `/new` |
-| `resume-interrupt` | Resume restores the earlier reply once; Esc interrupts a streaming turn and the next prompt works in the same session |
+| `resume-interrupt` | Resume restores the earlier reply once; Esc interrupts a streaming turn, Ctrl+C another without losing the draft, and the next prompt works in the same session |
 | `compact-cancel` | Esc cancels a running `/compact` without touching the history |
 | `compact-manual` | A failed `/compact` reports one error, and a later one succeeds. A draft typed meanwhile is kept and sent afterwards |
 | `compact-auto` | Harness compacts inside a turn under context pressure, once, and the turn completes |

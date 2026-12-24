@@ -109,11 +109,12 @@ fn the_next_ctrl_c_has_its_usual_meaning() {
     app.draft.set("alpha beta");
     select(&mut app, "beta");
     control(&mut app, 'c');
-    assert_eq!(control(&mut app, 'c'), None);
-    assert!(app.draft.is_empty(), "it clears the prompt");
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Interrupt));
     select(&mut app, "transcriptword");
     assert_eq!(control(&mut app, 'c'), copy("transcriptword"));
-    assert_eq!(control(&mut app, 'c'), Some(Effect::Interrupt));
+    assert_eq!(app.draft.text(), "alpha beta");
+    assert_eq!(control(&mut app, 'c'), None);
+    assert!(app.draft.is_empty(), "it clears the prompt");
 }
 
 #[test]
@@ -145,8 +146,7 @@ fn holding_ctrl_c_after_a_copy_never_clears_or_interrupts() {
         assert_eq!(app.key(held), None);
     }
     assert_eq!(app.draft.text(), "alpha beta");
-    control(&mut app, 'c');
-    assert!(app.draft.is_empty());
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Interrupt));
 }
 
 #[test]

@@ -53,7 +53,7 @@ Enter **steers**: Harness adds your message to the running turn at its next step
 
 A steer or queued prompt stays above the composer until Harness takes it. ↑ on the first line brings waiting text prompts back for editing, and `/queue clear` withdraws the queued ones.
 
-Esc interrupts the turn. `/compact` shortens the context, `/plan` enters plan mode, and `/goal <objective>` sets a goal; these are Harness's own commands.
+Esc or Ctrl+C interrupts the turn and keeps what you have typed. Queued prompts stay queued. If the turn does not stop, Ctrl+C twice more quits. `/compact` shortens the context, `/plan` enters plan mode, and `/goal <objective>` sets a goal; these are Harness's own commands.
 
 ## Permissions
 
