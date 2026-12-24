@@ -87,7 +87,7 @@ impl App {
             .flatten()
     }
 
-    fn composer_focused(&self) -> bool {
+    pub(super) fn composer_focused(&self) -> bool {
         self.modal.is_none() && self.interactions.is_empty() && self.find.is_none()
     }
 

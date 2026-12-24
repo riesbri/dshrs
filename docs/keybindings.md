@@ -38,7 +38,7 @@ Press `?` on an empty prompt for a short version.
 
 A word is a run of letters and digits, so `src/utils/foo.ts` is four; a collapsed paste is one word. Ctrl+Shift+Z needs a terminal with the Kitty keyboard protocol; others send Ctrl+Z, which suspends.
 
-On macOS, terminals that pass ⌘ on also get ⌘← / ⌘→ (start or end of the line), ⌘Backspace (delete to the start), ⌘Z (undo) and ⌘⇧Z (redo). Other ⌘ keys do nothing.
+On macOS, terminals that pass ⌘ on also get ⌘← / ⌘→ (start or end of the line), ⌘Backspace (delete to the start), ⌘Z (undo) and ⌘⇧Z (redo), and ⌘X and ⌘C on selected text. Other ⌘ keys do nothing, and in dialogs, approvals and find only ⌘C does.
 
 ### Pasted text
 

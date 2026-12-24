@@ -351,7 +351,7 @@ impl App {
         if let Some(effect) = self.copy_key(key) {
             return effect;
         }
-        if key.code == KeyCode::Esc
+        if (key.code == KeyCode::Esc && !key.modifiers.intersects(COMMAND))
             || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
         {
             self.voice_cancel();
@@ -426,6 +426,14 @@ impl App {
             return None;
         }
 
+        // Command chords edit the prompt and the paste panel. Anywhere else
+        // they do nothing, and Cmd+Esc is never Esc.
+        let command = key.modifiers.intersects(COMMAND);
+        let edits = self.composer_focused() || self.focused_paste_editor().is_some();
+        if command && (!edits || key.code == KeyCode::Esc) {
+            return None;
+        }
+
         self.kills.before(key);
         self.reset_word_clicks();
         self.mouse.rest();
@@ -490,17 +498,11 @@ impl App {
                 return None;
             }
         }
-        if key.modifiers.intersects(COMMAND) && key.code != KeyCode::Esc {
-            if self.modal.is_none() && self.interactions.is_empty() && self.find.is_none() {
-                self.quit_armed = None;
-                self.composer_selection.follow_caret();
-                self.edit_draft(key);
-                return None;
-            }
-            // A Command chord never types its letter into a field either.
-            if matches!(key.code, KeyCode::Char(_)) {
-                return None;
-            }
+        if command {
+            self.quit_armed = None;
+            self.composer_selection.follow_caret();
+            self.edit_draft(key);
+            return None;
         }
         // Local find owns typing while its bar is open, unless a dialog,
         // interaction or held selection already owns the keyboard.

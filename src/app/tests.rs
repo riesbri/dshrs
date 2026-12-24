@@ -16771,14 +16771,71 @@ fn command_chords_edit_or_do_nothing_but_never_type() {
     control(&mut app, 'y');
     assert_eq!(app.draft.text(), ">one two<");
 
-    // Nor into a dialog or the find bar.
-    control(&mut app, 'r');
-    command(&mut app, KeyCode::Char('v'), none);
-    assert!(matches!(&app.modal, Some(Modal::History { query, .. }) if query.is_empty()));
+    command(&mut app, KeyCode::Esc, none);
     press(&mut app, KeyCode::Esc);
+    command(&mut app, KeyCode::Esc, none);
+    assert_eq!(app.draft.text(), ">one two<");
+}
+
+#[test]
+fn command_chords_do_nothing_in_dialogs_find_and_approvals() {
+    let keys = [
+        KeyCode::Char('v'),
+        KeyCode::Backspace,
+        KeyCode::Delete,
+        KeyCode::Left,
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::Enter,
+        KeyCode::Esc,
+    ];
+    let none = KeyModifiers::NONE;
+    let mut app = app();
+    app.bridge = true;
+    app.apply(Update::Running(true));
+
+    control(&mut app, 'r');
+    type_text(&mut app, "ab");
+    for key in keys {
+        command(&mut app, key, none);
+    }
+    let Some(Modal::History { query, .. }) = &app.modal else {
+        panic!("the dialog closed");
+    };
+    assert_eq!((query.text(), query.search_window(9).1), ("ab", 2));
+    press(&mut app, KeyCode::Esc);
+
     control(&mut app, 'f');
-    command(&mut app, KeyCode::Char('v'), none);
-    assert!(app.find.as_ref().unwrap().query.is_empty());
+    type_text(&mut app, "ab");
+    for key in keys {
+        command(&mut app, key, none);
+    }
+    let query = &app.find.as_ref().expect("find stays open").query;
+    assert_eq!((query.text(), query.search_window(9).1), ("ab", 2));
+    press(&mut app, KeyCode::Esc);
+
+    app.paste("a\nb\nc\nd");
+    control(&mut app, 'p');
+    command(&mut app, KeyCode::Esc, none);
+    assert!(app.paste_editor.is_some(), "Cmd+Esc is not Esc");
+    command(&mut app, KeyCode::Right, none);
+    press(&mut app, KeyCode::Char('!'));
+    assert_eq!(app.paste_editor.as_ref().unwrap().text(), "a!\nb\nc\nd");
+    press(&mut app, KeyCode::Esc);
+
+    app.apply(Update::Approval(crate::transport::Approval {
+        ticket: 1,
+        tool: "fixture-write".into(),
+        call: None,
+        reason: None,
+        child_session: None,
+    }));
+    assert!(app.approval_input_idle());
+    for key in keys {
+        command(&mut app, key, none);
+    }
+    assert!(app.approval_active());
+    assert!(press(&mut app, KeyCode::Enter).is_some(), "still on Yes");
 }
 
 /// With the Kitty protocol, Ctrl and Alt are keys of their own.
