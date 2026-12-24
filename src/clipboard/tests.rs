@@ -216,3 +216,27 @@ fn a_read_nobody_waits_for_ends_with_its_tool_and_files() {
     }
     let _ = fs::remove_dir_all(note().parent().unwrap());
 }
+
+#[test]
+fn linux_uses_the_tool_that_is_there() {
+    let pick = |set: &'static [&str], installed: &'static [&str]| {
+        linux_tool(
+            "wl-copy",
+            |name| set.contains(&name),
+            |name| installed.contains(&name),
+        )
+    };
+    let both = &["WAYLAND_DISPLAY", "DISPLAY"];
+    assert_eq!(pick(both, &["wl-copy", "xclip"]), Some("wl-copy"));
+    assert_eq!(pick(both, &["xclip"]), Some("xclip"));
+    assert_eq!(pick(both, &[]), Some("wl-copy"));
+    assert_eq!(pick(&["WAYLAND_DISPLAY"], &["xclip"]), Some("wl-copy"));
+    assert_eq!(pick(&["DISPLAY"], &["wl-copy"]), Some("xclip"));
+    assert_eq!(pick(&[], &["wl-copy", "xclip"]), None);
+}
+
+#[test]
+fn a_program_is_found_only_if_it_can_run() {
+    assert!(on_path("sh"));
+    assert!(!on_path("no-such-clipboard-tool"));
+}

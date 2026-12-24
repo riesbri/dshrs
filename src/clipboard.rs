@@ -6,7 +6,7 @@ use crate::{composer, external::Scratch, wake::Waker};
 use std::{
     env, fs, io,
     io::{Read, Write},
-    os::unix::process::CommandExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -340,25 +340,54 @@ fn remote() -> bool {
         .any(|name| env::var_os(name).is_some())
 }
 
+/// Which of the Wayland tool `native` and `xclip` can reach the clipboard here.
+/// Without the Wayland one, X11 programs still share it through XWayland. When
+/// neither is installed, the one to install is named. `None` without a display.
+fn linux_tool(
+    native: &'static str,
+    set: impl Fn(&str) -> bool,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let x11 = set("DISPLAY");
+    if set("WAYLAND_DISPLAY") && (installed(native) || !x11 || !installed("xclip")) {
+        Some(native)
+    } else {
+        x11.then_some("xclip")
+    }
+}
+
+fn wayland(native: &'static str) -> Option<bool> {
+    let set = |name: &str| env::var_os(name).is_some_and(|value| !value.is_empty());
+    linux_tool(native, set, on_path).map(|tool| tool == native)
+}
+
+/// Whether running `name` would find a program.
+fn on_path(name: &str) -> bool {
+    env::var_os("PATH").is_some_and(|path| {
+        env::split_paths(&path).any(|directory| {
+            fs::metadata(directory.join(name))
+                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        })
+    })
+}
+
 /// The tool that sets this machine's clipboard, if its user is here.
 fn copy_command() -> Option<fn() -> Command> {
     if remote() {
         None
     } else if cfg!(target_os = "macos") {
         Some(|| utf8("pbcopy", &[]))
-    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
+    } else if wayland("wl-copy")? {
         Some(|| utf8("wl-copy", &["--type", "text/plain;charset=utf-8"]))
-    } else if env::var_os("DISPLAY").is_some() {
-        Some(|| utf8("xclip", &["-selection", "clipboard", "-in"]))
     } else {
-        None
+        Some(|| utf8("xclip", &["-selection", "clipboard", "-in"]))
     }
 }
 
 fn text_command() -> Command {
     if cfg!(target_os = "macos") {
         utf8("pbpaste", &["-Prefer", "txt"])
-    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
+    } else if wayland("wl-paste") == Some(true) {
         utf8("wl-paste", &["--no-newline", "--type", "text"])
     } else {
         utf8(
@@ -403,7 +432,7 @@ fn image_command(path: &Path) -> io::Result<Command> {
 
 #[cfg(not(target_os = "macos"))]
 fn image_command(path: &Path) -> io::Result<Command> {
-    let mut command = if env::var_os("WAYLAND_DISPLAY").is_some() {
+    let mut command = if wayland("wl-paste") == Some(true) {
         let mut command = Command::new("wl-paste");
         command.args(["--type", "image/png"]);
         command
