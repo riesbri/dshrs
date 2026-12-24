@@ -2155,11 +2155,17 @@ fn thinking_full_wraps_and_survives_mode_changes_and_commit() {
         }
         thinking_command(&mut app, "collapsed");
         let collapsed = screen(&mut app, 80, 24);
-        assert!(
-            collapsed.contains("✻ first thought with enough words to wrap …"),
-            "{collapsed}"
-        );
-        assert!(!collapsed.contains("last thought"), "{collapsed}");
+        // One row: the latest while it streams, the first once committed.
+        let (shown, folded) = if committed {
+            (
+                "✻ first thought with enough words to wrap …",
+                "last thought",
+            )
+        } else {
+            ("✻ last thought", "first thought")
+        };
+        assert!(collapsed.contains(shown), "{collapsed}");
+        assert!(!collapsed.contains(folded), "{collapsed}");
         thinking_command(&mut app, "full");
     }
 }
@@ -2193,9 +2199,8 @@ fn ctrl_o_toggles_detailed_tools_without_touching_reasoning() {
             assert_eq!(app.display == Display::Detailed, detailed);
             assert_eq!(app.thinking, Thinking::Collapsed);
             let text = screen(&mut app, 80, 24);
-            assert!(text.contains("✻ first thought"), "{text}");
             // Reasoning stays collapsed in both views.
-            assert!(!text.contains("last thought"), "{text}");
+            assert!(text.contains("✻ last thought"), "{text}");
             assert_eq!(text.contains("TOOL DETAILS"), detailed, "{text}");
         }
     }
@@ -5822,10 +5827,12 @@ fn a_streaming_thought_expands_by_its_marker_and_stays_expanded_when_committed()
     )));
     let t = Instant::now();
     let frame = screen(&mut app, 60, 20);
-    assert!(frame.contains("✻ first thought …"), "{frame}");
+    assert!(frame.contains("✻ second thought"), "{frame}");
+    assert!(!frame.contains("first thought"), "{frame}");
     let (x, y) = text_position(&frame, "✻");
     assert_eq!(click(&mut app, x, y, t), None);
     let frame = screen(&mut app, 60, 20);
+    assert!(frame.contains("✻ first thought"), "{frame}");
     assert!(frame.contains("second thought"), "{frame}");
     assert_eq!(app.thinking, Thinking::Collapsed);
     // Commit: the same thought stays expanded, now as a committed cell.
@@ -5843,7 +5850,7 @@ fn a_streaming_thought_expands_by_its_marker_and_stays_expanded_when_committed()
     // A new stream starts collapsed.
     app.apply(Update::Stream(Stream::Start));
     app.apply(Update::Stream(Stream::Reasoning(
-        "next\nhidden part".into(),
+        "hidden part\nnext".into(),
     )));
     assert!(!screen(&mut app, 60, 20).contains("hidden part"));
 }
@@ -5894,13 +5901,13 @@ fn a_click_whose_stream_ends_before_release_releases_the_hold() {
     // made on the previous one.
     streaming_thought(&mut app, "second\nnew details");
     let frame = screen(&mut app, 60, 20);
-    let (x, y) = text_position(&frame, "✻ second");
+    let (x, y) = text_position(&frame, "✻ new details");
     let t = t + Duration::from_secs(1);
     assert!(app.mouse_down_at(x, y, t));
     streaming_thought(&mut app, "third\nnewest details");
     assert_eq!(app.mouse_up_at(x, y, t), None);
     assert!(!app.selection.active());
-    assert!(!screen(&mut app, 60, 20).contains("newest details"));
+    assert!(!screen(&mut app, 60, 20).contains("third"));
 }
 
 #[test]
@@ -5941,7 +5948,7 @@ fn expanding_a_long_streaming_thought_keeps_its_marker_in_view() {
         .collect();
     streaming_thought(&mut app, &text.join("\n"));
     let frame = screen(&mut app, 60, 20);
-    let (x, y) = text_position(&frame, "✻ start");
+    let (x, y) = text_position(&frame, "✻ reasoning line 40");
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let frame = screen(&mut app, 60, 20);
     assert_eq!(text_position(&frame, "✻ start"), (x, y), "{frame}");
@@ -6014,13 +6021,13 @@ fn a_marker_drawn_for_a_replaced_stream_does_not_expand_its_successor() {
     let mut app = app();
     streaming_thought(&mut app, "alpha\nalpha details");
     let frame = screen(&mut app, 60, 20);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     // A new stream arrives, not drawn yet; the old marker is on screen.
     streaming_thought(&mut app, "beta\nbeta details");
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     assert!(!app.selection.active());
     let frame = screen(&mut app, 60, 20);
-    assert!(!frame.contains("beta details"), "{frame}");
+    assert!(frame.contains("✻ beta details"), "{frame}");
 }
 
 #[test]
@@ -6032,7 +6039,7 @@ fn identical_reasoning_of_an_older_step_does_not_take_the_expansion() {
     // Step B starts with identical reasoning; only B is expanded.
     streaming_thought(&mut app, text);
     let frame = screen(&mut app, 60, 20);
-    let (x, y) = text_position(&frame, "✻ same plan");
+    let (x, y) = text_position(&frame, "✻ same details");
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     // A's delayed commit: the transport does not end B for it.
     app.apply(Update::Stream(Stream::Commit(5)));
@@ -6062,9 +6069,9 @@ fn an_expansion_ends_with_an_abandoned_attempt_or_a_session() {
     let expand = |app: &mut App| {
         streaming_thought(app, text);
         let frame = screen(app, 60, 20);
-        let (x, y) = text_position(&frame, "✻ retry plan");
+        let (x, y) = text_position(&frame, "✻ retry details");
         assert_eq!(click(app, x, y, Instant::now()), None);
-        assert!(screen(app, 60, 20).contains("retry details"));
+        assert!(screen(app, 60, 20).contains("✻ retry plan"));
     };
     // Abandoned, then a collapsed retry with the same text commits.
     let mut app = app();
@@ -6217,11 +6224,16 @@ fn a_streaming_thought_does_not_reflow_the_active_run() {
     app.apply(Update::Stream(Stream::Start));
     app.apply(Update::Stream(Stream::Reasoning("next step\nmore".into())));
     let streaming = screen(&mut app, 60, 16);
-    assert!(streaming.contains("⎿ ✻ next step"), "{streaming}");
-    assert_eq!(streaming.matches("next step").count(), 1, "{streaming}");
-    // The thought commits into the run: the transcript does not change
-    // (only the status verb moves on from "Thinking").
-    let transcript = |text: &str| text.lines().take(10).map(str::to_owned).collect::<Vec<_>>();
+    assert!(streaming.contains("⎿ ✻ more"), "{streaming}");
+    assert!(!streaming.contains("next step"), "{streaming}");
+    // The thought commits into the run: no row moves, and the live line now
+    // names the thought by its first line.
+    let transcript = |text: &str| {
+        text.lines()
+            .take(10)
+            .map(|row| row.replace("✻ more", "✻ next step"))
+            .collect::<Vec<_>>()
+    };
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Stream(Stream::Commit(4)));
     app.apply(Update::Reasoning("next step\nmore".into()));
@@ -6270,6 +6282,13 @@ fn commit_thought(app: &mut App, text: &str) {
 fn streaming_thoughts_stay_in_place_in_every_display_mode() {
     use crate::transport::Stream;
     const THOUGHT: &str = "next step\nmore detail";
+    // A collapsed thought streams its latest row and commits as its first
+    // line, on the same row.
+    let as_committed = |rows: &[String], more: &str| {
+        rows.iter()
+            .map(|row| row.replace("✻ more detail", &format!("✻ next step{more}")))
+            .collect::<Vec<_>>()
+    };
 
     // Normal and Focus folded, default collapsed: absorbed into the hint
     // with zero transcript change on commit.
@@ -6280,11 +6299,11 @@ fn streaming_thoughts_stay_in_place_in_every_display_mode() {
         app.apply(Update::Stream(Stream::Reasoning(THOUGHT.into())));
         let before = transcript_above_status(&mut app, 60, 16);
         let text = before.join("\n");
-        assert!(text.contains("  ⎿ ✻ next step"), "{display:?}: {text}");
-        assert!(!text.contains("more detail"), "{display:?}: {text}");
+        assert!(text.contains("  ⎿ ✻ more detail"), "{display:?}: {text}");
+        assert!(!text.contains("next step"), "{display:?}: {text}");
         commit_thought(&mut app, THOUGHT);
         let after = transcript_above_status(&mut app, 60, 16);
-        assert_eq!(before, after, "{display:?}");
+        assert_eq!(as_committed(&before, ""), after, "{display:?}");
     }
 
     // Detailed opens the run: the thought renders in place as its member
@@ -6296,13 +6315,13 @@ fn streaming_thoughts_stay_in_place_in_every_display_mode() {
     let before = transcript_above_status(&mut app, 60, 16);
     let text = before.join("\n");
     assert!(
-        !text.contains("⎿ ✻") && text.contains("  ✻ next step …"),
+        !text.contains("⎿ ✻") && text.contains("  ✻ more detail"),
         "{text}"
     );
-    assert!(!text.contains("more detail"), "{text}");
+    assert!(!text.contains("next step"), "{text}");
     commit_thought(&mut app, THOUGHT);
     let after = transcript_above_status(&mut app, 60, 16);
-    assert_eq!(before, after);
+    assert_eq!(as_committed(&before, " …"), after);
 
     // Manually opened run in Normal behaves the same way.
     let mut app = folded_run_app();
@@ -6314,12 +6333,12 @@ fn streaming_thoughts_stay_in_place_in_every_display_mode() {
     let before = transcript_above_status(&mut app, 60, 16);
     let text = before.join("\n");
     assert!(
-        !text.contains("⎿ ✻") && text.contains("  ✻ next step …"),
+        !text.contains("⎿ ✻") && text.contains("  ✻ more detail"),
         "{text}"
     );
     commit_thought(&mut app, THOUGHT);
     assert_eq!(
-        before,
+        as_committed(&before, " …"),
         transcript_above_status(&mut app, 60, 16),
         "opened run commit reflowed"
     );
@@ -6351,10 +6370,11 @@ fn clicking_the_absorbed_thought_marker_expands_the_stream_not_the_run() {
         "next step\nmore detail".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ next step");
+    let (x, y) = text_position(&frame, "✻ more detail");
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let expanded = screen(&mut app, 60, 18);
-    assert!(expanded.contains("more detail"), "{expanded}");
+    assert!(expanded.contains("✻ next step"), "{expanded}");
+    assert!(expanded.contains("    more detail"), "{expanded}");
     // The marker expanded the thought, not the folded run's call row.
     assert!(!expanded.contains("Bash make"), "{expanded}");
     // Its commit keeps the expansion (confirmed sequence).
@@ -6373,15 +6393,14 @@ fn clicking_the_absorbed_thought_marker_expands_the_stream_not_the_run() {
         "alpha\nalpha details".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     app.apply(Update::Stream(Stream::Start));
     app.apply(Update::Stream(Stream::Reasoning(
         "beta\nbeta details".into(),
     )));
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let frame = screen(&mut app, 60, 18);
-    assert!(!frame.contains("beta details"), "{frame}");
-    assert!(frame.contains("⎿ ✻ beta"), "{frame}");
+    assert!(frame.contains("⎿ ✻ beta details"), "{frame}");
 }
 
 #[test]
@@ -6396,7 +6415,7 @@ fn absorbed_hint_marker_after_commit_or_a_new_stream_does_not_expand_the_wrong_s
         "alpha\nalpha details".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Stream(Stream::Commit(1)));
     app.apply(Update::Reasoning("alpha\nalpha details".into()));
@@ -6415,15 +6434,14 @@ fn absorbed_hint_marker_after_commit_or_a_new_stream_does_not_expand_the_wrong_s
         "alpha\nalpha details".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     app.apply(Update::Stream(Stream::Start));
     app.apply(Update::Stream(Stream::Reasoning(
         "beta\nbeta details".into(),
     )));
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let frame = screen(&mut app, 60, 18);
-    assert!(!frame.contains("beta details"), "{frame}");
-    assert!(frame.contains("⎿ ✻ beta"), "{frame}");
+    assert!(frame.contains("⎿ ✻ beta details"), "{frame}");
 
     // Neither does a marker whose stream committed before a successor
     // started, all before the next redraw.
@@ -6433,7 +6451,7 @@ fn absorbed_hint_marker_after_commit_or_a_new_stream_does_not_expand_the_wrong_s
         "alpha\nalpha details".into(),
     )));
     let frame = screen(&mut app, 60, 18);
-    let (x, y) = text_position(&frame, "✻ alpha");
+    let (x, y) = text_position(&frame, "✻ alpha details");
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Stream(Stream::Commit(1)));
     app.apply(Update::Reasoning("alpha\nalpha details".into()));
@@ -6444,8 +6462,7 @@ fn absorbed_hint_marker_after_commit_or_a_new_stream_does_not_expand_the_wrong_s
     assert_eq!(click(&mut app, x, y, Instant::now()), None);
     let frame = screen(&mut app, 60, 18);
     assert!(!frame.contains("alpha details"), "{frame}");
-    assert!(!frame.contains("beta details"), "{frame}");
-    assert!(frame.contains("⎿ ✻ beta"), "{frame}");
+    assert!(frame.contains("⎿ ✻ beta details"), "{frame}");
 }
 
 /// A running turn whose run has one call still running, at `t0`.
@@ -9282,4 +9299,32 @@ fn a_call_prepared_after_visible_thinking_or_text_is_named_below_it() {
         "{text}"
     );
     assert!(!text.contains("⎿ Preparing"), "{text}");
+}
+
+#[test]
+fn a_collapsed_thought_shows_what_is_being_written() {
+    use crate::transport::Stream;
+    for in_run in [false, true] {
+        let mut app = if in_run { folded_run_app() } else { app() };
+        app.apply(Update::Stream(Stream::Start));
+        let mut before = String::new();
+        // Every step is visible, on one row that never moves.
+        let mut row = None;
+        for delta in ["Look at the", " parser.", "\n\n", "Then its", " callers"] {
+            app.apply(Update::Stream(Stream::Reasoning(delta.into())));
+            let frame = screen(&mut app, 60, 16);
+            assert_eq!(frame == before, delta.trim().is_empty(), "{frame}");
+            let at = text_position(&frame, "✻");
+            assert_eq!(*row.get_or_insert(at), at, "{frame}");
+            before = frame;
+        }
+        assert!(before.contains("✻ Then its callers"), "{before}");
+        // A line longer than the row continues on it, at a word.
+        app.apply(Update::Stream(Stream::Reasoning(
+            " and whoever else reads the tokens it returns today".into(),
+        )));
+        let frame = screen(&mut app, 60, 16);
+        assert!(frame.contains("returns today"), "{frame}");
+        assert!(!frame.contains("Then its callers"), "{frame}");
+    }
 }

@@ -5,7 +5,7 @@ use crate::{
     display::safe_text_owned,
     live::{Live, LiveKind, LiveTool},
     transcript::{
-        Cell, RenderedContent, Thinking, View, reasoning_rows_indented, reasoning_rows_with_copy,
+        Cell, RenderedContent, Thinking, View, reasoning_rows_indented, streaming_thought_row,
     },
     transport::Stream,
     wrap::RowCopy,
@@ -18,6 +18,29 @@ const PENDING_EXPANSIONS: usize = 32;
 
 /// Reasoning commits remembered for a late confirmation.
 const RECENT_COMMITS: usize = 16;
+
+/// Columns before a thought on the active run's live line: `  ⎿ ✻ `.
+const LIVE_LINE_LEAD: usize = 6;
+
+/// The rows a streaming thought draws of its own.
+fn thought_rows(
+    live: &mut Live,
+    width: usize,
+    thinking: Thinking,
+    expanded: bool,
+    placement: LiveThoughtPlacement,
+) -> RenderedContent {
+    let indent = match placement {
+        LiveThoughtPlacement::Absorbed => return RenderedContent::default(),
+        LiveThoughtPlacement::InRun => 2,
+        LiveThoughtPlacement::Standalone => 0,
+    };
+    if thinking == Thinking::Collapsed && !expanded {
+        let row = live.thought_row(width.saturating_sub(indent + 2));
+        return streaming_thought_row(row, width, indent);
+    }
+    reasoning_rows_indented(&live.reasoning, width, thinking, expanded, indent)
+}
 
 /// The commit whose updates are being applied (`Stream::Commit`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +117,7 @@ impl Live {
     /// match exactly.
     #[cfg(test)]
     pub(super) fn render(
-        &self,
+        &mut self,
         width: usize,
         view: View,
         expanded: bool,
@@ -103,15 +126,8 @@ impl Live {
         use ratatui::text::{Line, Span};
         let t = crate::theme::get();
         let mut content = RenderedContent::default();
-        let reasoning = match placement {
-            LiveThoughtPlacement::Absorbed => RenderedContent::default(),
-            LiveThoughtPlacement::InRun => {
-                reasoning_rows_indented(&self.reasoning, width, view.thinking, expanded, 2)
-            }
-            LiveThoughtPlacement::Standalone => {
-                reasoning_rows_with_copy(&self.reasoning, width, view.thinking, expanded)
-            }
-        };
+        self.forget_thought_row();
+        let reasoning = thought_rows(self, width, view.thinking, expanded, placement);
         if !reasoning.lines.is_empty() {
             let spacer = usize::from(placement == LiveThoughtPlacement::Standalone);
             if spacer > 0 {
@@ -244,7 +260,9 @@ impl App {
 
     fn layout_live_rows(&mut self, width: usize, view: View) {
         use ratatui::text::{Line, Span};
-        let Some(live) = &self.live else {
+        let expanded = self.live_thought_expanded;
+        let placement = self.live_thought_placement(view, expanded);
+        let Some(live) = &mut self.live else {
             self.live_rows = RenderedContent::default();
             self.live_layout = None;
             self.transcript.set_streaming_thought(None);
@@ -252,17 +270,16 @@ impl App {
             return;
         };
         self.live_rows_epoch = self.live_epoch;
-        let expanded = self.live_thought_expanded;
-        let placement = self.live_thought_placement(view, expanded);
         // A thought streaming into a live run is either its live line or
         // rows of its own, never both, and its commit keeps that choice.
-        let thought = live.reasoning.trim();
-        let streaming = (placement == LiveThoughtPlacement::Absorbed)
-            .then(|| thought.lines().next().map(str::to_owned))
-            .flatten();
+        let thought = !live.reasoning.trim().is_empty();
+        let streaming = (thought && placement == LiveThoughtPlacement::Absorbed).then(|| {
+            live.thought_row(width.saturating_sub(LIVE_LINE_LEAD))
+                .to_owned()
+        });
         self.transcript.set_streaming_thought(streaming);
         self.transcript
-            .set_thought_in_place(placement == LiveThoughtPlacement::InRun && !thought.is_empty());
+            .set_thought_in_place(thought && placement == LiveThoughtPlacement::InRun);
         let thinking = match placement {
             LiveThoughtPlacement::Absorbed => Thinking::Hidden,
             _ => view.thinking,
@@ -286,15 +303,7 @@ impl App {
         };
         let rows = &mut self.live_rows;
         if !layout.laid_out || layout.reasoning_len != live.reasoning.len() {
-            let reasoning = match placement {
-                LiveThoughtPlacement::Absorbed => RenderedContent::default(),
-                LiveThoughtPlacement::InRun => {
-                    reasoning_rows_indented(&live.reasoning, width, view.thinking, expanded, 2)
-                }
-                LiveThoughtPlacement::Standalone => {
-                    reasoning_rows_with_copy(&live.reasoning, width, thinking, expanded)
-                }
-            };
+            let reasoning = thought_rows(live, width, thinking, expanded, placement);
             let spacer = usize::from(
                 placement == LiveThoughtPlacement::Standalone && !reasoning.lines.is_empty(),
             );

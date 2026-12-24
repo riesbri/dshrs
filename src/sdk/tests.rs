@@ -1214,7 +1214,8 @@ fn a_delayed_commit_keeps_its_expansion_across_a_newer_stream() {
     // A opens expanded; B is still streaming, collapsed and untouched.
     assert_eq!(wire.copies("alpha details"), 1);
     assert!(wire.provisional("beta"));
-    assert_eq!(wire.copies("beta details"), 0);
+    // One row, of which nothing but the latest line shows.
+    assert_eq!(wire.copies("beta"), 1);
 }
 
 #[test]

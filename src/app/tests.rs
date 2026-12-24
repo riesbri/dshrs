@@ -5857,11 +5857,12 @@ fn replayed_history_fills_the_transcript_quietly() {
 /// a from-scratch render of the same live reply.
 fn assert_live_matches(app: &mut App, width: usize, view: View, context: &str) {
     app.layout_live(width, view);
-    let placement = app.live_thought_placement(view, app.live_thought_expanded);
+    let expanded = app.live_thought_expanded;
+    let placement = app.live_thought_placement(view, expanded);
     let want = app
         .live
-        .as_ref()
-        .map(|live| live.render(width, view, app.live_thought_expanded, placement))
+        .as_mut()
+        .map(|live| live.render(width, view, expanded, placement))
         .unwrap_or_default();
     assert!(
         app.live_rows.lines == want.lines

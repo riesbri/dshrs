@@ -4,7 +4,7 @@ mod search;
 mod text;
 mod tools;
 
-pub use cells::{reasoning_rows_indented, reasoning_rows_with_copy};
+pub use cells::{reasoning_rows_indented, streaming_thought_row};
 pub use runs::RunInfo;
 pub(crate) use runs::run_icon;
 use runs::{Hint, Kind, Summary, ToolFacts, kind, summary_row};
@@ -507,7 +507,7 @@ pub struct Transcript {
     /// What the live line says while no output is streaming; derived by
     /// `regroup`.
     hint: Option<Hint>,
-    /// The first line of a thought still streaming into the active run,
+    /// The latest row of a thought still streaming into the active run,
     /// shown as its live line instead of as rows of its own (which would
     /// vanish into the run when the thought commits).
     streaming: Option<String>,
@@ -720,7 +720,7 @@ impl Transcript {
         None
     }
 
-    /// The first line of a thought streaming into the active run, if any.
+    /// The latest row of a thought streaming into the active run, if any.
     pub fn set_streaming_thought(&mut self, line: Option<String>) {
         // Only its arrival and end change the layout; the words in between
         // are drawn over the cached rows.

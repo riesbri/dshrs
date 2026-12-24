@@ -17,18 +17,6 @@ use unicode_width::UnicodeWidthStr;
 
 /// Provisional (streaming) reasoning. It follows only its own setting — no
 /// display mode expands it — or the user's click on its `✻` (`expanded`),
-/// which carries over to the committed thought.
-pub fn reasoning_rows_with_copy(
-    text: &str,
-    width: usize,
-    thinking: Thinking,
-    expanded: bool,
-) -> RenderedContent {
-    reasoning_rows_indented(text, width, thinking, expanded, 0)
-}
-
-/// Provisional (streaming) reasoning. It follows only its own setting — no
-/// display mode expands it — or the user's click on its `✻` (`expanded`),
 /// which carries over to the committed thought. `indent` puts it in place as
 /// a member of a tool run.
 pub fn reasoning_rows_indented(
@@ -45,6 +33,20 @@ pub fn reasoning_rows_indented(
         indent,
         expanded,
     )
+}
+
+/// The row a collapsed thought streams through: what the model is writing
+/// now. Its `✻` opens the whole thought.
+pub fn streaming_thought_row(row: &str, width: usize, indent: usize) -> RenderedContent {
+    let mut content = thought_rows(row, width, Level::Line, indent, false);
+    if !content.lines.is_empty() {
+        content.targets = vec![Hit {
+            row: 0,
+            cols: (0, indent + 2),
+            toggle: Toggle::Expand,
+        }];
+    }
+    content
 }
 
 /// One thought at `level`, indented by `indent` columns inside a tool run.
