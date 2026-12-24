@@ -397,6 +397,9 @@ impl Composer {
         self.revision += 1;
         self.goal = None;
         self.last_edit = None;
+        // Clearing starts the numbers over; what comes back keeps its own.
+        let numbers = step.pastes.iter().map(|paste| paste.id);
+        self.next_paste_id = numbers.fold(self.next_paste_id, usize::max);
         Snapshot {
             text: std::mem::replace(&mut self.text, step.text),
             cursor: std::mem::replace(&mut self.cursor, step.cursor),

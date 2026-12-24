@@ -1272,6 +1272,19 @@ fn blocks_are_found_read_and_edited_by_number() {
 }
 
 #[test]
+fn a_block_pasted_after_undoing_a_clear_gets_its_own_number() {
+    let mut c = Composer::default();
+    c.paste_collapsed("one\n2");
+    c.replace("");
+    assert!(c.undo());
+    c.paste_collapsed("two\n2");
+    assert_eq!(c.nearest_block(), Some(2));
+    assert!(c.replace_block(2, "new"));
+    assert_eq!(blocks(&c), ["one\n2", "new"]);
+    assert_eq!((c.block(1), c.block(2)), (Some("one\n2"), Some("new")));
+}
+
+#[test]
 fn the_editor_round_trip_is_lossless() {
     let original = mixed();
     let (one, two) = ("fn a() {\n\tb();\n}", "x\r\ny\u{1b}");
