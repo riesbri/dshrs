@@ -1080,10 +1080,12 @@ fn queue_clear_waits_for_harness_and_never_echoes_canceled_prompts() {
         missing: 0,
     }));
     assert_eq!(app.toast.as_ref().unwrap().0, "Cleared 4 queued prompts");
-    // The turn, its mode, staging and history are untouched.
+    // The turn, its mode and staging are untouched, and history gains only
+    // the commands, not the canceled prompts.
     assert!(app.running && app.steer && !app.admitting);
     assert_eq!(app.staged.len(), 1);
-    assert_eq!(app.history, history);
+    assert_eq!(app.history[..history.len()], history);
+    assert_eq!(app.history[history.len()..], ["/queue", "/QUEUE  clear"]);
 
     // A replacement withdraws the old text without echoing either.
     app.apply(splice(0, 0, vec!["E".into()], false));
@@ -4826,7 +4828,7 @@ fn successful_permission_commands_consume_only_the_original_command() {
     app.apply(Update::PermissionApplied);
     assert!(app.draft.is_empty());
     assert_eq!(app.staged, std::slice::from_ref(&image));
-    assert!(app.history.is_empty());
+    assert_eq!(app.history, ["/permissions read-only"]);
     assert!(!app.admitting);
     let status = permission_status_request(&mut app);
     permission_status_reply(&mut app, status, Some("read-only"));
@@ -13883,19 +13885,16 @@ fn adjacent_duplicate_prompts_are_recorded_once() {
 }
 
 #[test]
-fn clear_keeps_history_but_a_new_session_resets_it() {
+fn sent_prompts_outlive_clear_and_the_session() {
     let mut app = app();
     type_text(&mut app, "kept");
     press(&mut app, KeyCode::Enter);
     harness_turn(&mut app, "kept", vec![]);
     type_text(&mut app, "/clear");
     press(&mut app, KeyCode::Enter);
-    assert_eq!(app.history, ["kept"], "/clear keeps recorded prompts");
+    assert_eq!(app.history, ["kept", "/clear"], "/clear keeps history");
     app.session_started("s2".into());
-    assert!(
-        app.history.is_empty(),
-        "/new or a successful resume resets prompt history"
-    );
+    assert_eq!(app.history, ["kept", "/clear"], "so does a new session");
 }
 
 #[test]
@@ -13918,7 +13917,7 @@ fn busy_new_and_resume_are_refused_without_effects() {
         app.toast.as_ref().unwrap().0.contains("before /new"),
         "busy /new is refused with a warning"
     );
-    assert_eq!(app.draft.text(), "", "the consumed command text is gone");
+    assert_eq!(app.draft.text(), "/new", "a refused command stays");
     clear(&mut app);
     type_text(&mut app, "/resume s0");
     assert_eq!(press(&mut app, KeyCode::Enter), None);
@@ -13926,6 +13925,9 @@ fn busy_new_and_resume_are_refused_without_effects() {
         app.toast.as_ref().unwrap().0.contains("before /resume"),
         "busy /resume is refused with a warning"
     );
+    assert_eq!(app.draft.text(), "/resume s0");
+    assert!(app.history.is_empty());
+    assert!(app.take_unsaved_prompts().is_empty());
     clear(&mut app);
     app.apply(Update::Running(false));
 
@@ -16424,7 +16426,7 @@ fn settings_command_is_local_lazy_and_never_submits() {
     // Esc in the browser closes it without touching Harness.
     assert_eq!(press(&mut app, KeyCode::Esc), None);
     assert!(app.modal.is_none());
-    assert!(app.history.is_empty());
+    assert_eq!(app.history, ["/settings"]);
 }
 
 #[test]

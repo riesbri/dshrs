@@ -15,6 +15,10 @@ use crate::{
 use crossterm::event::{KeyEvent, KeyEventKind};
 use std::time::Instant;
 
+/// The longest prompt that later sessions can recall; the prompt store counts
+/// its escapes too.
+const SAVED_BYTES: usize = 1024 * 1024;
+
 /// A prompt or native command whose admission deadline expired. Its original
 /// text and attachment prefix are retained so a late authoritative reply can
 /// be reconciled without consuming a newer draft or newer attachments.
@@ -155,13 +159,25 @@ impl App {
     }
 
     /// A command typed over a history entry is done with: the draft that the
-    /// entry replaced comes back, or the prompt is left empty.
-    pub(super) fn drop_command(&mut self) {
-        self.draft.clear();
+    /// entry replaced comes back, or the prompt is left empty. History keeps
+    /// the command, unless a click ran it or it quits.
+    pub(super) fn drop_command(&mut self, command: Command) {
+        let typed = std::mem::take(&mut self.draft);
         if let Some(browsing) = self.browsing.take() {
             self.draft = browsing.saved;
         }
         self.popup = 0;
+        if typed.is_empty() || command == Command::Quit {
+            return;
+        }
+        // The menu runs a command from the first letters of its name.
+        let whole = commands::exact(typed.text()).is_some_and(|input| input.command == command);
+        let text = if whole {
+            typed.text().trim()
+        } else {
+            command.name()
+        };
+        self.remember_sent(Prompt::new(text.to_owned(), Shape::default()));
     }
 
     /// Esc on the slash menu. An edited history entry keeps the command.
@@ -377,6 +393,43 @@ impl App {
         // The edits of a dropped entry are out of reach too.
         let oldest = self.history_base;
         self.history_edits.retain(|(entry, _)| *entry >= oldest);
+    }
+
+    /// Earlier sessions' prompts, once at startup.
+    pub fn set_past_prompts(&mut self, past: Vec<Prompt>) {
+        self.history.clone_from(&past);
+        self.past = past;
+    }
+
+    pub fn take_unsaved_prompts(&mut self) -> Vec<Prompt> {
+        std::mem::take(&mut self.unsaved_prompts)
+    }
+
+    /// The prompt was sent, or the command run: later sessions can recall it too.
+    fn remember_sent(&mut self, prompt: Prompt) {
+        let repeated = self
+            .past
+            .last()
+            .is_some_and(|last| last.text() == prompt.text());
+        if !repeated && !prompt.text().is_empty() && prompt.text().len() <= SAVED_BYTES {
+            self.past.push(prompt.clone());
+            if self.past.len() > HISTORY {
+                self.past.remove(0);
+            }
+            self.unsaved_prompts.push(prompt.clone());
+        }
+        self.remember_input(prompt);
+    }
+
+    /// A resumed session's own prompt. It moves behind the earlier ones, with
+    /// the look this directory's history remembers.
+    pub(super) fn remember_replayed(&mut self, text: String) {
+        let prompt = self.known_prompt(text);
+        // Entries are known by number while one is shown or edited.
+        if self.browsing.is_none() && self.history_edits.is_empty() {
+            self.history.retain(|entry| entry.text() != prompt.text());
+        }
+        self.remember_input(prompt);
     }
 
     /// `text` as this session last showed it, if history still has it.
@@ -820,7 +873,7 @@ impl App {
                 self.consume_staged(pending.images);
             }
             let pasted = pending.shape.pasted;
-            self.remember_input(Prompt::new(pending.text.clone(), pending.shape));
+            self.remember_sent(Prompt::new(pending.text.clone(), pending.shape));
             self.consume_sent(&pending.text, pasted);
         }
         if commands::exact(&pending.text).is_some_and(|input| input.command.native()) {
@@ -884,7 +937,7 @@ impl App {
             self.consume_staged(sent);
             let shape = std::mem::take(&mut self.submitted_shape);
             let pasted = shape.pasted;
-            self.remember_input(Prompt::new(self.submitted.clone(), shape));
+            self.remember_sent(Prompt::new(self.submitted.clone(), shape));
             // A steer's draft was already hidden at dispatch; never
             // clear a newer draft that happens to match its text.
             if !steer {

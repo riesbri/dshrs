@@ -259,6 +259,11 @@ pub struct App {
     /// Entries dropped from the front of `history`: the number of its first.
     history_base: usize,
     browsing: Option<Browsing>,
+    /// Prompts sent from this directory, earlier sessions' included: what a
+    /// session's history starts with.
+    past: Vec<Prompt>,
+    /// Sent prompts to add to the prompt store.
+    unsaved_prompts: Vec<Prompt>,
     /// Edited history entries by number, until a prompt is sent or cleared.
     history_edits: Vec<(usize, Composer)>,
     submitted_shape: Shape,
@@ -574,6 +579,8 @@ impl App {
             history_base: 0,
             browsing: None,
             history_edits: Vec::new(),
+            past: Vec::new(),
+            unsaved_prompts: Vec::new(),
             submitted_shape: Shape::default(),
             modal: None,
             find: None,

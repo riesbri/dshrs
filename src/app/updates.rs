@@ -9,7 +9,6 @@ use crate::{
     interaction::Interaction,
     modal::{Modal, PickerKind},
     picker::Item,
-    prompt_history::Prompt,
     review_ui::Review,
     transcript::Cell,
     transport::{
@@ -300,7 +299,7 @@ impl App {
                 if self.replaying && !text.is_empty() {
                     // Replay does not say what was pasted.
                     self.prompted = true;
-                    self.remember_input(Prompt::unknown(text));
+                    self.remember_replayed(text);
                 }
             }
             update @ (Update::Turns { .. }

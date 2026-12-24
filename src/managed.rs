@@ -535,7 +535,7 @@ pub fn remember_session(cwd: &str, session: &str) -> io::Result<()> {
     atomic_json(&path, &Value::Object(all))
 }
 
-fn private_dir(path: &Path) -> io::Result<()> {
+pub fn private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
 }

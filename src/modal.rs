@@ -638,7 +638,7 @@ impl Modal {
                     " Prompt history ",
                     entries.min(10) as u16 + 4,
                     76,
-                    "↑↓ select · enter recall · esc cancel",
+                    "↑↓ select · enter/tab recall · esc cancel",
                 )
             }
         };
