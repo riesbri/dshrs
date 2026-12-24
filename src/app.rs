@@ -1,4 +1,5 @@
 mod activity;
+mod agent_list;
 mod clipboard;
 mod command;
 mod dictation;
@@ -59,6 +60,7 @@ use crate::{
     whale::Whale,
     work::{
         conversation::Target as WorkTarget,
+        list::AgentList,
         model::{WorkCall, WorkSummary},
         ui::WorkUi,
     },
@@ -516,8 +518,15 @@ pub struct App {
     auth_sequence: u64,
     /// Cheap authoritative counts and capability state for `/work` and its footer.
     pub work_summary: WorkSummary,
-    /// The session and subagent whose conversation an interaction closed.
-    parked_conversation: Option<(String, WorkTarget)>,
+    /// The running subagents under the prompt.
+    pub agent_list: AgentList,
+    /// The list has something to show.
+    agents_listed: bool,
+    /// Harness was asked for live Work of this attachment.
+    work_watched: bool,
+    /// The session and subagent whose conversation an interaction closed, and
+    /// whether Esc in it leaves Work.
+    parked_conversation: Option<(String, WorkTarget, bool)>,
     /// Follow-up effects raised while applying updates.
     effects: Vec<Effect>,
     /// Harness requests waiting for the user, oldest first.
@@ -702,6 +711,9 @@ impl App {
             signing_in: None,
             auth_sequence: 0,
             work_summary: WorkSummary::default(),
+            agent_list: AgentList::default(),
+            agents_listed: false,
+            work_watched: false,
             parked_conversation: None,
             effects: Vec::new(),
             bridge: false,
@@ -756,6 +768,9 @@ impl App {
         }
         if let Some(diffs) = saved["diffs"].as_bool() {
             self.diffs = diffs;
+        }
+        if let Some(enabled) = saved["subagent_list"].as_bool() {
+            self.agent_list.enabled = enabled;
         }
         if let Some(enabled) = saved["whale"].as_bool() {
             self.whale_enabled = enabled;
@@ -1067,25 +1082,21 @@ impl App {
         // listening for) a composer that is not on screen. The focus check
         // only sees the modal after it is installed.
         self.voice_sync_focus();
-        if self.bridge {
-            // The transport already watches the session for footer counts;
-            // this raises the same watch to live-activity mode.
-            self.queue_work_calls([WorkCall::Watch { active: true }]);
-        }
+        // The transport already watches the session for footer counts; this
+        // raises the same watch to live-activity mode.
+        self.sync_work_watch(now);
         self.queue_work_calls(calls);
         None
     }
 
-    fn close_work(&mut self, _now: Instant) -> Option<Effect> {
+    fn close_work(&mut self, now: Instant) -> Option<Effect> {
         let Some(Modal::Work(mut ui)) = self.modal.take() else {
             return None;
         };
         ui.close_calls();
         let calls = ui.take_calls();
         self.queue_work_calls(calls);
-        if self.bridge {
-            self.queue_work_calls([WorkCall::Watch { active: false }]);
-        }
+        self.sync_work_watch(now);
         None
     }
 
@@ -1102,7 +1113,7 @@ impl App {
         if let Some(Modal::Work(ui)) = &self.modal {
             self.parked_conversation = ui
                 .conversation_target()
-                .map(|target| (self.info.session.clone(), target));
+                .map(|target| (self.info.session.clone(), target, ui.direct()));
             self.close_work(Instant::now());
         } else {
             self.dismiss_modal();
@@ -1115,7 +1126,7 @@ impl App {
         if self.parked_conversation.is_none() || !self.interactions.is_empty() {
             return;
         }
-        let Some((session, target)) = self.parked_conversation.take() else {
+        let Some((session, target, direct)) = self.parked_conversation.take() else {
             return;
         };
         if session != self.info.session
@@ -1127,7 +1138,7 @@ impl App {
         }
         self.open_work(now);
         if let Some(Modal::Work(ui)) = &mut self.modal {
-            ui.show_conversation(target, now);
+            ui.show_conversation(target, direct, now);
             let calls = ui.take_calls();
             self.queue_work_calls(calls);
         }
@@ -1326,7 +1337,9 @@ impl App {
     pub fn work_frame_cadence(&self) -> Option<Duration> {
         match &self.modal {
             Some(Modal::Work(ui)) if self.interactions.is_empty() => ui.frame_cadence(),
-            _ => None,
+            Some(Modal::Work(_)) => None,
+            // The list's clocks.
+            _ => self.agent_list.visible().then_some(Duration::from_secs(1)),
         }
     }
 
@@ -1343,6 +1356,7 @@ impl App {
                 Some(Modal::Work(ui)) => ui.deadline(now),
                 _ => None,
             },
+            self.agent_list_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -1359,6 +1373,7 @@ impl App {
 
     pub fn tick(&mut self, now: Instant) -> bool {
         let mut redraw = false;
+        self.agent_list_tick(now);
         if let Some(Modal::Work(ui)) = &mut self.modal
             && ui.deadline(now).is_some_and(|at| now >= at)
         {

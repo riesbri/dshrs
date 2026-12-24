@@ -465,6 +465,9 @@ impl App {
         // Finish the presentation now instead of carrying a catch-up
         // into settlement or the next turn.
         self.token_display.snap(self.usage.1);
+        if problem.as_deref() == Some(crate::conversation::INTERRUPTED) && !self.replaying {
+            self.note_running_subagents();
+        }
         match problem {
             Some(problem) => self.push(Cell::Error(safe_text(&problem))),
             None if !self.turn_output && !self.replaying => {
@@ -782,6 +785,14 @@ impl App {
             && summary.revision >= self.work_summary.revision
         {
             self.work_summary = summary;
+            self.sync_work_watch(now);
+        }
+        if self.agents_listed
+            && event
+                .session()
+                .is_none_or(|session| session == self.info.session)
+        {
+            self.agent_list.apply(&event, now);
         }
         if let Some(Modal::Work(ui)) = &mut self.modal {
             ui.apply(event, now);

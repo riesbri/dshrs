@@ -210,6 +210,15 @@ impl App {
                     self.open_cache_dashboard()
                 }
             }
+            PickerKind::Work => {
+                self.modal = None;
+                if value == "toggle" {
+                    self.toggle_agent_list();
+                    None
+                } else {
+                    self.open_work(Instant::now())
+                }
+            }
             PickerKind::Efforts => {
                 self.modal = None;
                 self.set_effort(&value)
@@ -270,6 +279,7 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.agent_list.unfocus();
         self.reconcile_composer_selection();
         let over = self.editable_selection();
         let in_panel = self
@@ -499,6 +509,13 @@ impl App {
                 self.viewport.claim_escape(now);
                 return None;
             }
+        }
+        if self.agent_list.focused()
+            && self.modal.is_none()
+            && self.interactions.is_empty()
+            && self.agent_list_key(key, now)
+        {
+            return None;
         }
         if command {
             self.quit_armed = None;
@@ -860,7 +877,8 @@ impl App {
         true
     }
 
-    /// An editing key on the draft; past its first or last row, history.
+    /// An editing key on the draft; past its first or last row, history and
+    /// the subagent list.
     fn edit_draft(&mut self, key: KeyEvent) {
         let revision = self.draft.revision();
         match self
@@ -875,7 +893,16 @@ impl App {
                 }
                 return;
             }
-            Edited::Below => return self.recall(1),
+            Edited::Below => {
+                // Forward through history first, then on into the list below.
+                let enters = self.browsing.is_none()
+                    && key.kind == KeyEventKind::Press
+                    && key.modifiers.is_empty();
+                if !(enters && self.agent_list.focus()) {
+                    self.recall(1);
+                }
+                return;
+            }
             Edited::Undo => return self.undo(),
             Edited::Redo => return self.redo(),
         }

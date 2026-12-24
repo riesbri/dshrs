@@ -158,6 +158,9 @@ impl CallTimes {
     }
 }
 
+/// How a turn the user stopped ended.
+pub const INTERRUPTED: &str = "Interrupted.";
+
 /// Why a turn ended, unless it simply completed.
 pub fn turn_problem(reason: &Value) -> Option<String> {
     match reason["kind"].as_str().unwrap_or("completed") {
@@ -169,7 +172,7 @@ pub fn turn_problem(reason: &Value) -> Option<String> {
                 .unwrap_or("unknown error")
         )),
         "max-tokens" => Some("Turn stopped at the output token limit.".into()),
-        "aborted" if reason["reason"]["kind"] == "user" => Some("Interrupted.".into()),
+        "aborted" if reason["reason"]["kind"] == "user" => Some(INTERRUPTED.into()),
         "aborted" => Some(format!(
             "Turn aborted ({}).",
             reason["reason"]["kind"].as_str().unwrap_or("unknown")

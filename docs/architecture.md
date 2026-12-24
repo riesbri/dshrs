@@ -18,7 +18,7 @@ The UI uses the alternate screen ([ADR 0002](adr/0002-fullscreen-terminal.md)).
 
 | Area | Owner | Child modules |
 | --- | --- | --- |
-| Frontend state | `app.rs` holds `App`, its effects and timers | `updates` dispatches transport updates and `keys` dispatches input; `command`, `submission`, `sessions`, `providers`, `routing` (model and effort), `permissions`, `session_info` (context, cache, inspection), `live` (streaming), `activity`, `pointer`, `clipboard` (copy, cut and paste), `paste_editor` (the Ctrl+P panel's place in the app), `find_bar`, `tool_inspector`, `shell` (shell mode) and `dictation` own the rest |
+| Frontend state | `app.rs` holds `App`, its effects and timers | `updates` dispatches transport updates and `keys` dispatches input; `command`, `submission`, `sessions`, `providers`, `routing` (model and effort), `permissions`, `session_info` (context, cache, inspection), `live` (streaming), `activity`, `agent_list` (subagents under the prompt), `pointer`, `clipboard` (copy, cut and paste), `paste_editor` (the Ctrl+P panel's place in the app), `find_bar`, `tool_inspector`, `shell` (shell mode) and `dictation` own the rest |
 | SDK adapter | `sdk.rs` holds `SdkSession` | `process` (child process), `attachment` (resume, saved-route restore and replay), `operations` (the `Transport` impl), `controls`, `calls` and `bridge_frames` (bridge requests and replies), `events`, `requests` (approvals and questions), `next_step` (steers), `provisional`, `decode` |
 | Streaming output | `live.rs` holds what the model writes before Harness commits it | |
 | Transcript | `transcript.rs` stores cells, layout caches and anchors | `cells`, `tools`, `shell` and `runs` render; `search` defines find fields; `text` fits columns |

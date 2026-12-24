@@ -110,15 +110,19 @@ Two features need an optional Harness plugin, which you load with `--patch FILE`
 
 ## Subagents and jobs
 
-`/work` shows the subagents, workflows and background jobs of this session. Enter on a subagent opens its conversation, read-only and followed live: what it was told, its reasoning, replies and tool calls. Finished subagents are listed under **Other subagents** and can be read too. Enter on a job follows its output.
+While subagents or workflows run, they are listed under the prompt. Press ↓ to enter the list and Enter to open one, or click it; Esc returns to the prompt. `/work` → **Toggle subagents** turns the list off or on.
 
-`k` interrupts a running subagent; Esc only goes back. To stop a job, open it and press `k` twice, between one and three seconds apart.
+`/work` → **Dashboard**, or a click on the count in the footer, shows the subagents, workflows and background jobs of this session. Enter on a subagent opens its conversation, read-only and followed live: what it was told, its reasoning, replies and tool calls. Finished subagents are listed under **Other subagents** and can be read too. Enter on a job follows its output.
+
+`k` stops the subagent shown, and Harness tells the main agent; Esc only goes back. To stop a job, open it and press `k` twice, between one and three seconds apart.
+
+Esc in the chat stops only the main agent. Its subagents keep running, and each one that ends starts a new turn with its result. To stop a subagent, open it and press `k`. Subagents it started itself keep running.
 
 [`/settings` → **Subagents**](settings.md#subagents) chooses the models subagents may run on.
 
 ### Schedules and watching
 
-`/work` lists schedules that have not ended, with this session's first. Enter shows the next run and the prompt. From a session the schedule belongs to, press `p` to pause or resume it, or `k` twice, one to three seconds apart, to delete it. The transcript shows when a schedule is created and when it starts a turn.
+The `/work` dashboard lists schedules that have not ended, with this session's first. Enter shows the next run and the prompt. From a session the schedule belongs to, press `p` to pause or resume it, or `k` twice, one to three seconds apart, to delete it. The transcript shows when a schedule is created and when it starts a turn.
 
 Schedules run only while Harness is open. Separate windows do not see each other's changes, so manage a schedule from one window. For a watch without a set interval, the agent is encouraged to use a background job that wakes it only when something changes. The job ends with the session. See [ADR 0022](adr/0022-schedules-and-watching.md).
 

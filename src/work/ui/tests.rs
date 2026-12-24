@@ -1533,7 +1533,7 @@ fn a_subagent_opens_its_conversation_with_reasoning_and_tools() {
         "Checking it.",
         "src/auth.rs",
         "The second caller",
-        "k interrupt",
+        "k stop",
         "esc back",
     ] {
         assert!(text.contains(shown), "{shown:?} missing from\n{text}");
@@ -1663,7 +1663,7 @@ fn next_and_previous_switch_conversations_and_ignore_the_one_left() {
     ] {
         assert!(text.contains(shown), "{shown:?} missing from\n{text}");
     }
-    assert!(!text.contains("k interrupt"), "{text}");
+    assert!(!text.contains("k stop"), "{text}");
     ui.key(key(KeyCode::Char('n')), Instant::now());
     assert_eq!(ui.conversation_target().unwrap().child_id, "child");
     ui.key(key(KeyCode::Char('p')), Instant::now());

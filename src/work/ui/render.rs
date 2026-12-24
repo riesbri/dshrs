@@ -96,7 +96,7 @@ impl WorkUi {
             parts.push("enter inspect".into());
         }
         if interrupt {
-            parts.push("k interrupt".into());
+            parts.push("k stop".into());
         }
         if let Some(stop) = stop {
             parts.push(stop.into());
@@ -276,7 +276,7 @@ impl WorkUi {
                 .conversation_run()
                 .is_some_and(|item| item.interruptible)
         {
-            parts.push("k interrupt");
+            parts.push("k stop");
         }
         parts.push("esc back");
         parts.join(" · ")
@@ -1193,7 +1193,7 @@ fn spinner(now: Instant, opened: Instant) -> String {
 /// smaller bound (`MAX_OUTPUT_TAIL`). Both use the shared flat preset.
 pub(super) const WORK_FLAT_CHARS: usize = 4096;
 
-pub(super) fn flat(text: &str) -> String {
+pub(in crate::work) fn flat(text: &str) -> String {
     display::work_flat(text, WORK_FLAT_CHARS)
 }
 

@@ -16,7 +16,9 @@ use crate::{
     },
     viewport::{ESCAPE_GUARD, GLIDE, Geometry, Intent},
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 #[test]
 fn pasted_payload_is_lossless_and_recalled_atomically() {
@@ -13833,6 +13835,10 @@ fn work_is_advertised_and_opens_from_the_slash_menu() {
     type_text(&mut app, "/wo");
     assert_eq!(app.suggestions()[0].label, "/work");
     assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(app.picker_kind(), Some(&PickerKind::Work));
+    assert!(app.take_effects().is_empty());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
     assert!(matches!(app.modal, Some(Modal::Work(_))));
     let effects = app.take_effects();
     assert!(effects.iter().any(|effect| matches!(
@@ -14892,7 +14898,7 @@ fn a_conversation_steps_aside_for_an_approval_and_comes_back() {
             name: "Architect".into(),
             run_id: None,
         };
-        ui.show_conversation(target, Instant::now());
+        ui.show_conversation(target, false, Instant::now());
         ui.take_calls();
         app.take_effects();
         app
@@ -17805,4 +17811,456 @@ fn commands_that_never_ran_are_named_and_kept() {
     );
     assert_eq!(app.history.last().unwrap().text(), "!later");
     assert!(shell_runs(&mut app).is_empty());
+}
+
+/// The Work calls queued since the last look.
+fn work_calls(app: &mut App) -> Vec<WorkCall> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Control(Control::Work(call)) => Some(call),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Harness reports `count` running subagents and `workflows`, and answers the
+/// list's read.
+fn run_agents(app: &mut App, revision: u64, count: usize, workflows: usize) {
+    use crate::work::model::complete;
+    let now = Instant::now();
+    let capabilities = serde_json::json!({
+        "jobs": true, "subagents": true, "workflows": true,
+        "interrupt": true, "jobStop": true, "conversations": true});
+    let counts = serde_json::json!({"workflows": workflows, "subagents": count, "jobs": 0});
+    let changed = crate::work::model::notification(
+        "work/changed",
+        &serde_json::json!({"sessionId": "s1", "revision": revision, "available": true,
+            "capabilities": capabilities, "counts": counts, "activity": true}),
+        "s1",
+    )
+    .expect("a change");
+    app.apply(Update::Work(changed));
+    app.tick(now + Duration::from_secs(5 * revision));
+    let Some(call @ WorkCall::Snapshot { .. }) = work_calls(app).pop() else {
+        return;
+    };
+    let subagents: Vec<_> = (1..=count)
+        .map(|n| {
+            serde_json::json!({"id": format!("child-{n}"), "runId": format!("run-{n}"),
+                "backend": "spawn", "label": format!("agent {n}"), "local": true,
+                "startedAt": 0, "busy": true, "interruptible": true,
+                "activity": {"word": "reading", "title": "src/auth.rs"}})
+        })
+        .collect();
+    let flows: Vec<_> = (1..=workflows)
+        .map(|n| {
+            serde_json::json!({"id": format!("flow-{n}"), "label": format!("audit {n}"),
+                "startedAt": 0, "state": "running", "membersStarted": 5,
+                "membersActive": 3, "membersExecuting": 2})
+        })
+        .collect();
+    let value = serde_json::json!({"sessionId": "s1", "revision": revision, "now": 72_000,
+        "available": true, "capabilities": capabilities, "counts": counts,
+        "workflows": flows, "subagents": subagents, "jobs": []});
+    app.apply(Update::Work(complete(call, &value, None, "s1").unwrap()));
+}
+
+fn screen_rows(app: &mut App, width: u16, height: u16) -> Vec<String> {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| {
+            crate::view::render_at(app, frame, Instant::now());
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect()
+}
+
+fn agents_app(count: usize, workflows: usize) -> App {
+    let mut app = app();
+    app.apply(Update::Bridge(true));
+    app.take_effects();
+    run_agents(&mut app, 1, count, workflows);
+    screen_rows(&mut app, 100, 24);
+    app
+}
+
+#[test]
+fn running_subagents_are_listed_under_the_footer() {
+    let mut app = agents_app(2, 1);
+    let rows = screen_rows(&mut app, 100, 24);
+    assert!(rows[19].contains('╰'), "{rows:#?}");
+    assert!(
+        rows[20].contains("↓ 1 workflow · 2 subagents") && !rows[20].contains('◆'),
+        "{rows:#?}"
+    );
+    assert!(
+        rows[21].contains("  agent 1  1m 12s  Reading src/auth.rs"),
+        "{rows:#?}"
+    );
+    assert!(rows[22].contains("agent 2"), "{rows:#?}");
+    assert!(
+        rows[23].contains("  audit 1  1m 12s  Workflow, 3 active"),
+        "{rows:#?}"
+    );
+    // A short terminal keeps its transcript.
+    assert!(!screen_rows(&mut app, 100, 9).concat().contains("agent 1"));
+    assert!(!app.agent_list.focus());
+    // The last one ended: its rows go at once, and so does the live watch.
+    run_agents(&mut app, 2, 0, 0);
+    assert!(!screen_rows(&mut app, 100, 24).concat().contains("agent 1"));
+}
+
+#[test]
+fn live_work_is_watched_only_while_something_is_listed() {
+    let mut app = app();
+    app.apply(Update::Bridge(true));
+    app.take_effects();
+    let counts = |count| crate::work::model::WorkEvent::Changed {
+        session: "s1".into(),
+        revision: 1 + count as u64,
+        available: true,
+        capabilities: Default::default(),
+        counts: crate::work::model::WorkCounts {
+            subagents: count,
+            jobs: 1,
+            ..Default::default()
+        },
+        activity: false,
+    };
+    app.apply(Update::Work(counts(0)));
+    assert!(work_calls(&mut app).is_empty(), "a job is not listed");
+    app.apply(Update::Work(counts(1)));
+    assert!(matches!(
+        work_calls(&mut app)[..],
+        [WorkCall::Watch { active: true }]
+    ));
+    app.tick(Instant::now());
+    assert!(matches!(
+        work_calls(&mut app)[..],
+        [WorkCall::Snapshot { .. }]
+    ));
+    // The dashboard takes the same watch over, and gives it back.
+    app.open_work(Instant::now());
+    assert!(matches!(
+        work_calls(&mut app)[..],
+        [WorkCall::Snapshot { .. }]
+    ));
+    press(&mut app, KeyCode::Esc);
+    assert!(work_calls(&mut app).is_empty());
+    // Off: nothing is followed any more, and the choice is saved.
+    app.toggle_agent_list();
+    assert!(matches!(
+        work_calls(&mut app)[..],
+        [WorkCall::Watch { active: false }]
+    ));
+    assert_eq!(
+        app.take_unsaved_preferences().unwrap()["subagent_list"],
+        false
+    );
+    assert_eq!(app.agent_list_deadline(), None);
+    let mut next = agents_app(0, 0);
+    next.apply_preferences(&serde_json::json!({"subagent_list": false}));
+    run_agents(&mut next, 2, 2, 0);
+    assert!(!screen_rows(&mut next, 100, 24).concat().contains("agent 1"));
+}
+
+#[test]
+fn down_enters_the_subagents_and_escape_from_one_returns_to_the_prompt() {
+    let mut app = agents_app(3, 0);
+    app.apply(Update::Running(true));
+    type_text(&mut app, "my draft");
+    press(&mut app, KeyCode::Down);
+    assert!(app.agent_list.focused());
+    let rows = screen_rows(&mut app, 100, 24);
+    assert!(rows[21].contains("› agent 1"), "{rows:#?}");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert!(work_calls(&mut app).iter().any(|call| matches!(
+        call, WorkCall::Conversation { child_id, active: true } if child_id == "child-2"
+    )));
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert!(app.modal.is_none(), "not to the dashboard");
+    assert!(
+        work_calls(&mut app)
+            .iter()
+            .any(|call| matches!(call, WorkCall::Conversation { active: false, .. }))
+    );
+    assert!(app.agent_list.focused());
+    // Esc leaves the list and holding it interrupts nothing.
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert!(!app.agent_list.focused());
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    // Up from the first row returns too; typing goes to the prompt.
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Up);
+    assert!(!app.agent_list.focused());
+    press(&mut app, KeyCode::Down);
+    type_text(&mut app, "!");
+    assert!(!app.agent_list.focused());
+    assert_eq!(app.draft.text(), "my draft!");
+}
+
+#[test]
+fn down_still_walks_the_prompt_history_first() {
+    let mut app = agents_app(1, 0);
+    app.history = vec!["older".into()];
+    type_text(&mut app, "draft");
+    app.draft.home();
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "older");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.draft.text(), "draft");
+    assert!(!app.agent_list.focused());
+    press(&mut app, KeyCode::Down);
+    assert!(app.agent_list.focused());
+}
+
+#[test]
+fn the_selected_subagent_stays_selected_when_the_roster_is_read_again() {
+    let mut app = agents_app(6, 0);
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Down);
+    }
+    let rows = screen_rows(&mut app, 100, 24);
+    assert!(
+        rows[23].contains("› agent 5") && rows[23].contains("agent 5"),
+        "{rows:#?}"
+    );
+    run_agents(&mut app, 2, 6, 0);
+    assert_eq!(app.agent_list.selected(), Some("subagent:run-5"));
+    // It ended: its neighbour takes its place.
+    run_agents(&mut app, 3, 2, 0);
+    assert_eq!(app.agent_list.selected(), Some("subagent:run-2"));
+    let rows = screen_rows(&mut app, 100, 24);
+    assert!(rows[23].contains("› agent 2"), "{rows:#?}");
+}
+
+#[test]
+fn a_listed_subagent_opens_by_click_and_the_wheel_scrolls_the_list() {
+    let mut app = agents_app(6, 0);
+    let now = Instant::now();
+    let at = |kind, row| MouseEvent {
+        kind,
+        column: 10,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    app.mouse_event(at(MouseEventKind::ScrollDown, 21), now);
+    let rows = screen_rows(&mut app, 100, 24);
+    assert!(
+        rows[20].contains("agent 2") && rows[23].contains("agent 5"),
+        "{rows:#?}"
+    );
+    app.mouse_event(at(MouseEventKind::Down(MouseButton::Left), 21), now);
+    app.mouse_event(at(MouseEventKind::Up(MouseButton::Left), 21), now);
+    assert!(work_calls(&mut app).iter().any(|call| matches!(
+        call, WorkCall::Conversation { child_id, active: true } if child_id == "child-3"
+    )));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn a_listed_workflow_opens_its_members() {
+    let mut app = agents_app(0, 1);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(work_calls(&mut app).iter().any(|call| matches!(
+        call, WorkCall::Detail { id, .. } if id == "flow-1"
+    )));
+    press(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+}
+
+#[test]
+fn an_approval_takes_the_keyboard_from_the_subagent_list() {
+    let mut app = agents_app(1, 0);
+    press(&mut app, KeyCode::Down);
+    app.apply(Update::Approval(crate::transport::Approval {
+        ticket: 3,
+        tool: "bash".into(),
+        call: None,
+        reason: None,
+        child_session: None,
+        arguments: None,
+    }));
+    screen_rows(&mut app, 100, 24);
+    assert!(!app.agent_list.focused() && !app.agent_list.visible());
+}
+
+/// Replaces the listed subagents with ones of these names.
+fn name_agents(app: &mut App, names: &[&str]) {
+    use crate::work::model::complete;
+    let capabilities = serde_json::json!({"jobs": true, "subagents": true, "workflows": true,
+        "interrupt": true, "jobStop": true, "conversations": true});
+    let now = Instant::now() + Duration::from_secs(500);
+    app.agent_list.refresh(now);
+    app.tick(now);
+    let call = work_calls(app).pop().expect("a read");
+    let subagents: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            serde_json::json!({"id": format!("c{n}"), "runId": format!("r{n}"),
+                "backend": "spawn", "label": name, "local": true, "startedAt": 0,
+                "busy": true, "interruptible": true,
+                "activity": {"word": "running", "title": name}})
+        })
+        .collect();
+    let value = serde_json::json!({"sessionId": "s1", "revision": 50, "now": 9_000_000,
+        "available": true, "capabilities": capabilities,
+        "counts": {"workflows": 0, "subagents": names.len(), "jobs": 0},
+        "workflows": [], "subagents": subagents, "jobs": []});
+    app.apply(Update::Work(complete(call, &value, None, "s1").unwrap()));
+}
+
+#[test]
+fn listed_names_never_break_the_screen_at_any_size() {
+    let long = "a very long name ".repeat(40);
+    let names = [
+        "",
+        "two\nlines\r\tand\u{1b}[31m escapes",
+        "検索して修正する 🐳 エージェント",
+        &long,
+        "same",
+        "same",
+    ];
+    let mut app = agents_app(1, 0);
+    name_agents(&mut app, &names);
+    for focused in [false, true] {
+        for width in 1..=130 {
+            for height in [1, 2, 3, 5, 8, 9, 10, 11, 12, 24, 60] {
+                if focused {
+                    screen_rows(&mut app, 100, 24);
+                    app.agent_list.focus();
+                    app.agent_list.step(true);
+                }
+                let rows = screen_rows(&mut app, width, height).concat();
+                assert!(!rows.contains('\u{1b}') && !rows.contains('\n'));
+            }
+        }
+    }
+    let rows = screen_rows(&mut app, 60, 24);
+    // Elapsed times share a column after the widest name, wide glyphs too.
+    let list = &rows[20..];
+    assert!(
+        list.iter().all(|row| row.contains("  2h 30m  Running")),
+        "{rows:#?}"
+    );
+    // An unnamed subagent goes by what runs it.
+    assert!(list[0].contains("spawn"), "{rows:#?}");
+}
+
+#[test]
+fn the_subagent_list_lets_go_of_the_keyboard_when_it_goes_away() {
+    // The last one ends, the bridge drops, or the terminal gets too short.
+    let ended = |app: &mut App| run_agents(app, 2, 0, 0);
+    let dropped = |app: &mut App| app.apply(Update::Bridge(false));
+    let shrunk = |app: &mut App| {
+        screen_rows(app, 100, 8);
+    };
+    for gone in [&ended as &dyn Fn(&mut App), &dropped, &shrunk] {
+        let mut app = agents_app(3, 0);
+        press(&mut app, KeyCode::Down);
+        assert!(app.agent_list.focused());
+        gone(&mut app);
+        assert!(!app.agent_list.focused());
+        type_text(&mut app, "ok");
+        assert_eq!(app.draft.text(), "ok");
+    }
+    // Back to a usable size: listed again, the prompt keeps the keyboard.
+    let mut app = agents_app(3, 0);
+    press(&mut app, KeyCode::Down);
+    screen_rows(&mut app, 100, 8);
+    assert!(screen_rows(&mut app, 100, 24)[21].contains("  agent 1"));
+    assert!(!app.agent_list.focused());
+}
+
+#[test]
+fn enter_in_the_subagent_list_never_submits_the_draft() {
+    let mut app = agents_app(2, 0);
+    type_text(&mut app, "not yet");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.draft.text(), "not yet");
+    // A paste is for the prompt.
+    app.paste("!");
+    assert_eq!(app.draft.text(), "not yet!");
+    assert!(!app.agent_list.focused());
+}
+
+#[test]
+fn down_moves_inside_a_draft_and_the_command_menu_before_the_list() {
+    let mut app = agents_app(2, 0);
+    app.composer_width = 80;
+    app.draft.set("one\ntwo");
+    app.draft.home();
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Down);
+    assert!(!app.agent_list.focused(), "to the second line");
+    press(&mut app, KeyCode::Down);
+    assert!(app.agent_list.focused());
+    press(&mut app, KeyCode::Esc);
+    app.draft.clear();
+    type_text(&mut app, "/");
+    press(&mut app, KeyCode::Down);
+    assert!(!app.agent_list.focused() && app.popup == 1);
+}
+
+#[test]
+fn a_failed_subagent_read_is_tried_again_and_keeps_the_rows() {
+    let mut app = agents_app(2, 0);
+    let now = Instant::now() + Duration::from_secs(60);
+    app.agent_list.refresh(now);
+    app.tick(now);
+    let Some(WorkCall::Snapshot { request_id, .. }) = work_calls(&mut app).pop() else {
+        panic!("a read");
+    };
+    assert_eq!(app.agent_list_deadline(), None, "one read at a time");
+    app.apply(Update::Work(crate::work::model::WorkEvent::Snapshot {
+        session: "s1".into(),
+        request_id,
+        result: Err("timed out".into()),
+    }));
+    assert!(screen_rows(&mut app, 100, 24)[22].contains("agent 1"));
+    assert!(app.agent_list_deadline().is_some());
+}
+
+#[test]
+fn stopping_the_main_agent_says_which_subagents_go_on() {
+    let ended = |problem: &str| Update::TurnEnded {
+        problem: Some(problem.into()),
+    };
+    let toast = |app: &App| app.toast.as_ref().map(|(text, ..)| text.clone());
+    for (count, said) in [
+        (
+            1,
+            "Main agent stopped · 1 subagent still running and will report back",
+        ),
+        (
+            2,
+            "Main agent stopped · 2 subagents still running and will report back",
+        ),
+    ] {
+        let mut app = agents_app(count, 0);
+        app.apply(ended("Interrupted."));
+        assert_eq!(toast(&app).as_deref(), Some(said));
+        assert!(work_calls(&mut app).is_empty(), "nothing else is stopped");
+    }
+    // None running, a workflow only, another ending, or replayed history.
+    let mut app = agents_app(0, 1);
+    app.apply(ended("Interrupted."));
+    assert_eq!(toast(&app), None);
+    let mut app = agents_app(2, 0);
+    app.apply(ended("Turn failed: no route"));
+    assert_eq!(toast(&app), None);
+    app.replaying = true;
+    app.apply(ended("Interrupted."));
+    assert_eq!(toast(&app), None);
 }

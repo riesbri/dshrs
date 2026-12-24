@@ -59,7 +59,7 @@ Text with characters the prompt cannot show, such as terminal escapes, and text 
 
 | Key | Action |
 | --- | --- |
-| Esc | Close the `/` or `@` menu, else interrupt the running turn, or stop the shell command or `/compact`. When idle, twice clears the prompt, which stays in history |
+| Esc | Close the `/` or `@` menu, else interrupt the running turn, or stop the shell command or `/compact`; subagents keep running. When idle, twice clears the prompt, which stays in history |
 | Ctrl+C | With text selected anywhere, copy it and nothing else. Otherwise each press takes one step back: close the dialog, interrupt the turn or stop the shell command (the prompt stays), clear the prompt, then twice to quit |
 | Ctrl+D twice on an empty prompt | Quit. This ends a running turn or shell command, and dshrs says so first |
 | Ctrl+Z | Suspend to the shell; `fg` returns. A running turn continues |
@@ -89,9 +89,10 @@ Alt+G and Alt+P need a terminal that sends Option as Alt. If yours does not, try
 | Questions | `1`–`9` pick an option, Space toggles when several are allowed, Esc dismisses |
 | `/sessions` | Ctrl+S or → shows a session's subagents; Ctrl+S, ← or Esc goes back |
 | `/older` | `[` and `]` change the page, `L` jumps to the latest events |
-| `/work` | `k` interrupts a subagent; in a job, `k` twice, one to three seconds apart, stops it |
+| Subagents under the prompt | ↓ on the prompt's last line enters the list, ↑/↓ move, Enter opens one. Esc, typing, or ↑ on the first row returns to the prompt |
+| `/work` dashboard | `k` stops a subagent; in a job, `k` twice, one to three seconds apart, stops it |
 | A schedule in `/work` | `p` pauses or resumes it; `k` twice, one to three seconds apart, deletes it. Other sessions' schedules are read-only |
-| A subagent's conversation | `t` folds or shows its reasoning, Ctrl+O folds tool activity, `n` and `p` switch subagent, `i` shows its facts, End follows the newest again. Esc goes back and never interrupts |
+| A subagent's conversation | `t` folds or shows its reasoning, Ctrl+O folds tool activity, `n` and `p` switch subagent, `i` shows its facts, `k` stops it, End follows the newest again. Esc goes back and never interrupts |
 | `/settings`, `/providers`, `/sessions <text>`, `/turns`, `/older` | F5 refreshes |
 
 The provider editor has [its own keys](custom-providers.md#keys).
