@@ -51,10 +51,12 @@ pub fn displayable(text: &str) -> bool {
 
 /// Whether a paste is small enough to sit in the draft as ordinary text.
 fn short(text: &str) -> bool {
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let body = body.strip_suffix('\r').unwrap_or(body);
     // At most four bytes a character: a huge paste is not counted.
     text.len() <= INLINE_CHARS * 4
         && text.chars().count() <= INLINE_CHARS
-        && line_count(text.strip_suffix('\n').unwrap_or(text)) <= INLINE_LINES
+        && line_count(body) <= INLINE_LINES
 }
 
 /// Whether pasted `text` is shown in full rather than as a block.

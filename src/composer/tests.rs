@@ -1161,6 +1161,7 @@ fn short_pastes_stay_inline_and_exact() {
         "a\nb\nc",
         "a\nb\nc\n",
         "a\r\nb",
+        "a\r\nb\r\nc\r\n",
         "a\tb",
         "cafe\u{301}",
         "ok ❤\u{fe0f}",
