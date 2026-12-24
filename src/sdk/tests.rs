@@ -9595,3 +9595,23 @@ fn harness_times_give_thoughts_and_calls_their_duration() {
     data["stream"].as_array_mut().unwrap().pop();
     assert_eq!(thoughts(&data), [None, None]);
 }
+
+#[test]
+fn a_call_left_running_in_another_session_times_nothing_here() {
+    let mut sdk = session();
+    let call = json!({"callId": "a", "name": "bash", "arguments": "{}"});
+    sdk.event(&json!({"seq": 1, "time": 1_000, "type": "tool/call", "data": call}));
+    sdk.attach("other".into(), false).unwrap();
+    // A bounded history can begin after the call its result is for.
+    let result = json!({"message": {"toolCallId": "a", "content": []}});
+    let updates = replay_events(
+        &mut sdk,
+        vec![json!({"seq": 9, "time": 90_000, "type": "tool/result", "data": result})],
+    );
+    assert!(
+        !updates
+            .iter()
+            .any(|update| matches!(update, Update::ToolTook { .. })),
+        "{updates:?}"
+    );
+}
