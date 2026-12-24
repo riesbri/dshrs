@@ -18352,3 +18352,36 @@ fn the_subagent_list_is_drawn_again_only_when_a_time_it_shows_changes() {
     app.open_work_picker();
     assert_eq!(next(&mut app, 100), None);
 }
+
+#[test]
+fn the_activity_row_names_the_key_that_interrupts_from_the_subagent_list() {
+    let mut app = agents_app(1, 0);
+    app.apply(Update::Running(true));
+    assert!(
+        screen_rows(&mut app, 100, 24)
+            .concat()
+            .contains("Esc interrupt")
+    );
+    press(&mut app, KeyCode::Down);
+    let rows = screen_rows(&mut app, 100, 24).concat();
+    assert!(rows.contains("Ctrl+C interrupt") && !rows.contains("Esc interrupt"));
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Interrupt));
+}
+
+#[test]
+fn ctrl_c_stops_a_shell_command_from_the_subagent_list() {
+    let mut app = agents_app(1, 0);
+    enter(&mut app, "!make");
+    let run = shell_runs(&mut app)[0].0;
+    press(&mut app, KeyCode::Down);
+    assert!(app.agent_list.focused());
+    let rows = screen_rows(&mut app, 100, 24).concat();
+    assert!(rows.contains("Ctrl+C stop") && !rows.contains("Esc stop"));
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert!(!app.agent_list.focused());
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        control(&mut app, 'c'),
+        Some(Effect::Control(Control::StopShell { run }))
+    );
+}

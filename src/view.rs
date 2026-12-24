@@ -787,6 +787,16 @@ fn activity_clock_step_ms(elapsed: Duration) -> u64 {
     }
 }
 
+/// The key that stops what runs. In the subagent list, Esc only returns to
+/// the prompt.
+fn stop_key(app: &App) -> &'static str {
+    if app.agent_list.focused() {
+        "Ctrl+C"
+    } else {
+        "Esc"
+    }
+}
+
 /// Draws the status line and returns its animation hints. `None` leaves the
 /// row available for the divider.
 fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Option<ActivityFrames> {
@@ -927,9 +937,9 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
             }
             detail(&mut spans, format_duration(elapsed_ms as u64));
             if !has_nav && app.running && app.bridge && !app.stopping {
-                detail(&mut spans, "Esc interrupt".into());
+                detail(&mut spans, format!("{} interrupt", stop_key(app)));
             } else if !has_nav && app.shell_running() && !app.shell_stopping() {
-                detail(&mut spans, "Esc stop".into());
+                detail(&mut spans, format!("{} stop", stop_key(app)));
             } else if !has_nav && app.cancellable_compaction().is_some() {
                 detail(&mut spans, "Esc cancel".into());
             }
