@@ -188,7 +188,7 @@ impl App {
             KeyCode::Char('a') if control => find.query.home(),
             KeyCode::Char('e') if control => find.query.end(),
             KeyCode::Char('w') if control => drop(find.query.delete_word()),
-            KeyCode::Backspace if alt || control => drop(find.query.delete_word()),
+            KeyCode::Backspace if alt || control => drop(find.query.delete_word_left()),
             KeyCode::Char('u') if control => drop(find.query.kill_line_start()),
             KeyCode::Char('k') if control => drop(find.query.kill_line_end()),
             KeyCode::Delete => find.query.delete(),

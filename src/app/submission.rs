@@ -4,7 +4,7 @@ use super::{App, Connection, Effect, HISTORY, TOAST, Tone};
 use crate::{
     attachments::{self, Image},
     commands::{self, Command},
-    composer::{Composer, Killed, LIMIT},
+    composer::{Composer, LIMIT},
     display::safe_text,
     prompt_history::{Browsing, Prompt, Shape},
     select::Point,
@@ -170,10 +170,11 @@ impl App {
         }
     }
 
-    pub(super) fn keep_killed(&mut self, killed: Killed) {
-        self.popup = 0;
-        if !killed.text.is_empty() {
-            self.killed = killed;
+    pub(super) fn redo(&mut self) {
+        if self.draft.redo() {
+            self.popup = 0;
+        } else {
+            self.notify("Nothing to redo", Tone::Info);
         }
     }
 
@@ -200,7 +201,7 @@ impl App {
         match result {
             Ok(text) if text == self.draft.text() => {}
             Ok(text) => {
-                if !self.draft.replace(&text) {
+                if !self.draft.replace_edited(&text) {
                     self.notify(
                         "The edited prompt exceeds the composer limit · draft unchanged",
                         Tone::Warning,

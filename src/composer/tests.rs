@@ -56,7 +56,7 @@ fn markers_keep_their_text_for_mixed_and_trailing_breaks() {
     assert!(c.paste_collapsed("one"));
     assert_eq!(
         c.layout(WIDE).rows,
-        ["[Pasted text 1: 5 lines][Pasted text 2: 2 lines][Pasted text 3: 1 lines]"]
+        ["[Pasted text 1: 5 lines][Pasted text 2: 2 lines][Pasted text 3: 1 line]"]
     );
 }
 
@@ -126,7 +126,7 @@ fn inline_paste_is_exact_safe_and_tracks_provenance() {
     assert_eq!(c.text(), "héllo");
     assert!(c.has_paste());
     assert!(!c.paste_exact("\u{202e}bad"));
-    assert!(!c.paste_exact("a\tb"));
+    assert!(!c.paste_exact("a\rb"));
     assert_eq!(c.text(), "héllo");
     c.backspace();
     assert!(c.has_paste());
@@ -359,7 +359,7 @@ fn revision_changes_only_for_edits_and_explicit_resets() {
     c.insert('\u{7}');
     assert!(c.paste_exact(""));
     assert!(c.paste_collapsed(""));
-    assert!(!c.paste_exact("\t"));
+    assert!(!c.paste_exact("\r"));
     assert!(!c.paste_collapsed(&"a".repeat(LIMIT + 1)));
     assert_eq!(c.revision(), previous);
 }
@@ -661,7 +661,7 @@ fn generated_edits_keep_the_caret_valid_and_the_text_intact() {
         }
         let width = [1, 2, 3, 5, 8, 13, 40][roll(7)];
         let mut composer = at(&seed_text, 0);
-        composer.cursor = seed_text.len();
+        composer.cursor = composer.text.len();
         for step in 0..40 {
             let key = KEYS[roll(KEYS.len())];
             let before = composer.text.clone();
@@ -676,7 +676,7 @@ fn generated_edits_keep_the_caret_valid_and_the_text_intact() {
                         // wrapped paste marker; never staying put.
                         let now = composer.layout(width).cursor.0;
                         assert!(now < row, "{round}/{step} up from {row} to {now}");
-                        if composer.collapsed.is_empty() {
+                        if composer.draws_plainly() {
                             assert_eq!(now + 1, row, "{round}/{step} up");
                         }
                     }
@@ -686,7 +686,7 @@ fn generated_edits_keep_the_caret_valid_and_the_text_intact() {
                     if composer.down(width) {
                         let now = composer.layout(width).cursor.0;
                         assert!(now > row, "{round}/{step} down from {row} to {now}");
-                        if composer.collapsed.is_empty() {
+                        if composer.draws_plainly() {
                             assert_eq!(now, row + 1, "{round}/{step} down");
                         }
                     }
@@ -723,9 +723,7 @@ fn generated_edits_keep_the_caret_valid_and_the_text_intact() {
                 "insert" => composer.insert(['a', ' ', '漢', '\u{301}', '\n'][roll(5)]),
                 "paste" => {
                     let piece = PIECES[roll(PIECES.len())];
-                    if !piece.contains('\n') {
-                        composer.paste_exact(piece);
-                    }
+                    composer.paste_exact(piece);
                 }
                 _ => {
                     let lines = 2 + roll(3);
@@ -844,7 +842,7 @@ fn layout_keeps_indentation_and_whitespace_as_typed() {
     composer.layout(4);
     assert_eq!(
         composer.text(),
-        "keep   these    spaces  ",
+        "keep   these\tspaces  ",
         "layout never edits"
     );
 }
@@ -896,7 +894,7 @@ fn narrow_widths_never_overflow_the_caret() {
 
 /// Pieces for generated drafts: words, runs of spaces, newlines, and
 /// wide, combining and joined text.
-const PIECES: [&str; 12] = [
+const PIECES: [&str; 14] = [
     "a",
     "word",
     " ",
@@ -909,6 +907,8 @@ const PIECES: [&str; 12] = [
     "❤\u{fe0f}",
     "supercalifragilistic",
     "-",
+    "\t",
+    "\r\n",
 ];
 
 fn sample(seed: &mut u64, length: usize) -> String {
@@ -1018,12 +1018,419 @@ fn undo_history_is_bounded() {
 #[test]
 fn a_killed_paste_yanks_back_as_the_same_block() {
     let mut c = Composer::default();
+    let mut kills = KillRing::default();
     c.paste_collapsed("a\tb\nc");
-    let killed = c.delete_word();
-    assert!(killed.pasted && c.is_empty());
-    assert!(c.yank(&killed));
+    kills.kill(&mut c, true, Composer::delete_word);
+    assert!(c.is_empty());
+    assert!(kills.yank(&mut c));
+    assert_eq!(c.collapsed_pastes().len(), 1);
     assert_eq!(c.text(), "a\tb\nc");
     assert!(!c.is_visible_single_line());
+}
+
+fn blocks(c: &Composer) -> Vec<&str> {
+    c.collapsed.iter().map(|r| &c.text[r.clone()]).collect()
+}
+
+#[test]
+fn a_block_is_one_word_whatever_its_text() {
+    for block in ["l1\nl2\n", "l1\nl2", " \n ", "a b\nc"] {
+        let mut c = Composer::default();
+        c.paste("please check ");
+        c.paste_collapsed(block);
+        c.word_left();
+        assert_eq!(c.cursor, "please check ".len(), "{block:?}");
+        c.word_right();
+        assert_eq!(c.cursor, c.text.len(), "{block:?}");
+        for cut in [Composer::delete_word, Composer::delete_word_left] {
+            let mut c = c.clone();
+            cut(&mut c);
+            assert_eq!(c.text(), "please check ", "{block:?}");
+        }
+        c.word_left();
+        c.delete_word_right();
+        assert_eq!(c.text(), "please check ", "{block:?}");
+        // A word that touches a block ends at it.
+        let mut c = at("ab", 2);
+        c.paste_collapsed(block);
+        c.paste("cd");
+        c.delete_word();
+        assert_eq!(c.text(), format!("ab{block}"));
+        c.home();
+        c.word_right();
+        assert_eq!(c.cursor, 2);
+    }
+}
+
+#[test]
+fn words_stop_at_punctuation_except_for_ctrl_w() {
+    let mut c = at("see src/utils/foo_bar.ts", 24);
+    let mut stops = Vec::new();
+    while c.cursor > 0 {
+        c.word_left();
+        stops.push(c.cursor);
+    }
+    assert_eq!(stops, [22, 18, 14, 8, 4, 0]);
+    c.word_right();
+    c.word_right();
+    assert_eq!(c.cursor, 7);
+    c.delete_word_right();
+    assert_eq!(c.text(), "see src/foo_bar.ts");
+    c.end();
+    c.delete_word_left();
+    assert_eq!(c.text(), "see src/foo_bar.");
+    c.delete_word();
+    assert_eq!(c.text(), "see ");
+    // Without spaces, each Chinese character and each kana run is a word.
+    let mut c = at("漢字カタカナひらがなab", 0);
+    let mut words = Vec::new();
+    while c.cursor < c.text.len() {
+        let from = c.cursor;
+        c.word_right();
+        words.push(c.text[from..c.cursor].to_owned());
+    }
+    assert_eq!(words, ["漢", "字", "カタカナ", "ひらがな", "ab"]);
+}
+
+#[test]
+fn tabs_stay_exact_and_move_as_one() {
+    let mut c = Composer::default();
+    assert!(c.paste_exact("a\tb\r\n\t\tc"));
+    assert_eq!(c.text(), "a\tb\r\n\t\tc");
+    let layout = c.layout(40);
+    assert_eq!(layout.rows, ["a    b", "        c"]);
+    assert_eq!(layout.cursor, (1, 9));
+    // Clicks land on the nearer edge of the tab.
+    for (col, at) in [(0, 0), (1, 1), (2, 1), (3, 2), (4, 2), (5, 2), (6, 3)] {
+        assert_eq!(layout.source_at(Point { row: 0, col }), Some(at), "{col}");
+    }
+    assert_eq!(layout.word_at(Point { row: 0, col: 2 }), None);
+    let word = layout.word_at(Point { row: 0, col: 5 }).unwrap();
+    assert_eq!(word.source, 2..3);
+    // A drag over part of a tab takes it whole; over the break, the CRLF.
+    let drag = |from: (usize, usize), to: (usize, usize)| {
+        let point = |(row, col)| Point { row, col };
+        let range = layout.selection_range(point(from), point(to)).unwrap();
+        c.text()[range.source].to_owned()
+    };
+    assert_eq!(drag((0, 2), (0, 3)), "\t");
+    assert_eq!(drag((0, 5), (1, 1)), "b\r\n\t");
+    // Up from column 9 clamps to the end; column 4 of a tab is no stop.
+    assert!(c.up(40));
+    assert_eq!(c.layout(40).cursor, (0, 6));
+    c.left();
+    c.left();
+    assert_eq!(c.cursor, 1);
+    c.right();
+    c.backspace();
+    assert_eq!(c.text(), "ab\r\n\t\tc");
+    c.end();
+    c.delete();
+    assert_eq!(c.text(), "ab\t\tc", "a CRLF goes at once");
+    c.home();
+    c.kill_line_end();
+    assert!(c.is_empty());
+}
+
+#[test]
+#[ignore = "measurement"]
+fn measure_layout_with_many_tabs() {
+    let c = at(&"\tlet x = 1;\n".repeat(4_000), 0);
+    let plain = at(&"    let x = 1;\n".repeat(4_000), 0);
+    for (name, mut c) in [("tabs", c), ("spaces", plain)] {
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            std::hint::black_box(c.layout(80));
+        }
+        let layout = started.elapsed() / 10;
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            c.down(80);
+        }
+        eprintln!(
+            "{name}: {layout:?} per layout, {:?} per Down",
+            started.elapsed() / 10
+        );
+    }
+}
+
+#[test]
+fn short_pastes_stay_inline_and_exact() {
+    for text in [
+        "one line\n",
+        "a\nb\nc",
+        "a\nb\nc\n",
+        "a\r\nb",
+        "a\tb",
+        "cafe\u{301}",
+        "ok ❤\u{fe0f}",
+        "👩\u{200d}💻",
+        "각",
+        &"x".repeat(800),
+    ] {
+        let mut c = Composer::default();
+        assert!(c.paste_text(text));
+        assert!(blocks(&c).is_empty(), "{text:?}");
+        assert_eq!(c.text(), text);
+        assert!(c.has_paste());
+    }
+    for text in [
+        "a\nb\nc\nd",
+        &"x".repeat(801),
+        "a\rb",
+        "a\u{1b}[31m",
+        "\u{202e}abc",
+        "\u{301}x",
+        "a\u{200b}b",
+        "a\u{200d}b",
+        "a\u{200c}b",
+        "a\u{e0100}b",
+        "a\u{e0041}b",
+        "a\u{3164}b",
+    ] {
+        let mut c = Composer::default();
+        assert!(c.paste_text(text));
+        assert_eq!(blocks(&c), [text]);
+        assert!(!c.is_visible_single_line());
+    }
+}
+
+#[test]
+fn pasting_a_block_again_opens_it() {
+    let text = "1\n2\n3\n4\t.";
+    let mut c = Composer::default();
+    c.paste_text(text);
+    c.paste_text(text);
+    assert_eq!(c.text(), text);
+    assert!(blocks(&c).is_empty());
+    assert!(c.undo());
+    assert_eq!(blocks(&c), [text], "one undo folds it again");
+    // Not right after the block, or not drawable: another block.
+    c.insert(' ');
+    c.paste_text(text);
+    assert_eq!(blocks(&c), [text, text]);
+    let mut c = Composer::default();
+    c.paste_text("a\u{1b}b");
+    c.paste_text("a\u{1b}b");
+    assert_eq!(blocks(&c).len(), 2);
+}
+
+fn mixed() -> Composer {
+    let mut c = Composer::default();
+    c.paste("fix ");
+    c.paste_collapsed("fn a() {\n\tb();\n}");
+    c.paste(" and ");
+    c.paste_collapsed("x\r\ny\u{1b}");
+    c.paste(" now");
+    c
+}
+
+#[test]
+fn blocks_are_found_read_and_edited_by_number() {
+    let mut c = mixed();
+    assert_eq!(c.nearest_block(), Some(2));
+    c.home();
+    assert_eq!(c.nearest_block(), Some(1));
+    c.cursor = c.collapsed[0].end + 2;
+    assert_eq!(c.nearest_block(), Some(1));
+    c.cursor += 1;
+    assert_eq!(c.nearest_block(), Some(2));
+    assert_eq!(c.block(2), Some("x\r\ny\u{1b}"));
+    assert_eq!(c.block(3), None);
+    assert_eq!(Composer::default().nearest_block(), None);
+
+    let before = c.clone();
+    let caret = c.text().len() - c.cursor;
+    assert!(c.replace_block(1, "one\ttwo"));
+    assert_eq!(c.text(), "fix one\ttwo and x\r\ny\u{1b} now");
+    assert_eq!(blocks(&c), ["one\ttwo", "x\r\ny\u{1b}"]);
+    assert_eq!(
+        c.text().len() - c.cursor,
+        caret,
+        "the caret keeps its place"
+    );
+    assert_eq!(
+        c.layout(WIDE).rows,
+        ["fix [Pasted text 1: 1 line] and [Pasted text 2: 2 lines] now"]
+    );
+    assert!(c.undo());
+    assert_eq!((c.text(), blocks(&c)), (before.text(), blocks(&before)));
+    assert_eq!(c.cursor, before.cursor);
+
+    let revision = c.revision();
+    assert!(c.replace_block(1, "fn a() {\n\tb();\n}"));
+    assert!(!c.replace_block(9, "x"));
+    assert!(!c.replace_block(1, &"x".repeat(LIMIT)));
+    assert!(!c.expand_block(2), "it holds a control");
+    assert_eq!(c.revision(), revision);
+
+    assert!(c.expand_block(1));
+    assert_eq!(c.text(), before.text());
+    assert_eq!(blocks(&c), ["x\r\ny\u{1b}"]);
+    assert!(c.replace_block(2, ""));
+    assert!(blocks(&c).is_empty() && c.text().ends_with(" and  now"));
+}
+
+#[test]
+fn the_editor_round_trip_is_lossless() {
+    let original = mixed();
+    let (one, two) = ("fn a() {\n\tb();\n}", "x\r\ny\u{1b}");
+    for (edited, kept) in [
+        // Typed text changed around the blocks.
+        (format!("Fix {one} and {two} now, please"), vec![one, two]),
+        (format!("{two} before {one}"), vec![two, one]),
+        (format!("{one}{two}"), vec![one, two]),
+        // One edit inside a block keeps it folded.
+        (
+            format!("fix fn a() {{\n\tc();\n}} and {two} now"),
+            vec!["fn a() {\n\tc();\n}", two],
+        ),
+        // Edits in and out of a block open it.
+        (format!("do fn z() {{\n\tb();\n}} and {two} now"), vec![two]),
+        // Which copy was the block is anyone's guess.
+        (format!("{one} or {one}, {two}!"), vec![two]),
+        // A line that cannot be drawn becomes a block.
+        ("a\n\u{1b}[1m\tb\r\nc".into(), vec!["\u{1b}[1m\tb"]),
+        (String::new(), vec![]),
+    ] {
+        let mut c = original.clone();
+        assert!(c.replace_edited(&edited));
+        assert_eq!(c.text(), edited);
+        assert_eq!(blocks(&c), kept, "{edited:?}");
+        assert_eq!(c.pastes.len(), kept.len());
+        assert_eq!(c.cursor, edited.len());
+        for (block, paste) in blocks(&c).iter().zip(&c.pastes) {
+            assert_eq!(paste.lines, line_count(block));
+        }
+        assert!(c.undo(), "one undo reverts it");
+        assert_eq!((c.text(), blocks(&c)), (original.text(), blocks(&original)));
+    }
+    let mut c = original.clone();
+    assert!(!c.replace_edited(&"x".repeat(LIMIT + 1)));
+    assert_eq!(c.text(), original.text());
+}
+
+#[test]
+fn generated_editor_round_trips_keep_every_byte() {
+    let mut seed = 3;
+    let pieces = ["a", "b", "\n", "\t", "\u{1b}", "\r", "é", "\u{301}", "漢"];
+    for round in 0..2_000 {
+        let mut text = |max| -> String {
+            (0..roll(&mut seed, max))
+                .map(|_| pieces[roll(&mut seed, pieces.len())])
+                .collect()
+        };
+        let mut c = Composer::default();
+        c.set(&text(6));
+        c.paste_collapsed(&text(6));
+        c.set_tail(&text(4));
+        c.paste_collapsed(&text(4));
+        let edited = text(16);
+        assert!(c.replace_edited(&edited));
+        assert_eq!(c.text(), edited, "{round}");
+        assert_eq!(c.pastes.len(), c.collapsed.len());
+        for pair in c.collapsed.windows(2) {
+            assert!(pair[0].end <= pair[1].start, "{round} {:?}", c.collapsed);
+        }
+        for width in [1, 5, 40] {
+            let layout = c.layout(width);
+            assert!(layout.cursor.0 < layout.rows.len() && layout.cursor.1 <= width);
+        }
+    }
+}
+
+impl Composer {
+    fn set_tail(&mut self, text: &str) {
+        for ch in text.chars() {
+            self.insert(ch);
+        }
+    }
+}
+
+#[test]
+fn redo_repeats_what_undo_took_back() {
+    let mut c = Composer::default();
+    c.paste("one ");
+    c.paste_collapsed("a\nb");
+    c.insert('!');
+    let full = c.text().to_owned();
+    for _ in 0..3 {
+        assert!(c.undo());
+    }
+    assert!(c.is_empty());
+    for _ in 0..3 {
+        assert!(c.redo());
+    }
+    assert_eq!((c.text(), blocks(&c)), (full.as_str(), vec!["a\nb"]));
+    assert_eq!(c.cursor, full.len());
+    assert!(!c.redo());
+    // A key that changes nothing keeps the redo; an edit drops it.
+    c.undo();
+    c.home();
+    c.backspace();
+    assert!(c.redo());
+    c.undo();
+    c.insert('?');
+    assert!(!c.redo());
+}
+
+#[test]
+fn kills_in_a_row_yank_back_as_they_were() {
+    let mut kills = KillRing::default();
+    let mut c = mixed();
+    let rows = c.layout(WIDE).rows;
+    let text = c.text().to_owned();
+    while !c.is_empty() {
+        kills.kill(&mut c, true, Composer::delete_word);
+    }
+    assert!(kills.yank(&mut c));
+    assert_eq!((c.text(), &c.layout(WIDE).rows), (text.as_str(), &rows));
+    // Both directions around the caret.
+    c.cursor = c.collapsed[0].end;
+    kills.kill(&mut c, true, Composer::kill_line_start);
+    kills.kill(&mut c, false, Composer::kill_line_end);
+    assert!(kills.yank(&mut c));
+    // The first block spans lines, but is one place on its line.
+    assert_eq!((c.text(), &c.layout(WIDE).rows), (text.as_str(), &rows));
+    // Yanked twice, the copies get numbers of their own.
+    assert!(kills.yank(&mut c));
+    let ids: std::collections::HashSet<_> = c.pastes.iter().map(|paste| paste.id).collect();
+    assert_eq!(ids.len(), 4);
+}
+
+#[test]
+fn alt_y_cycles_through_older_kills() {
+    let mut kills = KillRing::default();
+    let mut c = Composer::default();
+    for word in ["one", "two", "three"] {
+        c.set(word);
+        kills.kill(&mut c, true, Composer::delete_word);
+        kills.interrupt();
+    }
+    c.set("> ");
+    assert!(kills.cycle(&mut c));
+    assert_eq!(c.text(), "> ", "only after a yank");
+    kills.yank(&mut c);
+    for expected in ["> two", "> one", "> three", "> two"] {
+        kills.cycle(&mut c);
+        assert_eq!(c.text(), expected);
+    }
+    c.left();
+    kills.cycle(&mut c);
+    assert_eq!(c.text(), "> two", "the caret moved");
+    for _ in 0..100 {
+        c.set("x");
+        kills.kill(&mut c, true, Composer::delete_word);
+        kills.interrupt();
+    }
+    let mut seen = 1;
+    c.set("");
+    kills.yank(&mut c);
+    while seen < 100 && c.text() == "x" {
+        kills.cycle(&mut c);
+        seen += 1;
+    }
+    assert_eq!(seen, 100, "older kills were dropped");
 }
 
 #[test]

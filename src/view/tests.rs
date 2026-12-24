@@ -8710,8 +8710,8 @@ fn embedded_path_edit_has_no_completion_popup_and_submits_once() {
     let edited = "compare @src/v2i with @tests/other 漢字e\u{301} @\"My Notes/plan final.md\"";
     app.draft.end();
     app.draft.insert(' ');
-    app.paste("line one\nline two");
-    let pasted = format!("{edited} line one\nline two");
+    app.paste("line one\nline two\n3\n4");
+    let pasted = format!("{edited} line one\nline two\n3\n4");
     app.staged.push(crate::attachments::Image {
         name: "shot one.png".into(),
         mime: "image/png",
@@ -8731,7 +8731,7 @@ fn embedded_path_edit_has_no_completion_popup_and_submits_once() {
         "Notes/plan",
         "final.md",
         "Pasted",
-        "text 1: 2 lines]",
+        "text 1: 4 lines]",
         "shot one.png",
     ] {
         assert!(before.contains(needle), "missing {needle:?}:\n{before}");

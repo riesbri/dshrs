@@ -3,6 +3,12 @@ use std::ops::Range;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+mod blocks;
+mod kill;
+
+pub use blocks::{displayable, shown_inline};
+pub use kill::{KillRing, Killed};
+
 /// The largest draft the composer accepts, in bytes; also the derived
 /// retention bound for per-session draft stashes in the app. A
 /// paste that would cross it is refused without partial insertion. The
@@ -18,6 +24,8 @@ pub(crate) const LIMIT: usize = 64 * 1024;
 /// than the byte budget is edited without undo rather than copied per edit.
 const UNDO_STEPS: usize = 100;
 const UNDO_BYTES: usize = 4 * 1024 * 1024;
+/// A tab is drawn as this many spaces, moved over as one.
+const TAB: &str = "    ";
 /// How far back from the caret an `@` file mention is looked for.
 const MENTION_BYTES: usize = 1024;
 
@@ -48,14 +56,6 @@ pub struct Mention {
     pub quoted: bool,
 }
 
-/// Text removed by a kill command, for Ctrl-Y.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Killed {
-    pub text: String,
-    /// It held a collapsed paste, so its bytes must be put back exactly.
-    pub pasted: bool,
-}
-
 /// Multi-line prompt editor. `cursor` is a byte offset on a char boundary.
 #[derive(Clone, Default)]
 pub struct Composer {
@@ -71,6 +71,8 @@ pub struct Composer {
     /// caret and text length it was set for, and the column.
     goal: Option<(usize, usize, usize)>,
     undo: Vec<Snapshot>,
+    /// Steps taken back, for redo; any other edit empties it.
+    redo: Vec<Snapshot>,
     /// The last edit's kind with the caret and length it left behind; the
     /// next edit joins it only when both still match.
     last_edit: Option<(Edit, usize, usize)>,
@@ -80,7 +82,7 @@ pub struct Composer {
 /// A collapsed range's text never changes: insertions only shift it, and any
 /// removal that touches it drops it whole, so the line count stays exact
 /// without rescanning the payload on every layout.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Paste {
     id: usize,
     lines: usize,
@@ -186,7 +188,7 @@ impl Layout {
         if self
             .segments
             .iter()
-            .any(|segment| segment.touches_marker(&hit))
+            .any(|segment| segment.kind == SegmentKind::Paste && segment.touches(&hit))
         {
             return self.map_range(hit);
         }
@@ -234,7 +236,7 @@ impl Layout {
             display.clone()
         } else {
             for segment in &self.segments {
-                if segment.touches_marker(&display) {
+                if segment.atomic() && segment.touches(&display) {
                     display.start = display.start.min(segment.display.start);
                     display.end = display.end.max(segment.display.end);
                 }
@@ -263,9 +265,10 @@ impl Composer {
         self.revision
     }
 
+    /// Starts over with `text`: tabs stay, other controls are dropped.
     pub fn set(&mut self, text: &str) {
         self.clear();
-        self.paste(text);
+        self.insert_plain(&unify_breaks(text));
     }
 
     /// A draft with exactly this text, `blocks` collapsed and the caret at the
@@ -309,6 +312,7 @@ impl Composer {
         if kind != Edit::Other && self.last_edit == Some((kind, self.cursor, self.text.len())) {
             return;
         }
+        self.redo.clear();
         if self.text.len() > UNDO_BYTES {
             self.undo.clear();
             return;
@@ -364,33 +368,53 @@ impl Composer {
     pub fn undo(&mut self) -> bool {
         while let Some(step) = self.undo.pop() {
             // An edit that changed nothing (Backspace at the start) is not a step.
-            if step.text == self.text {
+            if step.text == self.text && step.collapsed == self.collapsed {
                 continue;
             }
-            self.text = step.text;
-            self.cursor = step.cursor;
-            self.collapsed = step.collapsed;
-            self.pastes = step.pastes;
-            self.has_paste = step.has_paste;
-            self.revision += 1;
-            self.goal = None;
-            self.last_edit = None;
+            let undone = self.restore(step);
+            if undone.text.len() > UNDO_BYTES {
+                self.redo.clear();
+            } else {
+                self.redo.push(undone);
+            }
             return true;
         }
         false
     }
 
+    /// Repeats the edit last undone; false when there is none.
+    pub fn redo(&mut self) -> bool {
+        let Some(step) = self.redo.pop() else {
+            return false;
+        };
+        let undone = self.restore(step);
+        self.undo.push(undone);
+        true
+    }
+
+    /// Swaps the draft for a snapshot and returns the draft as one.
+    fn restore(&mut self, step: Snapshot) -> Snapshot {
+        self.revision += 1;
+        self.goal = None;
+        self.last_edit = None;
+        Snapshot {
+            text: std::mem::replace(&mut self.text, step.text),
+            cursor: std::mem::replace(&mut self.cursor, step.cursor),
+            collapsed: std::mem::replace(&mut self.collapsed, step.collapsed),
+            pastes: std::mem::replace(&mut self.pastes, step.pastes),
+            has_paste: std::mem::replace(&mut self.has_paste, step.has_paste),
+        }
+    }
+
     /// Replaces the whole draft as one undoable edit. Returns false, leaving
     /// the draft alone, when the text would exceed the limit.
     pub fn replace(&mut self, text: &str) -> bool {
-        // Tabs become four spaces, so this is an upper bound.
-        if text.len() + 3 * text.matches('\t').count() > LIMIT {
+        if text.len() > LIMIT {
             return false;
         }
         self.checkpoint(Edit::Other);
         let undo = std::mem::take(&mut self.undo);
-        self.clear();
-        self.paste(text);
+        self.set(text);
         self.undo = undo;
         self.last_edit = None;
         true
@@ -484,44 +508,48 @@ impl Composer {
         }
     }
 
+    /// Inserts text into a field: tabs become spaces, other controls go.
     pub fn paste(&mut self, text: &str) {
-        let normalized = text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .replace('\t', "    ");
-        let size: usize = normalized
+        self.insert_plain(&unify_breaks(text).replace('\t', TAB));
+    }
+
+    fn insert_plain(&mut self, text: &str) {
+        let kept: String = text
             .chars()
-            .filter(|ch| *ch == '\n' || !ch.is_control())
-            .map(char::len_utf8)
-            .sum();
-        if self.text.len().saturating_add(size) > LIMIT {
+            .filter(|ch| matches!(ch, '\n' | '\t') || !ch.is_control())
+            .collect();
+        if kept.is_empty() || self.text.len().saturating_add(kept.len()) > LIMIT {
             return;
         }
         self.checkpoint(Edit::Other);
-        for ch in normalized.chars() {
-            self.insert_raw(ch);
-        }
+        self.insert_text(&kept);
+        self.settle();
         self.last_edit = None;
     }
 
-    /// Insert exact printable single-line text inline. Returns false if it is too
-    /// large or cannot safely be rendered inline; callers may collapse it instead.
+    /// Inserts exact text at the caret, as one undoable edit. Returns false
+    /// if it is too large or has characters the composer cannot draw for what
+    /// they are; callers may collapse it instead.
     pub fn paste_exact(&mut self, text: &str) -> bool {
-        if self.text.len().saturating_add(text.len()) > LIMIT
-            || text.chars().any(|ch| ch.is_control() || ch.width().unwrap_or(0) == 0 || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        {
+        if self.text.len().saturating_add(text.len()) > LIMIT || !blocks::displayable(text) {
             return false;
         }
+        if text.is_empty() {
+            return true;
+        }
         self.checkpoint(Edit::Other);
+        self.insert_text(text);
+        self.has_paste = true;
+        self.settle();
+        self.last_edit = None;
+        true
+    }
+
+    fn insert_text(&mut self, text: &str) {
         self.shift_insert(text.len());
         self.text.insert_str(self.cursor, text);
         self.cursor += text.len();
-        if !text.is_empty() {
-            self.has_paste = true;
-            self.revision += 1;
-        }
-        self.settle();
-        true
+        self.revision += 1;
     }
 
     /// Whether this draft has received pasted text since it was cleared.
@@ -655,6 +683,7 @@ impl Composer {
     }
 
     /// The atomic paste immediately before or after the cursor.
+    #[cfg(test)]
     pub fn paste_at_cursor(&self) -> Option<&str> {
         self.collapsed
             .iter()
@@ -734,7 +763,7 @@ impl Composer {
         let mut at = self.cursor;
         while at > 0 {
             let prev = self.prev(at);
-            if &self.text[prev..at] == "\n" {
+            if self.text[prev..at].ends_with('\n') && self.block_ending(at).is_none() {
                 break;
             }
             at = prev;
@@ -746,7 +775,7 @@ impl Composer {
         let mut at = self.cursor;
         while at < self.text.len() {
             let next = self.next(at);
-            if &self.text[at..next] == "\n" {
+            if self.text[at..next].ends_with('\n') && self.block_starting(at).is_none() {
                 break;
             }
             at = next;
@@ -777,39 +806,67 @@ impl Composer {
         self.cursor = self.line_end();
     }
 
-    fn word_start(&self) -> usize {
+    fn block_ending(&self, at: usize) -> Option<&Range<usize>> {
+        self.collapsed.iter().find(|range| range.end == at)
+    }
+
+    fn block_starting(&self, at: usize) -> Option<&Range<usize>> {
+        self.collapsed.iter().find(|range| range.start == at)
+    }
+
+    /// Where the word at or before the caret starts. A block is one word,
+    /// whatever its text.
+    fn word_start(&self, word: WordRule) -> usize {
         let mut at = self.cursor;
-        while at > 0 && self.text[..at].ends_with(char::is_whitespace) {
-            at = self.prev(at);
-        }
-        while at > 0 && !self.text[..at].ends_with(char::is_whitespace) {
-            at = self.prev(at);
+        let mut inside = None;
+        while at > 0 {
+            if let Some(block) = self.block_ending(at) {
+                return if inside.is_none() { block.start } else { at };
+            }
+            let prev = self.prev(at);
+            let part = word(&self.text[prev..at]);
+            if inside.is_some() && (part != inside || part == Some(WordPart::Ideograph)) {
+                break;
+            }
+            inside = part;
+            at = prev;
         }
         at
     }
 
-    fn word_end(&self) -> usize {
+    /// Where the word at or after the caret ends.
+    fn word_end(&self, word: WordRule) -> usize {
         let mut at = self.cursor;
-        while at < self.text.len() && self.text[at..].starts_with(char::is_whitespace) {
-            at = self.next(at);
-        }
-        while at < self.text.len() && !self.text[at..].starts_with(char::is_whitespace) {
-            at = self.next(at);
+        let mut inside = None;
+        while at < self.text.len() {
+            if let Some(block) = self.block_starting(at) {
+                return if inside.is_none() { block.end } else { at };
+            }
+            let next = self.next(at);
+            let part = word(&self.text[at..next]);
+            if inside.is_some() && (part != inside || part == Some(WordPart::Ideograph)) {
+                break;
+            }
+            inside = part;
+            at = next;
         }
         at
     }
 
     pub fn word_left(&mut self) {
-        self.cursor = self.word_start();
+        self.cursor = self.word_start(letters);
     }
 
     pub fn word_right(&mut self) {
-        self.cursor = self.word_end();
+        self.cursor = self.word_end(letters);
     }
 
     pub fn backspace(&mut self) {
-        self.checkpoint(Edit::Erase);
         let start = self.prev(self.cursor);
+        if start == self.cursor {
+            return;
+        }
+        self.checkpoint(Edit::Erase);
         self.remove(start, self.cursor);
         self.cursor = start;
         self.settle();
@@ -817,31 +874,29 @@ impl Composer {
     }
 
     pub fn delete(&mut self) {
-        self.checkpoint(Edit::Erase);
         let end = self.next(self.cursor);
+        if end == self.cursor {
+            return;
+        }
+        self.checkpoint(Edit::Erase);
         self.remove(self.cursor, end);
         self.settle();
         self.edited(Edit::Erase);
     }
 
-    fn kill(&mut self, start: usize, end: usize) -> Killed {
-        self.checkpoint(Edit::Other);
-        let killed = Killed {
-            text: self.text[start..end].to_owned(),
-            pasted: self
-                .collapsed
-                .iter()
-                .any(|range| range.start < end && start < range.end),
-        };
-        self.remove(start, end);
-        self.cursor = start;
-        self.settle();
-        self.last_edit = None;
-        killed
+    /// Ctrl-W: delete back to whitespace, or one block.
+    pub fn delete_word(&mut self) -> Killed {
+        self.cut(self.word_start(spaced)..self.cursor)
     }
 
-    pub fn delete_word(&mut self) -> Killed {
-        self.kill(self.word_start(), self.cursor)
+    /// Alt-Backspace: delete back over letters and digits.
+    pub fn delete_word_left(&mut self) -> Killed {
+        self.cut(self.word_start(letters)..self.cursor)
+    }
+
+    /// Alt-D: delete to the end of the word.
+    pub fn delete_word_right(&mut self) -> Killed {
+        self.cut(self.cursor..self.word_end(letters))
     }
 
     /// Ctrl-U: delete to the start of the line, or the newline before it.
@@ -850,7 +905,7 @@ impl Composer {
             start if start == self.cursor => self.prev(self.cursor),
             start => start,
         };
-        self.kill(start, self.cursor)
+        self.cut(start..self.cursor)
     }
 
     /// Ctrl-K: delete to the end of the line, or the newline after it.
@@ -859,19 +914,7 @@ impl Composer {
             end if end == self.cursor => self.next(self.cursor),
             end => end,
         };
-        self.kill(self.cursor, end)
-    }
-
-    /// Ctrl-Y: put killed text back at the caret; false when it does not fit.
-    pub fn yank(&mut self, killed: &Killed) -> bool {
-        if killed.pasted {
-            return self.paste_collapsed(&killed.text);
-        }
-        if self.text.len() + killed.text.len() > LIMIT {
-            return false;
-        }
-        self.paste(&killed.text);
-        true
+        self.cut(self.cursor..end)
     }
 
     /// Moves to the visual row above at the preferred column; false on the
@@ -891,17 +934,16 @@ impl Composer {
             .goal
             .filter(|&(cursor, length, _)| cursor == self.cursor && length == self.text.len())
             .map(|(_, _, column)| column);
-        let moved = if self.collapsed.is_empty() {
+        let moved = if self.draws_plainly() {
             visual_move(&self.text, self.cursor, width, down, goal, |_| true)
         } else {
-            // Move in the text as drawn, where each paste is one marker. Only
-            // a marker's edges are stops, so a row that lies wholly inside a
+            // Move in the text as drawn, where a paste is one marker and a tab
+            // is spaces. Only their edges are stops, so a row that lies wholly inside a
             // wrapped marker is skipped and the result maps back exactly.
             let (display, segments) = self.collapsed_display_mapped();
             let inside = |at: usize| {
-                segments.iter().any(|segment| {
-                    segment.marker && segment.display.start < at && at < segment.display.end
-                })
+                segment_at(&segments, at)
+                    .is_some_and(|segment| segment.atomic() && segment.display.start < at)
             };
             visual_move(&display.text, display.cursor, width, down, goal, |at| {
                 !inside(at)
@@ -942,45 +984,56 @@ impl Composer {
         (&self.text[start..end], column)
     }
 
+    /// Whether the draft is drawn as it is, with nothing standing for a block,
+    /// a tab or a CRLF.
+    fn draws_plainly(&self) -> bool {
+        self.collapsed.is_empty() && !self.text.bytes().any(|b| matches!(b, b'\t' | b'\r'))
+    }
+
     /// The draft as displayed, and how its offsets map back to the real text.
     fn collapsed_display_mapped(&self) -> (Composer, Vec<Segment>) {
         let mut display = Composer::default();
         let mut segments = Vec::new();
-        let mut at = 0;
-        let plain =
-            |display: &mut Composer, segments: &mut Vec<Segment>, from: usize, to: usize| {
-                segments.push(Segment {
-                    display: display.text.len()..display.text.len() + (to - from),
-                    real: from..to,
-                    marker: false,
-                });
-                display.text.push_str(&self.text[from..to]);
-            };
-        for (index, range) in self.collapsed.iter().enumerate() {
-            if self.cursor >= at && self.cursor <= range.start {
-                display.cursor = display.text.len() + self.cursor - at;
+        let mut push = |kind: SegmentKind, real: Range<usize>, drawn: &str| {
+            let start = display.text.len();
+            if self.cursor == real.end {
+                display.cursor = start + drawn.len();
+            } else if real.contains(&self.cursor) {
+                display.cursor = start + self.cursor - real.start;
             }
-            plain(&mut display, &mut segments, at, range.start);
-            if self.cursor == range.start {
-                display.cursor = display.text.len();
-            }
-            let Paste { id, lines } = self.pastes[index];
-            let marker = format!("[Pasted text {id}: {lines} lines]");
+            display.text.push_str(drawn);
             segments.push(Segment {
-                display: display.text.len()..display.text.len() + marker.len(),
-                real: range.clone(),
-                marker: true,
+                display: start..display.text.len(),
+                real,
+                kind,
             });
-            display.text.push_str(&marker);
-            if self.cursor == range.end {
-                display.cursor = display.text.len();
+        };
+        let plain = |push: &mut dyn FnMut(SegmentKind, Range<usize>, &str), from, to| {
+            let mut at = from;
+            for (offset, mark) in self.text[from..to].match_indices(['\t', '\r']) {
+                let start = from + offset;
+                let (end, drawn) = match mark {
+                    "\t" => (start + 1, TAB),
+                    _ if self.text[start + 1..to].starts_with('\n') => (start + 2, "\n"),
+                    _ => continue,
+                };
+                if at < start {
+                    push(SegmentKind::Text, at..start, &self.text[at..start]);
+                }
+                push(SegmentKind::Mark, start..end, drawn);
+                at = end;
             }
+            push(SegmentKind::Text, at..to, &self.text[at..to]);
+        };
+        let mut at = 0;
+        for (range, Paste { id, lines }) in self.collapsed.iter().zip(&self.pastes) {
+            plain(&mut push, at, range.start);
+            let unit = if *lines == 1 { "line" } else { "lines" };
+            let marker = format!("[Pasted text {id}: {lines} {unit}]");
+            push(SegmentKind::Paste, range.clone(), &marker);
             at = range.end;
         }
-        plain(&mut display, &mut segments, at, self.text.len());
-        if self.cursor > at {
-            display.cursor = display.text.len() - (self.text.len() - self.cursor);
-        }
+        plain(&mut push, at, self.text.len());
         (display, segments)
     }
 
@@ -990,7 +1043,7 @@ impl Composer {
     /// ZWJ sequences stay whole and are measured as Ratatui draws them). The
     /// caret column never exceeds `width`, which is the cell after the row.
     pub fn layout(&self, width: usize) -> Layout {
-        if self.collapsed.is_empty() {
+        if self.draws_plainly() {
             self.display_layout(width, Vec::new())
         } else {
             let (display, segments) = self.collapsed_display_mapped();
@@ -1025,32 +1078,89 @@ impl Composer {
 struct Segment {
     display: std::ops::Range<usize>,
     real: std::ops::Range<usize>,
-    /// A collapsed paste's marker: no position inside it is a caret stop.
-    marker: bool,
+    kind: SegmentKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SegmentKind {
+    Text,
+    /// A collapsed paste's marker.
+    Paste,
+    /// Spaces that stand for a tab, or the break of a CRLF.
+    Mark,
 }
 
 impl Segment {
-    fn touches_marker(&self, range: &Range<usize>) -> bool {
-        self.marker && self.display.start < range.end && range.start < self.display.end
+    /// No position inside it is a caret stop.
+    fn atomic(&self) -> bool {
+        self.kind != SegmentKind::Text
     }
+
+    fn touches(&self, range: &Range<usize>) -> bool {
+        self.display.start < range.end && range.start < self.display.end
+    }
+}
+
+/// The segment that draws the byte at `at`. Segments are in order.
+fn segment_at(segments: &[Segment], at: usize) -> Option<&Segment> {
+    let index = segments.partition_point(|segment| segment.display.end <= at);
+    segments
+        .get(index)
+        .filter(|segment| segment.display.contains(&at))
 }
 
 /// The real offset for a displayed one; inside a marker, its nearer edge.
 fn to_real(segments: &[Segment], at: usize) -> usize {
-    for segment in segments {
-        if segment.display.contains(&at) || at == segment.display.end && !segment.marker {
-            if segment.marker {
-                let middle = segment.display.start + segment.display.len() / 2;
-                return if at < middle {
-                    segment.real.start
-                } else {
-                    segment.real.end
-                };
+    match segment_at(segments, at) {
+        Some(segment) if segment.atomic() => {
+            let middle = segment.display.start + segment.display.len() / 2;
+            if at == segment.display.start || at < middle {
+                segment.real.start
+            } else {
+                segment.real.end
             }
-            return segment.real.start + (at - segment.display.start);
         }
+        Some(segment) => segment.real.start + (at - segment.display.start),
+        None => segments.last().map_or(0, |segment| segment.real.end),
     }
-    segments.last().map_or(0, |segment| segment.real.end)
+}
+
+fn unify_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Runs of one part make a word; `None` separates words.
+type WordRule = fn(&str) -> Option<WordPart>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordPart {
+    Letters,
+    Hiragana,
+    Katakana,
+    /// A word of its own: nothing in the text says where Chinese words end.
+    Ideograph,
+}
+
+/// Ctrl-W's words: everything between whitespace.
+fn spaced(grapheme: &str) -> Option<WordPart> {
+    (!grapheme.starts_with(char::is_whitespace)).then_some(WordPart::Letters)
+}
+
+/// The other keys' words: letters and digits, as in Claude Code.
+fn letters(grapheme: &str) -> Option<WordPart> {
+    let ch = grapheme.chars().next().filter(|ch| ch.is_alphanumeric())?;
+    Some(match ch {
+        '\u{3041}'..='\u{309f}' => WordPart::Hiragana,
+        '\u{30a0}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' | '\u{ff66}'..='\u{ff9d}' => {
+            WordPart::Katakana
+        }
+        '\u{3005}'
+        | '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{3ffff}' => WordPart::Ideograph,
+        _ => WordPart::Letters,
+    })
 }
 
 /// One drawn row of the draft, as byte offsets into its text.

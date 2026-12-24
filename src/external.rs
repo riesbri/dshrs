@@ -94,7 +94,7 @@ fn edit_with(command: &str, text: &str, mut tick: impl FnMut() -> bool) -> Resul
     // Editors end a file with a newline the prompt did not have.
     if !text.ends_with('\n') && edited.ends_with('\n') {
         edited.pop();
-        if edited.ends_with('\r') {
+        if edited.ends_with('\r') && !text.ends_with('\r') {
             edited.pop();
         }
     }
@@ -207,6 +207,8 @@ mod tests {
             "hello world"
         );
         assert_eq!(edit("true", "kept\n").unwrap(), "kept\n");
+        let ends = "ends() { echo >> \"$1\"; }; ends";
+        assert_eq!(edit(ends, "a\tb\r").unwrap(), "a\tb\r");
         assert!(edit("false", "x").unwrap_err().contains("editor failed"));
         assert!(edit("no-such-editor-here 2>/dev/null", "x").is_err());
     }
