@@ -266,7 +266,8 @@ impl PasteEditor {
     pub fn paste(&mut self, text: &str, range: Option<Range<usize>>) {
         self.disarm();
         self.cancel_selection();
-        let size = self.text().len() + text.len();
+        let replaced = range.as_ref().map_or(0, Range::len);
+        let size = self.text().len() - replaced + text.len();
         let refused = match &mut self.body {
             Body::Locked(_) => Some("Read-only · ctrl+g edit in your editor · esc close"),
             _ if text.is_empty() => None,

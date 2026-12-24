@@ -155,3 +155,12 @@ fn a_paste_is_exact_or_refused_with_a_reason() {
     panel.paste("Z", Some(0..panel.text().len()));
     assert_eq!(panel.text(), "Z");
 }
+
+#[test]
+fn a_paste_over_a_selection_counts_only_what_stays() {
+    let mut panel = panel(&"x".repeat(EDITABLE_BYTES));
+    panel.paste("Z", None);
+    assert_eq!(panel.text().len(), EDITABLE_BYTES);
+    panel.paste("Z", Some(0..EDITABLE_BYTES));
+    assert!(panel.text() == "Z");
+}
