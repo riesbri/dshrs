@@ -4,7 +4,7 @@ use crate::{
     transcript::{Cell, Info},
     transport::{Approval, Update},
 };
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 use std::time::Instant;
 

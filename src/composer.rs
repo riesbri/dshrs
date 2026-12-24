@@ -4,9 +4,11 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod blocks;
+mod keys;
 mod kill;
 
 pub use blocks::{displayable, shown_inline};
+pub use keys::{COMMAND, Edited, Replaced, chord};
 pub use kill::{KillRing, Killed};
 
 /// The largest draft the composer accepts, in bytes; also the derived

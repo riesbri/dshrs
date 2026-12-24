@@ -2,8 +2,12 @@
 //! where the system clipboard's contents land.
 
 use super::{App, Connection, Effect, Tone};
-use crate::{attachments::Image, composer::Composer, display::safe_text};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::{
+    attachments::Image,
+    composer::{Composer, Replaced, chord},
+    display::safe_text,
+};
+use crossterm::event::{KeyEvent, KeyEventKind};
 use std::ops::Range;
 
 /// Ctrl-V, while the system clipboard is read.
@@ -12,14 +16,6 @@ pub(super) struct Pasting {
     resuming: bool,
     /// The selection it replaces, valid while the draft has this revision.
     over: Option<(Range<usize>, u64)>,
-}
-
-/// Ctrl or Cmd with `letter`; Cmd arrives only where the terminal passes it on.
-fn chord(key: KeyEvent, letter: char) -> bool {
-    key.modifiers
-        .intersects(KeyModifiers::CONTROL | KeyModifiers::SUPER)
-        && !key.modifiers.contains(KeyModifiers::ALT)
-        && matches!(key.code, KeyCode::Char(ch) if ch.eq_ignore_ascii_case(&letter))
 }
 
 impl App {
@@ -90,52 +86,21 @@ impl App {
         range: Range<usize>,
         key: KeyEvent,
     ) -> Option<Option<Effect>> {
-        let modifiers = key.modifiers;
-        let control = modifiers.contains(KeyModifiers::CONTROL);
-        let plain =
-            !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | super::keys::COMMAND);
         let mut effect = None;
-        match key.code {
-            _ if chord(key, 'x') => {
-                let text = self.draft.text().get(range.clone())?.to_owned();
-                let count = text.chars().count();
-                self.notify(format!("Cut · copy sent · {count} characters"), Tone::Info);
-                effect = Some(Effect::Copy(text));
-                self.draft.replace_range(range, |_| true);
-            }
-            KeyCode::Backspace | KeyCode::Delete => {
-                self.draft.replace_range(range, |_| true);
-            }
-            KeyCode::Char('d') if control => {
-                self.draft.replace_range(range, |_| true);
-            }
-            KeyCode::Enter
-                if modifiers.intersects(
-                    KeyModifiers::SHIFT | KeyModifiers::ALT | KeyModifiers::CONTROL,
-                ) =>
-            {
-                self.type_over(range, '\n');
-            }
-            KeyCode::Char('j') if control => self.type_over(range, '\n'),
-            KeyCode::Char('y') if control && !self.kills.is_empty() => {
-                let kills = &mut self.kills;
-                if !self.draft.replace_range(range, |draft| kills.yank(draft)) {
-                    self.notify("Not pasted: the prompt is at its limit", Tone::Warning);
-                }
-            }
-            KeyCode::Char(ch) if plain => self.type_over(range, ch),
-            KeyCode::Char('v') if control => return Some(self.paste_key(Some(range))),
-            _ => return None,
+        match self.draft.selection_key(&mut self.kills, range, key)? {
+            Replaced::Done => {}
+            Replaced::Full => self.notify("Not pasted: the prompt is at its limit", Tone::Warning),
+            Replaced::Cut(text) => effect = Some(self.cut_text(text)),
+            Replaced::Paste(range) => return Some(self.paste_key(Some(range))),
         }
         self.popup = 0;
         Some(effect)
     }
 
-    fn type_over(&mut self, range: Range<usize>, ch: char) {
-        self.draft.replace_range(range, |draft| {
-            draft.insert(ch);
-            true
-        });
+    fn cut_text(&mut self, text: String) -> Effect {
+        let count = text.chars().count();
+        self.notify(format!("Cut · copy sent · {count} characters"), Tone::Info);
+        Effect::Copy(text)
     }
 
     /// The space a tap of the dictation key types.
@@ -144,7 +109,7 @@ impl App {
         let range = self.editable_selection();
         self.cancel_selection();
         match range {
-            Some(range) => self.type_over(range, ' '),
+            Some(range) => self.draft.type_over(range, ' '),
             None => self.draft.insert(' '),
         }
     }
