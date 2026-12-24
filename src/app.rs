@@ -528,7 +528,7 @@ pub struct App {
     pub stopping: bool,
     /// A first Esc on a draft; the second clears it.
     clear_armed: Option<Instant>,
-    /// A prompt reached Harness in this session.
+    /// A prompt or a shell command's output reached Harness in this session.
     prompted: bool,
     /// The Ctrl-P panel, kept while something else is open over it.
     pub paste_editor: Option<Box<PasteEditor>>,
@@ -732,7 +732,7 @@ impl App {
         }
     }
 
-    /// Whether any prompt reached Harness, so the session is worth resuming.
+    /// Whether a prompt or command reached Harness, so the session is worth resuming.
     pub fn prompted(&self) -> bool {
         self.prompted
     }

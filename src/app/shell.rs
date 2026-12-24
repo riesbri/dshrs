@@ -228,6 +228,7 @@ impl App {
         if !state.running() && self.shell.running == Some(run) {
             self.shell.running = None;
             self.sync_activity_clock();
+            self.prompted |= matches!(&state, State::Done(done) if !done.unrecorded);
         }
         self.transcript.update_shell(run, state);
     }

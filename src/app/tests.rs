@@ -17347,7 +17347,9 @@ fn a_shell_command_runs_without_submitting_a_prompt() {
     assert!(app.draft.is_empty() && !app.admitting && app.shell_running());
     assert!(texts(&app).contains(&"shell:git status".to_owned()));
 
+    assert!(!app.prompted());
     app.apply(shell_done(runs[0].0));
+    assert!(app.prompted(), "the session now holds the command");
     assert!(!app.shell_running() && app.started.is_none());
     assert!(app.effects.is_empty());
 }

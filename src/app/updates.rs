@@ -248,6 +248,7 @@ impl App {
                 state,
             } => {
                 if self.replaying {
+                    self.prompted = true;
                     self.remember_replayed_shell(&command);
                 }
                 self.push(Cell::Shell(Shell {
