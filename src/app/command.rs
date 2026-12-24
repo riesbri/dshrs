@@ -97,9 +97,7 @@ impl App {
             );
             return None;
         }
-        self.draft.clear();
-        self.popup = 0;
-        self.leave_history();
+        self.drop_command();
         match command {
             Command::Find => self.open_find(&argument),
             Command::Help => self.modal = Some(Modal::Help),

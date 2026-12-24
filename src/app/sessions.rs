@@ -271,6 +271,7 @@ impl App {
         if from.is_empty() || target == Some(from.as_str()) || self.switch_stash.is_some() {
             return;
         }
+        self.settle_draft();
         let outgoing = self.take_live_stash();
         let evicted = self.stash_insert(from.clone(), outgoing);
         if let Some(stash) = target.and_then(|target| self.stash_take(target)) {
@@ -288,6 +289,7 @@ impl App {
         let Some((from, to)) = self.switch_stash.take() else {
             return;
         };
+        self.settle_draft();
         let from_stash = self.stash_take(&from);
         if !to.is_empty() {
             let live = self.take_live_stash();
@@ -931,9 +933,9 @@ impl App {
         // a resumed session's restored stash, a fresh session's empty
         // composer, or text typed while a startup resume was in flight.
         // Nothing is cleared on attach.
+        self.settle_draft();
         self.history.clear();
         self.history_base = 0;
-        self.browsing = None;
         self.history_edits.clear();
         self.prompted = false;
         self.skills = SkillMenu::default();

@@ -418,3 +418,133 @@ fn redoing_an_edit_to_a_recalled_prompt_keeps_the_draft_behind_it() {
     press(&mut app, KeyCode::Down);
     assert_eq!(app.draft.text(), "draft");
 }
+
+#[test]
+fn recalling_the_entry_on_screen_keeps_its_edits() {
+    let mut app = app();
+    say(&mut app, "earlier");
+    press(&mut app, KeyCode::Up);
+    type_text(&mut app, " EDIT1");
+    control(&mut app, 'r');
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.draft.text(), "earlier EDIT1");
+    type_text(&mut app, " EDIT2");
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.draft.text(), "");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "earlier EDIT1 EDIT2");
+}
+
+#[test]
+fn a_prompt_accepted_while_history_is_open_does_not_come_back() {
+    for accepted in [true, false] {
+        let mut app = app();
+        say(&mut app, "before");
+        type_text(&mut app, "hello");
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Some(Effect::Submit("hello".into()))
+        );
+        press(&mut app, KeyCode::Up);
+        assert_eq!(app.draft.text(), "before");
+        if accepted {
+            app.apply(Update::Accepted);
+        } else {
+            app.apply(Update::Rejected("no".into()));
+        }
+        assert_eq!(app.draft.text(), "before", "what is on screen stays");
+        for _ in 0..3 {
+            press(&mut app, KeyCode::Down);
+        }
+        assert_eq!(app.draft.text(), if accepted { "" } else { "hello" });
+    }
+}
+
+#[test]
+fn a_command_run_from_history_gives_the_draft_back() {
+    let mut app = app();
+    say(&mut app, "sent");
+    mixed_draft(&mut app);
+    press(&mut app, KeyCode::Up);
+    control(&mut app, 'u');
+    type_text(&mut app, "/status");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(rows(&app), [MIXED_ROW]);
+}
+
+#[test]
+fn a_session_switch_from_history_parks_the_draft_with_its_session() {
+    for command in ["/new", "/resume s2", "picker"] {
+        for fails in [false, true] {
+            let mut app = app();
+            app.session_attached = true;
+            say(&mut app, "sent");
+            app.apply(Update::Running(false));
+            type_text(&mut app, "important unsent");
+            press(&mut app, KeyCode::Up);
+            let effect = if command == "picker" {
+                app.pick_session("s2".into(), None)
+            } else {
+                control(&mut app, 'u');
+                type_text(&mut app, command);
+                press(&mut app, KeyCode::Enter)
+            };
+            assert!(
+                matches!(effect, Some(Effect::NewSession | Effect::Resume(_))),
+                "{command}: {effect:?}"
+            );
+            assert_eq!(app.draft.text(), "", "{command}");
+            if fails {
+                app.reject_switch("no");
+            } else {
+                app.session_started("s2".into());
+                assert_eq!(app.draft.text(), "", "{command}");
+                app.apply(Update::Ready);
+                app.pick_session("s1".into(), None);
+            }
+            assert_eq!(app.draft.text(), "important unsent", "{command} {fails}");
+        }
+    }
+}
+
+#[test]
+fn switching_from_an_edited_entry_keeps_both_texts() {
+    let mut app = app();
+    app.session_attached = true;
+    say(&mut app, "sent");
+    app.apply(Update::Running(false));
+    type_text(&mut app, "important unsent");
+    press(&mut app, KeyCode::Up);
+    type_text(&mut app, " and edited");
+    app.pick_session("s2".into(), None);
+    app.session_started("s2".into());
+    app.apply(Update::Ready);
+    app.pick_session("s1".into(), None);
+    assert_eq!(app.draft.text(), "sent and edited");
+    control(&mut app, 'u');
+    control(&mut app, 's');
+    assert_eq!(app.draft.text(), "important unsent");
+}
+
+#[test]
+fn escape_on_the_slash_menu_keeps_an_edited_entry() {
+    let mut app = app();
+    say(&mut app, "sent");
+    type_text(&mut app, "draft");
+    press(&mut app, KeyCode::Up);
+    control(&mut app, 'u');
+    type_text(&mut app, "/pl");
+    assert!(!app.suggestions().is_empty());
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.draft.text(), "draft");
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "/pl");
+    // Without history, undo brings the closed command back.
+    let mut app = self::app();
+    type_text(&mut app, "/pl");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.draft.is_empty());
+    control(&mut app, '_');
+    assert_eq!(app.draft.text(), "/pl");
+}

@@ -341,9 +341,7 @@ impl App {
             return;
         };
         if self.draft.text() == origin {
-            self.draft.clear();
-            self.leave_history();
-            self.popup = 0;
+            self.drop_command();
         }
     }
 
