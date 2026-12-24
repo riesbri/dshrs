@@ -9,7 +9,9 @@ use super::{
 };
 use crate::{
     diff::{Applied, Mark, line_count},
-    highlight, theme,
+    highlight,
+    stopwatch::whole_seconds,
+    theme,
     wrap::RowCopy,
 };
 use ratatui::{
@@ -363,7 +365,14 @@ pub(super) fn render_tool(
         }
         None => (label.to_string(), None),
     };
-    let room = width.saturating_sub(indent + name.width() + 3);
+    // How long it ran, unless that would leave the target too little room.
+    let time = presentation
+        .took
+        .and_then(whole_seconds)
+        .map(|time| format!(" · {time}"))
+        .filter(|time| width >= indent + name.width() + time.width() + 20)
+        .unwrap_or_default();
+    let room = width.saturating_sub(indent + name.width() + 3 + time.width());
     let target_reveal = reveal.filter(|m| m.field == FindField::ToolTarget);
     let (context, context_hl) = match target_reveal {
         Some(m) => match locate_source_line(&full_target, m.start, m.end) {
@@ -372,7 +381,7 @@ pub(super) fn render_tool(
         },
         None => (truncate(context_line, room), None),
     };
-    let mut head = Vec::with_capacity(4);
+    let mut head = Vec::with_capacity(5);
     if indent > 0 {
         head.push(Span::raw(pad.clone()));
     }
@@ -389,6 +398,9 @@ pub(super) fn render_tool(
     if !context.is_empty() {
         head.push(Span::styled(" ", t.subdued()));
         highlight::push(&mut head, &context, t.subdued(), context_hl);
+    }
+    if !time.is_empty() {
+        head.push(Span::styled(time, t.muted()));
     }
     let header = content.lines.len();
     let icon = usize::from(indent > 0);

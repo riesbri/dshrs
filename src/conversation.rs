@@ -3,14 +3,15 @@
 
 use crate::{
     sdk::{applied_diffs, content_text},
-    transport::AppliedDiffs,
+    transport::{AppliedDiffs, Thought},
 };
 use serde_json::Value;
+use std::{collections::HashMap, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
     Reply(String),
-    Reasoning(String),
+    Reasoning(Thought),
     ToolCall {
         id: String,
         name: String,
@@ -28,16 +29,22 @@ pub enum Entry {
 pub fn entries(kind: &str, data: &Value) -> Vec<Entry> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     match kind {
-        "assistant/message" => data["message"]["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|block| match block["type"].as_str() {
-                Some("text") => Some(Entry::Reply(text(&block["text"]))),
-                Some("reasoning") => Some(Entry::Reasoning(text(&block["text"]))),
-                _ => None,
-            })
-            .collect(),
+        "assistant/message" => {
+            let blocks = data["message"]["content"].as_array();
+            let blocks = || blocks.into_iter().flatten();
+            let thoughts = blocks().filter(|block| block["type"] == "reasoning");
+            let mut times = thinking_times(&data["stream"], thoughts.count()).into_iter();
+            blocks()
+                .filter_map(|block| match block["type"].as_str() {
+                    Some("text") => Some(Entry::Reply(text(&block["text"]))),
+                    Some("reasoning") => Some(Entry::Reasoning(Thought {
+                        text: text(&block["text"]),
+                        elapsed: times.next(),
+                    })),
+                    _ => None,
+                })
+                .collect()
+        }
         "tool/call" => vec![Entry::ToolCall {
             id: text(&data["callId"]),
             name: text(&data["name"]),
@@ -72,6 +79,80 @@ pub fn entries(kind: &str, data: &Value) -> Vec<Entry> {
             }]
         }
         _ => Vec::new(),
+    }
+}
+
+/// How long each of a message's `count` thoughts took, from the timed stream
+/// Harness records with it. Empty unless the stream has exactly that many.
+fn thinking_times(stream: &Value, count: usize) -> Vec<Duration> {
+    // First and last time by block, in the order the blocks started.
+    let mut spans: Vec<(u64, u64, u64)> = Vec::new();
+    for record in stream.as_array().into_iter().flatten() {
+        if record["type"] != "reasoning-chunks" {
+            continue;
+        }
+        let (Some(index), Some(start)) = (record["index"].as_u64(), record["time0"].as_u64())
+        else {
+            return Vec::new();
+        };
+        let gaps = record["dt"].as_array().into_iter().flatten();
+        let end = gaps
+            .filter_map(Value::as_u64)
+            .fold(start, u64::saturating_add);
+        match spans.iter_mut().find(|(block, ..)| *block == index) {
+            Some((_, _, last)) => *last = end,
+            None => spans.push((index, start, end)),
+        }
+    }
+    if spans.len() != count {
+        return Vec::new();
+    }
+    spans
+        .into_iter()
+        .map(|(_, start, end)| Duration::from_millis(end.saturating_sub(start)))
+        .collect()
+}
+
+/// Times tool calls by the times Harness records on its events.
+#[derive(Default)]
+pub struct CallTimes {
+    /// When each unfinished call of the turn started, later by the time it
+    /// waited for approvals.
+    started: HashMap<String, u64>,
+    /// The call each open approval is for, and when it was asked.
+    asked: HashMap<String, (String, u64)>,
+}
+
+impl CallTimes {
+    /// Takes the session's next event. When it is a call's result, returns
+    /// the call and how long it ran.
+    pub fn event(&mut self, event: &Value) -> Option<(String, Duration)> {
+        let data = &event["data"];
+        let time = event["time"].as_u64()?;
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        match event["type"].as_str()? {
+            "turn/start" => *self = Self::default(),
+            "tool/call" => {
+                self.started.insert(text(&data["callId"])?, time);
+            }
+            "approval/asked" => {
+                self.asked
+                    .insert(text(&data["id"])?, (text(&data["callId"])?, time));
+            }
+            "approval/decided" => {
+                let (call, asked) = self.asked.remove(data["id"].as_str()?)?;
+                if let Some(started) = self.started.get_mut(&call) {
+                    *started = started.saturating_add(time.saturating_sub(asked));
+                }
+            }
+            "tool/result" => {
+                let id = data["message"]["toolCallId"].as_str()?;
+                let (id, started) = self.started.remove_entry(id)?;
+                return Some((id, Duration::from_millis(time.saturating_sub(started))));
+            }
+            _ => {}
+        }
+        None
     }
 }
 

@@ -575,7 +575,7 @@ fn texts(app: &App) -> Vec<String> {
         .filter_map(|cell| match cell {
             Cell::User(text) => Some(format!("user:{text}")),
             Cell::Assistant(text) => Some(format!("assistant:{text}")),
-            Cell::Thinking(text) => Some(format!("thinking:{text}")),
+            Cell::Thinking(thought) => Some(format!("thinking:{}", thought.text)),
             Cell::Tool(tool) => Some(format!(
                 "tool:{}:{}",
                 tool.name,
@@ -5856,13 +5856,14 @@ fn replayed_history_fills_the_transcript_quietly() {
 /// `layout_live` keeps extending its rows in place; they must always equal
 /// a from-scratch render of the same live reply.
 fn assert_live_matches(app: &mut App, width: usize, view: View, context: &str) {
-    app.layout_live(width, view);
+    let now = Instant::now();
+    app.layout_live(width, view, now);
     let expanded = app.live_thought_expanded;
     let placement = app.live_thought_placement(view, expanded);
     let want = app
         .live
         .as_mut()
-        .map(|live| live.render(width, view, expanded, placement))
+        .map(|live| live.render(width, view, expanded, placement, now))
         .unwrap_or_default();
     assert!(
         app.live_rows.lines == want.lines
@@ -6136,7 +6137,7 @@ fn live_rows_restart_with_each_stream_and_clear_on_commit() {
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Reply(doc.into()));
     assert!(app.live.is_none());
-    app.layout_live(50, View::default());
+    app.layout_live(50, View::default(), Instant::now());
     assert!(app.live_rows.lines.is_empty() && app.live_rows.copy.is_empty());
 
     app.apply(Update::Stream(Stream::Start));
@@ -6209,12 +6210,12 @@ fn fenced_live_stream_uses_a_checkpoint_and_matches_whole_render() {
 
     // The close continues incrementally; the following paragraph matches a
     // whole render.
-    app.layout_live(40, View::default());
+    app.layout_live(40, View::default(), Instant::now());
     assert_live_matches(&mut app, 40, View::default(), "after close");
     app.apply(Update::Stream(Stream::Clear));
     app.apply(Update::Reply(doc));
     assert!(app.live.is_none());
-    app.layout_live(40, View::default());
+    app.layout_live(40, View::default(), Instant::now());
     assert!(app.live_rows.lines.is_empty() && app.live_rows.copy.is_empty());
 }
 

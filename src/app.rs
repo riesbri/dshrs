@@ -424,6 +424,8 @@ pub struct App {
     /// Rows at the end of `live_rows` that are the preparing row (and its
     /// spacer), laid out afresh each time after the incremental rows.
     live_tail: usize,
+    /// Running calls whose time is stopped while they wait for an approval.
+    held_calls: Vec<String>,
     live_layout: Option<LiveLayout>,
     /// The user expanded the streaming thought by its `✻`.
     live_thought_expanded: bool,
@@ -637,6 +639,7 @@ impl App {
             live: None,
             live_rows: RenderedContent::default(),
             live_tail: 0,
+            held_calls: Vec::new(),
             live_layout: None,
             live_thought_expanded: false,
             live_owner: None,

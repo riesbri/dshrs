@@ -6996,6 +6996,8 @@ fn the_pulse_runs_only_while_a_turn_runs_in_colour_and_in_view() {
             pulsing
         };
         assert_eq!(pulsing(&mut app, at(1)), Some(at(600)));
+        // The call's time asks for its own frames.
+        assert_eq!(pulsing(&mut app, at(700)), Some(at(1000)));
         let next = activity_frames(&mut app, 60, 16, at(1)).next;
         assert!(next.is_some_and(|next| next <= at(600)), "{next:?}");
         for index in 0..20 {
@@ -9327,4 +9329,98 @@ fn a_collapsed_thought_shows_what_is_being_written() {
         assert!(frame.contains("returns today"), "{frame}");
         assert!(!frame.contains("Then its callers"), "{frame}");
     }
+}
+
+#[test]
+fn a_thought_shows_its_time_and_keeps_its_text_in_place() {
+    use crate::transport::{Stream, Thought};
+    let t0 = Instant::now();
+    let at = |ms| t0 + Duration::from_millis(ms);
+    for in_run in [false, true] {
+        let mut app = if in_run { folded_run_app() } else { app() };
+        app.apply_at(Update::Running(true), t0);
+        app.apply_at(Update::Stream(Stream::Start), t0);
+        app.apply_at(Update::Stream(Stream::Reasoning("one two".into())), t0);
+        let frame = screen_at(&mut app, 80, 16, at(900));
+        assert!(frame.contains("✻ one two"), "{frame}");
+        // The frame that changes the seconds is asked for, and no text is.
+        assert_eq!(app.next_second(at(900)), Some(at(1000)));
+        let frame = screen_at(&mut app, 80, 16, at(12_000));
+        assert!(frame.contains("✻ Thinking 12s · one two"), "{frame}");
+        // A call's arguments are not thinking.
+        let tool = Stream::Tool {
+            index: 1,
+            name: Some("bash".into()),
+            bytes: 3,
+        };
+        app.apply_at(Update::Stream(tool), at(12_500));
+        assert_eq!(app.next_second(at(13_000)), None);
+        app.apply_at(Update::Stream(Stream::Clear), at(20_000));
+        app.apply_at(
+            Update::Reasoning(Thought {
+                text: "one two\nthree".into(),
+                elapsed: Some(Duration::from_millis(12_500)),
+            }),
+            at(20_000),
+        );
+        let frame = screen_at(&mut app, 80, 16, at(20_000));
+        assert!(
+            frame.contains("✻ Thought for 12s · one two"),
+            "{in_run}: {frame}"
+        );
+        // Too narrow for both: the text wins.
+        let frame = screen_at(&mut app, 40, 16, at(20_000));
+        assert!(in_run || frame.contains("✻ one two"), "{frame}");
+    }
+}
+
+#[test]
+fn a_running_call_shows_its_time_without_the_wait_for_an_approval() {
+    let t0 = Instant::now();
+    let at = |secs| t0 + Duration::from_secs(secs);
+    let mut app = running_call(t0);
+    let shows = |app: &mut App, secs, text: &str| {
+        let frame = screen_at(app, 60, 24, at(secs));
+        assert!(frame.contains(text), "{secs}s: {frame}");
+    };
+    let bare = |app: &mut App, secs| {
+        let frame = screen_at(app, 60, 24, at(secs));
+        assert!(!frame.contains("make · "), "{frame}");
+    };
+    bare(&mut app, 0);
+    shows(&mut app, 5, "⎿ make · 5s");
+    app.apply_at(
+        Update::Approval(crate::transport::Approval {
+            ticket: 1,
+            tool: "bash".into(),
+            call: Some("1".into()),
+            reason: None,
+            child_session: None,
+        }),
+        at(6),
+    );
+    assert_eq!(app.next_second(at(30)), None);
+    app.apply_at(Update::ApprovalSettled { ticket: 1 }, at(60));
+    shows(&mut app, 62, "⎿ make · 8s");
+    // Finished: Harness's own record, also on the opened call.
+    app.apply_at(
+        Update::ToolResult {
+            id: "1".into(),
+            output: "ok".into(),
+            error: false,
+            diffs: None,
+        },
+        at(63),
+    );
+    app.apply_at(
+        Update::ToolTook {
+            id: "1".into(),
+            elapsed: Duration::from_secs(9),
+        },
+        at(63),
+    );
+    shows(&mut app, 90, "⎿ ✓ make · 9s");
+    assert_eq!(app.next_second(at(90)), None);
+    app.display = Display::Detailed;
+    shows(&mut app, 90, "❯ Bash make · 9s");
 }

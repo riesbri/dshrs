@@ -4,7 +4,7 @@ mod search;
 mod text;
 mod tools;
 
-pub use cells::{reasoning_rows_indented, streaming_thought_row};
+pub use cells::{reasoning_rows_indented, streaming_thought_row, streaming_thought_time};
 pub use runs::RunInfo;
 pub(crate) use runs::run_icon;
 use runs::{Hint, Kind, Summary, ToolFacts, kind, summary_row};
@@ -31,12 +31,16 @@ use tools::{DETAILED_PREVIEW, RESULT_GUTTER, call_details, render_tool, summariz
 use crate::{
     diff::Applied,
     display::{safe_text, safe_text_owned},
+    stopwatch::Stopwatch,
     theme,
-    transport::{AppliedDiffs, SubagentOutcome, Todo},
+    transport::{AppliedDiffs, SubagentOutcome, Thought, Todo},
     wrap::{RowCopy, WrappedRow},
 };
 use ratatui::text::{Line, Span};
-use std::collections::VecDeque;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 /// Static facts about the attached Harness session, shown in the header and footer.
 #[derive(Clone, Default)]
@@ -50,7 +54,7 @@ pub enum Cell {
     Header(Info),
     User(String),
     Assistant(String),
-    Thinking(String),
+    Thinking(Thought),
     Tool(Tool),
     Todos(Vec<Todo>),
     Notice(String),
@@ -346,6 +350,8 @@ struct Presentation {
     /// below everything the run shows, so that it stays in view as the run
     /// grows. `draw_live_line` fills it.
     live_line: bool,
+    /// How long the call ran, once it has finished.
+    took: Option<Duration>,
 }
 
 /// Shows paths under the home directory as `~/…`.
@@ -393,6 +399,10 @@ struct Entry {
     facts: Option<ToolFacts>,
     /// Searchable content version: bumped when a tool result changes.
     find_version: u64,
+    /// How long a call has been running here. Replayed calls have none.
+    running: Option<Stopwatch>,
+    /// How long the call ran, by Harness's record.
+    took: Option<Duration>,
 }
 
 /// Cells that arrived since the transcript started, for the "new below"
@@ -513,6 +523,8 @@ pub struct Transcript {
     streaming: Option<String>,
     /// A thought streaming into the active run draws rows of its own.
     thought_in_place: bool,
+    /// When the next layout is drawn, for the time on the live line.
+    now: Option<Instant>,
     /// What streaming tool-call arguments prepare (`Preparing Write… · 12.0 KB`), when
     /// they are the latest provisional output: the active run's live line.
     preparing: Option<String>,
@@ -624,6 +636,7 @@ impl Transcript {
             hint: None,
             streaming: None,
             thought_in_place: false,
+            now: None,
             preparing: None,
             layouts: 0,
             relocation: None,
@@ -835,6 +848,8 @@ impl Transcript {
             group_open: None,
             presentation: Presentation::default(),
             find_version: 0,
+            running: None,
+            took: None,
         });
         self.next_cell_id = self.next_cell_id.wrapping_add(1);
         self.revision = self.revision.wrapping_add(1);
@@ -856,6 +871,50 @@ impl Transcript {
 
     pub fn has_evicted_rows(&self) -> bool {
         self.evicted_rows != 0
+    }
+
+    fn call_mut(&mut self, id: &str) -> Option<&mut Entry> {
+        self.cells
+            .iter_mut()
+            .rev()
+            .find(|entry| matches!(&entry.cell, Cell::Tool(tool) if tool.id == id))
+    }
+
+    /// The call just pushed runs from `now`.
+    pub fn start_call(&mut self, now: Instant) {
+        if let Some(entry) = self.cells.back_mut() {
+            entry.running = Some(Stopwatch::started(now));
+        }
+    }
+
+    /// Stops a running call's time while it waits for an approval.
+    pub fn hold_call(&mut self, id: &str, held: bool, now: Instant) {
+        if let Some(running) = self.call_mut(id).and_then(|entry| entry.running.as_mut()) {
+            if held {
+                running.pause(now);
+            } else {
+                running.run(now);
+            }
+        }
+    }
+
+    /// How long a finished call ran.
+    pub fn set_took(&mut self, id: &str, elapsed: Duration) {
+        if let Some(entry) = self.call_mut(id) {
+            entry.took = Some(elapsed);
+            self.grouped = None;
+            self.touch();
+        }
+    }
+
+    /// The time the next layout is for.
+    pub fn set_now(&mut self, now: Instant) {
+        self.now = Some(now);
+    }
+
+    /// When the time on the live line changes next, if it shows one.
+    pub fn next_second(&self, now: Instant) -> Option<Instant> {
+        self.running_call()?.next_second(now)
     }
 
     /// Records a tool result on its call; the diff comes back when the call
@@ -1057,7 +1116,7 @@ impl Transcript {
     #[cfg(test)]
     pub fn thought_expanded(&self, text: &str) -> Option<bool> {
         self.cells.iter().find_map(|entry| match &entry.cell {
-            Cell::Thinking(thought) if thought.contains(text) => Some(entry.expanded),
+            Cell::Thinking(thought) if thought.text.contains(text) => Some(entry.expanded),
             _ => None,
         })
     }

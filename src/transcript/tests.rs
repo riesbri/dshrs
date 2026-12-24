@@ -435,7 +435,7 @@ fn eviction_relocates_rows_when_reasoning_follows_the_evicted_call() {
             for id in 0..4 {
                 let output = format!("{id}-out1\n{id}-out2");
                 transcript.push(tool(&id.to_string(), "bash", Some(&output), false));
-                transcript.push(Cell::Thinking(format!("thought {id}\nmore {id}")));
+                transcript.push(Cell::Thinking(format!("thought {id}\nmore {id}").into()));
             }
             let view = View {
                 display,
@@ -1312,7 +1312,7 @@ fn a_new_call_never_moves_the_rows_above_it() {
             transcript
                 .update_tool(&id, "one\ntwo\nthree\nfour\nfive", false, None)
                 .unwrap();
-            transcript.push(Cell::Thinking(format!("next step {n}\nmore")));
+            transcript.push(Cell::Thinking(format!("next step {n}\nmore").into()));
             let thought = shown(&mut transcript, 60, view(display));
             for rows in [&running, &thought] {
                 assert_eq!(rows.len(), 4, "{display:?} {n}: {rows:#?}");
@@ -1336,7 +1336,8 @@ fn display_modes_change_presentation_only() {
             .cells()
             .map(|cell| match cell {
                 Cell::Tool(tool) => format!("tool:{}:{:?}", tool.id, tool.output),
-                Cell::User(text) | Cell::Assistant(text) | Cell::Thinking(text) => text.clone(),
+                Cell::User(text) | Cell::Assistant(text) => text.clone(),
+                Cell::Thinking(thought) => thought.text.clone(),
                 _ => String::new(),
             })
             .collect::<Vec<_>>()

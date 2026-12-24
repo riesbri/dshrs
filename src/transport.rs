@@ -3,6 +3,7 @@ use crate::custom_wire::{CustomCall, CustomError, CustomReply};
 use crate::settings::{SettingsCall, SettingsError, SettingsReply};
 use crate::work::model::{WorkCall, WorkEvent};
 use std::io;
+use std::time::Duration;
 
 /// A streaming catalog read: partial rows first, then the ready payload.
 #[derive(Debug, PartialEq)]
@@ -63,6 +64,29 @@ pub struct FileDiff {
 pub struct AppliedDiffs {
     pub hunks: Vec<FileDiff>,
     pub omitted: usize,
+}
+
+/// One committed thought and, when Harness recorded it, how long the model
+/// spent on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Thought {
+    pub text: String,
+    pub elapsed: Option<Duration>,
+}
+
+impl From<String> for Thought {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            elapsed: None,
+        }
+    }
+}
+
+impl From<&str> for Thought {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
 }
 
 /// Semantic session updates; the frontend never sees wire frames.
@@ -148,7 +172,7 @@ pub enum Update {
     /// Committed assistant text.
     Reply(String),
     /// Committed model reasoning.
-    Reasoning(String),
+    Reasoning(Thought),
     ToolCall {
         id: String,
         name: String,
@@ -161,6 +185,12 @@ pub enum Update {
         /// The change a successful file-mutating call applied, when Harness
         /// reported valid hunks in the result's `meta`. Presentation only.
         diffs: Option<AppliedDiffs>,
+    },
+    /// How long the call that just finished ran by Harness's own record,
+    /// without the time it waited for an approval.
+    ToolTook {
+        id: String,
+        elapsed: Duration,
     },
     Usage {
         input: u64,

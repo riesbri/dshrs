@@ -378,8 +378,9 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
     activity_frames
 }
 
-/// Draws the transcript page. Returns the next pulse boundary when a
-/// live dot on the page pulses, and `None` when none is in view.
+/// Draws the transcript page. Returns when it changes by itself next: a live
+/// dot on the page pulses or a time shown for running work moves on. `None`
+/// when neither is in view.
 fn transcript(
     app: &mut App,
     frame: &mut Frame,
@@ -431,7 +432,7 @@ fn transcript(
     let committed = if let Some(previous) = held {
         previous.committed.saturating_sub(evicted)
     } else {
-        app.layout_live(width, view);
+        app.layout_live(width, view, now);
         app.transcript.height(width, view)
     };
     let geometry = Geometry {
@@ -509,7 +510,10 @@ fn transcript(
     // on the cloned page, so the phase never invalidates the render cache.
     // The provisional preparing row is laid out each frame but pulses the
     // same way, so the two sources share one pass.
-    let mut pulsing = None;
+    // The times are on the run's last row or below it.
+    let mut pulsing = app
+        .next_second(now)
+        .filter(|_| held.is_none() && top + page >= committed);
     if let Some((bright, next)) = pulse {
         let style = t.pulse(bright);
         let live = app.live_rows.pulses.iter().filter_map(|pulse| {
@@ -525,7 +529,7 @@ fn transcript(
                 .and_then(|line| line.spans.get_mut(pulse.span))
             {
                 span.style = span.style.patch(style);
-                pulsing = Some(next);
+                pulsing = Some(pulsing.map_or(next, |at| at.min(next)));
             }
         }
     }

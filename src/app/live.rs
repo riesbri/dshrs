@@ -6,10 +6,12 @@ use crate::{
     live::{Live, LiveKind, LiveTool},
     transcript::{
         Cell, RenderedContent, Thinking, View, reasoning_rows_indented, streaming_thought_row,
+        streaming_thought_time,
     },
-    transport::Stream,
+    transport::{Stream, Thought},
     wrap::RowCopy,
 };
+use std::time::Instant;
 
 /// Confirmed expansions waiting for their commit; streams rarely run more
 /// than a step or two ahead of the SDK, so overflow is a documented
@@ -29,6 +31,7 @@ fn thought_rows(
     thinking: Thinking,
     expanded: bool,
     placement: LiveThoughtPlacement,
+    now: Instant,
 ) -> RenderedContent {
     let indent = match placement {
         LiveThoughtPlacement::Absorbed => return RenderedContent::default(),
@@ -36,8 +39,9 @@ fn thought_rows(
         LiveThoughtPlacement::Standalone => 0,
     };
     if thinking == Thinking::Collapsed && !expanded {
-        let row = live.thought_row(width.saturating_sub(indent + 2));
-        return streaming_thought_row(row, width, indent);
+        let room = width.saturating_sub(indent + 2);
+        let (time, room) = streaming_thought_time(live.thinking().elapsed(now), room);
+        return streaming_thought_row(&time, live.thought_row(room), width, indent);
     }
     reasoning_rows_indented(&live.reasoning, width, thinking, expanded, indent)
 }
@@ -85,6 +89,8 @@ pub(super) struct LiveLayout {
     pub(super) key: LiveLayoutKey,
     pub(super) laid_out: bool,
     pub(super) reasoning_len: usize,
+    /// Whole seconds of thinking a collapsed thought shows.
+    seconds: u64,
     pub(super) text_len: usize,
     pub(super) head: usize,
     pub(super) stable_len: usize,
@@ -101,6 +107,7 @@ impl LiveLayout {
             key,
             laid_out: false,
             reasoning_len: 0,
+            seconds: 0,
             text_len: 0,
             head: 0,
             stable_len: 0,
@@ -122,12 +129,13 @@ impl Live {
         view: View,
         expanded: bool,
         placement: LiveThoughtPlacement,
+        now: Instant,
     ) -> RenderedContent {
         use ratatui::text::{Line, Span};
         let t = crate::theme::get();
         let mut content = RenderedContent::default();
         self.forget_thought_row();
-        let reasoning = thought_rows(self, width, view.thinking, expanded, placement);
+        let reasoning = thought_rows(self, width, view.thinking, expanded, placement, now);
         if !reasoning.lines.is_empty() {
             let spacer = usize::from(placement == LiveThoughtPlacement::Standalone);
             if spacer > 0 {
@@ -176,7 +184,7 @@ impl App {
 
     /// Refresh the single provisional row cache only when presenting the
     /// current transcript, never while a selection owns the last layout.
-    pub fn layout_live(&mut self, width: usize, view: View) {
+    pub fn layout_live(&mut self, width: usize, view: View, now: Instant) {
         use ratatui::text::{Line, Span};
         // The preparing row follows every other provisional row. Take it off
         // first, so the incremental layout below only sees its own rows.
@@ -185,7 +193,8 @@ impl App {
         self.live_rows.lines.truncate(keep);
         self.live_rows.copy.truncate(keep);
         self.live_rows.pulses.clear();
-        self.layout_live_rows(width, view);
+        self.transcript.set_now(now);
+        self.layout_live_rows(width, view, now);
         // Streaming call arguments are shown by size only: as the active
         // run's live line, or, before the turn has a run or below other
         // provisional rows, as a row at the tail. Without a run, the run's
@@ -238,6 +247,44 @@ impl App {
         self.live_tail = 2;
     }
 
+    /// When a time shown for running work changes next. As for every other
+    /// animation, none does behind a dialog or while the user decides.
+    pub(crate) fn next_second(&self, now: Instant) -> Option<Instant> {
+        if self.modal.is_some() || !self.interactions.is_empty() {
+            return None;
+        }
+        let thinking = self
+            .live
+            .as_ref()
+            .filter(|_| self.thinking == Thinking::Collapsed && !self.live_thought_expanded)
+            .and_then(|live| live.thinking().next_second(now));
+        [thinking, self.transcript.next_second(now)]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Stops the time of calls that wait for the user's approval.
+    pub(super) fn hold_waiting_calls(&mut self, now: Instant) {
+        if self.interactions.is_empty() && self.held_calls.is_empty() {
+            return;
+        }
+        let waiting: Vec<String> = self
+            .interactions
+            .iter()
+            .filter_map(|interaction| interaction.approval_call().map(str::to_owned))
+            .collect();
+        for call in &self.held_calls {
+            if !waiting.contains(call) {
+                self.transcript.hold_call(call, false, now);
+            }
+        }
+        for call in &waiting {
+            self.transcript.hold_call(call, true, now);
+        }
+        self.held_calls = waiting;
+    }
+
     /// How a streaming thought should be laid out relative to the committed
     /// transcript under `view`. A thought joining a folded run under the
     /// default collapsed setting is absorbed into the run's hint; one that
@@ -258,7 +305,7 @@ impl App {
         }
     }
 
-    fn layout_live_rows(&mut self, width: usize, view: View) {
+    fn layout_live_rows(&mut self, width: usize, view: View, now: Instant) {
         use ratatui::text::{Line, Span};
         let expanded = self.live_thought_expanded;
         let placement = self.live_thought_placement(view, expanded);
@@ -274,8 +321,9 @@ impl App {
         // rows of its own, never both, and its commit keeps that choice.
         let thought = !live.reasoning.trim().is_empty();
         let streaming = (thought && placement == LiveThoughtPlacement::Absorbed).then(|| {
-            live.thought_row(width.saturating_sub(LIVE_LINE_LEAD))
-                .to_owned()
+            let room = width.saturating_sub(LIVE_LINE_LEAD);
+            let (time, room) = streaming_thought_time(live.thinking().elapsed(now), room);
+            time + live.thought_row(room)
         });
         self.transcript.set_streaming_thought(streaming);
         self.transcript
@@ -302,8 +350,11 @@ impl App {
             }
         };
         let rows = &mut self.live_rows;
-        if !layout.laid_out || layout.reasoning_len != live.reasoning.len() {
-            let reasoning = thought_rows(live, width, thinking, expanded, placement);
+        let seconds = live.thinking().elapsed(now).as_secs();
+        let ticked = thinking == Thinking::Collapsed && !expanded && layout.seconds != seconds;
+        layout.seconds = seconds;
+        if !layout.laid_out || ticked || layout.reasoning_len != live.reasoning.len() {
+            let reasoning = thought_rows(live, width, thinking, expanded, placement, now);
             let spacer = usize::from(
                 placement == LiveThoughtPlacement::Standalone && !reasoning.lines.is_empty(),
             );
@@ -483,9 +534,10 @@ impl App {
         self.committing = None;
     }
 
-    pub(super) fn reasoning_committed(&mut self, text: String) {
-        if !text.trim().is_empty() {
-            self.push(Cell::Thinking(safe_text_owned(text)));
+    pub(super) fn reasoning_committed(&mut self, mut thought: Thought) {
+        if !thought.text.trim().is_empty() {
+            thought.text = safe_text_owned(thought.text);
+            self.push(Cell::Thinking(thought));
             if let Some(id) = self.transcript.last_id()
                 && let Some(committing) = self.committing
             {
@@ -506,7 +558,7 @@ impl App {
     }
 
     /// Provisional output of the attempt being streamed.
-    pub(super) fn stream(&mut self, stream: Stream) {
+    pub(super) fn stream(&mut self, stream: Stream, now: Instant) {
         match stream {
             Stream::Start => {
                 self.clear_live();
@@ -520,6 +572,7 @@ impl App {
             Stream::Text(_) | Stream::Reasoning(_) | Stream::Tool { .. } => {
                 if let Some(live) = &mut self.live {
                     live.push(stream);
+                    live.track(now);
                 }
             }
             Stream::Clear => self.clear_live(),

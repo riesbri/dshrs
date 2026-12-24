@@ -2,8 +2,10 @@
 
 use crate::{
     display::{safe_text, safe_text_owned},
+    stopwatch::Stopwatch,
     transport::Stream,
 };
+use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -18,6 +20,8 @@ pub struct Live {
     pub latest: Option<LiveKind>,
     /// Where the row of reasoning being written starts, at a width.
     row: (usize, usize),
+    /// How long the model has been thinking, once `track` keeps it.
+    thinking: Stopwatch,
 }
 
 /// What kind of provisional output arrived last.
@@ -82,6 +86,19 @@ fn row_end(text: &str, width: usize) -> Option<usize> {
 }
 
 impl Live {
+    /// Keeps the time spent thinking, as of the delta just added.
+    pub fn track(&mut self, now: Instant) {
+        if self.latest == Some(LiveKind::Reasoning) {
+            self.thinking.run(now);
+        } else {
+            self.thinking.pause(now);
+        }
+    }
+
+    pub fn thinking(&self) -> &Stopwatch {
+        &self.thinking
+    }
+
     /// The row of reasoning being written now, for a one-row view: the last
     /// line that has text, wrapped at `width`. Text already shown keeps its
     /// column, and a full row gives way to the next.

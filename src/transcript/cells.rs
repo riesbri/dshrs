@@ -5,7 +5,9 @@ use super::{
     ToolFacts, preview_row, render_tool, row_has_highlight, thought_level, truncate, window_text,
 };
 use crate::{
-    attachments, highlight, markdown, theme,
+    attachments, highlight, markdown,
+    stopwatch::whole_seconds,
+    theme,
     transport::{SubagentOutcome, TodoStatus},
     wrap::{RowCopy, wrap_rows},
 };
@@ -13,6 +15,7 @@ use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
+use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
 /// Provisional (streaming) reasoning. It follows only its own setting — no
@@ -27,6 +30,7 @@ pub fn reasoning_rows_indented(
     indent: usize,
 ) -> RenderedContent {
     thought_rows(
+        "",
         text,
         width,
         thought_level(thinking, expanded),
@@ -35,10 +39,42 @@ pub fn reasoning_rows_indented(
     )
 }
 
+/// Columns kept for a streaming thought's time, up to `Thinking 59m 59s · `,
+/// so that its text keeps its place while the time grows.
+const THINKING_TIME: usize = 19;
+
+/// A thought narrower than this shows no time: its text needs the room.
+const TIMED_THOUGHT: usize = 45;
+
+/// `Thought for 12s · `, or nothing without a whole second to show.
+pub(super) fn thought_time(elapsed: Option<Duration>) -> String {
+    elapsed
+        .and_then(whole_seconds)
+        .map(|time| format!("Thought for {time} · "))
+        .unwrap_or_default()
+}
+
+/// The time and text columns of a thought streaming through one row with
+/// `room` columns: `Thinking 12s · ` and what is left for its text.
+pub fn streaming_thought_time(elapsed: Duration, room: usize) -> (String, usize) {
+    if room < TIMED_THOUGHT {
+        return (String::new(), room);
+    }
+    let time = whole_seconds(elapsed)
+        .map(|time| format!("Thinking {time} · "))
+        .unwrap_or_default();
+    (time, room - THINKING_TIME)
+}
+
 /// The row a collapsed thought streams through: what the model is writing
 /// now. Its `✻` opens the whole thought.
-pub fn streaming_thought_row(row: &str, width: usize, indent: usize) -> RenderedContent {
-    let mut content = thought_rows(row, width, Level::Line, indent, false);
+pub fn streaming_thought_row(
+    time: &str,
+    row: &str,
+    width: usize,
+    indent: usize,
+) -> RenderedContent {
+    let mut content = thought_rows(time, row, width, Level::Line, indent, false);
     if !content.lines.is_empty() {
         content.targets = vec![Hit {
             row: 0,
@@ -50,8 +86,10 @@ pub fn streaming_thought_row(row: &str, width: usize, indent: usize) -> Rendered
 }
 
 /// One thought at `level`, indented by `indent` columns inside a tool run.
+/// `time` is drawn before its text and is not part of it.
 /// `expanded` marks a thought the user opened, which can be closed again.
 fn thought_rows(
+    time: &str,
     text: &str,
     width: usize,
     level: Level,
@@ -65,7 +103,16 @@ fn thought_rows(
     let t = theme::get();
     let style = t.subdued().add_modifier(Modifier::ITALIC);
     let pad = " ".repeat(indent);
-    let lead = [Span::raw(pad.clone()), Span::styled("✻ ", t.subdued())];
+    let time = if width.saturating_sub(indent + 2) < TIMED_THOUGHT {
+        ""
+    } else {
+        time
+    };
+    let lead = [
+        Span::raw(pad.clone()),
+        Span::styled("✻ ", t.subdued()),
+        Span::styled(time.to_owned(), t.muted()),
+    ];
     let toggle = |row| Hit {
         row,
         cols: (0, indent + 2),
@@ -76,25 +123,29 @@ fn thought_rows(
         let first = lines.next().unwrap_or_default();
         let more = lines.next().is_some();
         let summary = format!("{first}{}", if more { " …" } else { "" });
-        let room = width.saturating_sub(indent + 2);
+        let start = indent + 2 + time.width();
+        let room = width.saturating_sub(start);
         let shown = truncate(&summary, room);
-        let mut spans = Vec::with_capacity(3);
+        let mut spans = Vec::with_capacity(4);
         if indent > 0 {
             spans.push(lead[0].clone());
         }
         spans.push(lead[1].clone());
+        if !time.is_empty() {
+            spans.push(lead[2].clone());
+        }
         spans.push(Span::styled(shown.clone(), style));
         let clickable = more || shown != summary;
         return RenderedContent {
             lines: vec![Line::from(spans)],
-            copy: vec![RowCopy::text(shown, indent + 2)],
+            copy: vec![RowCopy::text(shown, start)],
             targets: clickable.then(|| toggle(0)).into_iter().collect(),
             find_row: None,
             pulses: Vec::new(),
         };
     }
     let rest = [Span::raw(format!("{pad}  "))];
-    let first_lead: &[Span<'static>] = if indent > 0 { &lead } else { &lead[1..] };
+    let first_lead = &lead[usize::from(indent == 0)..3 - usize::from(time.is_empty())];
     let mut content = RenderedContent::new();
     for (index, row) in text.split('\n').enumerate() {
         let first = if index == 0 { first_lead } else { &rest };
@@ -123,11 +174,10 @@ impl Cell {
     /// worth spreading across threads.
     pub(super) fn source_bytes(&self) -> usize {
         match self {
-            Cell::User(text)
-            | Cell::Assistant(text)
-            | Cell::Thinking(text)
-            | Cell::Notice(text)
-            | Cell::Error(text) => text.len(),
+            Cell::User(text) | Cell::Assistant(text) | Cell::Notice(text) | Cell::Error(text) => {
+                text.len()
+            }
+            Cell::Thinking(thought) => thought.text.len(),
             Cell::Tool(tool) => tool.arguments.len() + tool.output.as_ref().map_or(0, String::len),
             Cell::SubagentSettled { summary, .. } => summary.len(),
             Cell::Header(_) | Cell::Todos(_) | Cell::SubagentStarted { .. } => 0,
@@ -209,8 +259,9 @@ impl Cell {
                     ..RenderedContent::default()
                 }
             }
-            Cell::Thinking(text) => thought_rows(
-                text,
+            Cell::Thinking(thought) => thought_rows(
+                &thought_time(thought.elapsed),
+                &thought.text,
                 width,
                 presentation.level,
                 presentation.indent,

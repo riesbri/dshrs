@@ -1,12 +1,18 @@
 //! Groups consecutive tool calls into runs and phrases their summaries.
 
+use super::cells::thought_time;
 use super::{
     Cell, DETAILED_PREVIEW, Display, FindField, Hit, Level, NameSegment, Presentation, Thinking,
     Toggle, Tool, Transcript, View, display_name_mapped, fit, parse_tool_arguments, shows_diff,
     target_text_from_parsed, thought_level, truncate,
 };
-use crate::{diff::Applied, theme};
+use crate::{
+    diff::Applied,
+    stopwatch::{Stopwatch, whole_seconds},
+    theme,
+};
 use ratatui::{style::Modifier, text::Line};
+use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
 /// What a call does, for its group's summary. Derived from the tool name
@@ -219,12 +225,12 @@ fn name_list(names: &[String]) -> String {
 /// The live line: the `⎿` row that ends an active run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Hint {
-    /// A call still running, by its target.
-    Running(String),
+    /// A call still running, by its target and cell.
+    Running(String, u64),
     /// The latest call finished; the run waits for the next step.
-    Done(String),
+    Done(String, Option<Duration>),
     /// The latest call failed.
-    Failed(String),
+    Failed(String, Option<Duration>),
     /// The latest committed thought's first line.
     Thought(String),
     /// A thought still streaming into the run: its `✻` expands the stream.
@@ -348,19 +354,34 @@ pub(super) fn summary_row(summary: &Summary, width: usize) -> Line<'static> {
     Line::from(fit(segments, width))
 }
 
-/// The `⎿` row naming what is happening now.
-fn live_row(hint: &Hint, width: usize) -> Line<'static> {
+/// The `⎿` row naming what is happening now. `running` is how long a running
+/// call has taken so far.
+fn live_row(hint: &Hint, running: Option<Duration>, width: usize) -> Line<'static> {
     let t = theme::get();
+    let time = match hint {
+        Hint::Running(..) => running,
+        Hint::Done(_, took) | Hint::Failed(_, took) => *took,
+        _ => None,
+    };
+    let time = time
+        .and_then(whole_seconds)
+        .map(|time| format!(" · {time}"))
+        .unwrap_or_default();
+    // The time must survive a long command: the target gives way first.
+    let target = |target: &str, mark: usize| {
+        let room = width.saturating_sub(4 + mark + time.width()).max(1);
+        format!("{}{time}", truncate(target, room))
+    };
     let mut segments = vec![("  ⎿ ".to_owned(), t.muted())];
     match hint {
-        Hint::Running(target) => segments.push((target.clone(), t.muted())),
-        Hint::Done(target) => {
+        Hint::Running(call, _) => segments.push((target(call, 0), t.muted())),
+        Hint::Done(call, _) => {
             segments.push(("✓ ".to_owned(), t.fg(t.good)));
-            segments.push((target.clone(), t.muted()));
+            segments.push((target(call, 2), t.muted()));
         }
-        Hint::Failed(target) => {
+        Hint::Failed(call, _) => {
             segments.push(("✗ ".to_owned(), t.fg(t.bad)));
-            segments.push((target.clone(), t.muted()));
+            segments.push((target(call, 2), t.muted()));
         }
         Hint::Thought(line) | Hint::StreamingThought(line) => segments.push((
             format!("✻ {line}"),
@@ -564,11 +585,12 @@ impl Transcript {
         let mut running_target = None;
         for entry in self.cells.range(start..=end) {
             let (Cell::Tool(tool), Some(facts)) = (&entry.cell, &entry.facts) else {
-                if let Cell::Thinking(text) = &entry.cell
+                if let Cell::Thinking(thought) = &entry.cell
                     && view.thinking != Thinking::Hidden
-                    && let Some(line) = text.trim().lines().next()
+                    && let Some(line) = thought.text.trim().lines().next()
                 {
-                    latest = Some(Hint::Thought(line.to_owned()));
+                    let time = thought_time(thought.elapsed);
+                    latest = Some(Hint::Thought(format!("{time}{line}")));
                 }
                 continue;
             };
@@ -583,14 +605,14 @@ impl Transcript {
             }
             summary.running[index] |= running;
             if running {
-                running_target = Some(facts.hint_target().to_owned());
+                running_target = Some((facts.hint_target().to_owned(), entry.id));
             }
             latest = Some(if running {
-                Hint::Running(facts.hint_target().to_owned())
+                Hint::Running(facts.hint_target().to_owned(), entry.id)
             } else if failed {
-                Hint::Failed(facts.hint_target().to_owned())
+                Hint::Failed(facts.hint_target().to_owned(), entry.took)
             } else {
-                Hint::Done(facts.hint_target().to_owned())
+                Hint::Done(facts.hint_target().to_owned(), entry.took)
             });
             // A failed edit changed nothing; it shows only as "1 failed".
             if failed && facts.kind == Kind::Edit {
@@ -645,7 +667,12 @@ impl Transcript {
         summary.open = self.cells[start]
             .group_open
             .unwrap_or(view.display == Display::Detailed);
-        (summary, running_target.map(Hint::Running).or(latest))
+        (
+            summary,
+            running_target
+                .map(|(target, cell)| Hint::Running(target, cell))
+                .or(latest),
+        )
     }
 
     /// What the live line says now: streaming call arguments or a streaming
@@ -669,12 +696,16 @@ impl Transcript {
         let Some(hint) = self.live_hint() else {
             return;
         };
+        let running = self
+            .running_call()
+            .zip(self.now)
+            .map(|(call, now)| call.elapsed(now));
         let Some((_, content)) = self.cells.back_mut().and_then(|entry| entry.cache.as_mut())
         else {
             return;
         };
         let row = content.lines.len() - 1;
-        content.lines[row] = live_row(&hint, width);
+        content.lines[row] = live_row(&hint, running, width);
         content.targets.retain(|hit| hit.row != row);
         if matches!(hint, Hint::StreamingThought(_)) {
             // The thought marker expands the live stream; the rest of the
@@ -690,6 +721,15 @@ impl Transcript {
             cols: (0, usize::MAX),
             toggle: Toggle::Group,
         });
+    }
+
+    /// The time of the call the live line names as running.
+    pub(super) fn running_call(&self) -> Option<&Stopwatch> {
+        let Hint::Running(_, cell) = self.live_hint()? else {
+            return None;
+        };
+        let entry = self.cells.iter().rev().find(|entry| entry.id == cell)?;
+        entry.running.as_ref().filter(|_| self.ends_in_live_line())
     }
 
     fn ends_in_live_line(&self) -> bool {
@@ -775,6 +815,7 @@ impl Transcript {
                 reveal: find.filter(|m| m.cell == entry.id),
                 diff: matches!(&entry.cell, Cell::Tool(tool) if shows_diff(tool, view)),
                 live_line: false,
+                took: entry.took,
             };
         }
         if summary.active {

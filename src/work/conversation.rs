@@ -254,8 +254,9 @@ impl Conversation {
             Step::Entry(Entry::Reply(text)) if !text.trim().is_empty() => {
                 self.push(Cell::Assistant(safe_text_owned(text)));
             }
-            Step::Entry(Entry::Reasoning(text)) if !text.trim().is_empty() => {
-                self.push(Cell::Thinking(safe_text_owned(text)));
+            Step::Entry(Entry::Reasoning(mut thought)) if !thought.text.trim().is_empty() => {
+                thought.text = safe_text_owned(thought.text);
+                self.push(Cell::Thinking(thought));
             }
             Step::Entry(Entry::Reply(_) | Entry::Reasoning(_)) => {}
             Step::Entry(Entry::ToolCall {
@@ -351,7 +352,7 @@ impl Conversation {
         let t = theme::get();
         let mut lines = Vec::new();
         let reasoning = if self.view.thinking == Thinking::Collapsed {
-            streaming_thought_row(live.thought_row(width.saturating_sub(2)), width, 0)
+            streaming_thought_row("", live.thought_row(width.saturating_sub(2)), width, 0)
         } else {
             reasoning_rows_indented(&live.reasoning, width, self.view.thinking, false, 0)
         };
