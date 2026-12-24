@@ -971,7 +971,10 @@ def select_approval(tui, value):
 
     The UI intentionally shows no extra readiness cue, so a test cannot read one
     from the screen. Keys before the 20 ms idle gate are ignored; retrying with
-    a pause lets the gate fire without queueing a decision."""
+    a pause lets the gate fire without queueing a decision. Only a highlight
+    that moves proves the gate, so one already on `value` leaves it first."""
+    if f"❯ {value}" in tui.text():
+        select_approval(tui, "Yes" if value == "No" else "No")
     key = DOWN if value == "No" else UP
     for _ in range(40):
         tui.send(key)
@@ -1017,7 +1020,7 @@ def approval(gate):
     with gate.open(root, "approval", fixture=fixture, extra=extra) as tui:
         tui.ready()
         # The prompt, buffered Enters, paste and the removed chord bindings
-        # arrive together with the request. None may decide the default-Yes panel.
+        # arrive together with the request. None may decide the panel.
         tui.send("Reply with exactly the word: ONE. No tools.\r\r" + APPROVAL_PASTE
                  + CTRL_Y + CTRL_G + CTRL_N + "\x1b\r")
         wait_unwritten_approval(tui, marker)
@@ -1033,9 +1036,11 @@ def approval(gate):
         tui.send("x\x03")  # Clear any pre-panel paste without quitting.
         tui.shows("Type a message")
 
-        # A new request starts on Yes. No + Enter rejects without a write.
+        # The fixture asks outside a tool call, so there are no details to
+        # show and the panel starts on No. Enter there rejects without a write.
         tui.line("Reply with exactly the word: TWO. No tools.")
         wait_approval(tui)
+        require("❯ No" in tui.text(), f"an approval without details did not start on No\n{tui.text()}")
         select_approval(tui, "No")
         tui.send("\r")
         tui.shows("● TWO")
