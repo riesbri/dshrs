@@ -30,6 +30,7 @@ mod modal;
 mod mouse;
 mod optimization;
 mod output;
+mod paste_editor;
 mod phase;
 mod picker;
 mod prompt_history;
@@ -1086,7 +1087,7 @@ fn run(
                     // not stopped, so a running turn goes on.
                     let _ = signal_hook::low_level::raise(signal_hook::consts::SIGTSTP);
                 } else {
-                    let edited = external::edit(app.draft.text().to_owned().as_str(), || {
+                    let edited = external::edit(&app.editor_text(), || {
                         // Keep serving Harness; its answers have deadlines.
                         let served = apply_updates(transport, app).is_ok()
                             && drain_effects(

@@ -197,6 +197,9 @@ impl App {
 
     /// The external editor's result: the new draft, or why it is unchanged.
     pub fn edited(&mut self, result: Result<String, String>) {
+        if let Some(serial) = self.editing_paste.take() {
+            return self.paste_edited(serial, result);
+        }
         self.popup = 0;
         match result {
             Ok(text) if text == self.draft.text() => {}

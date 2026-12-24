@@ -44,6 +44,7 @@ impl App {
             self.sync_tool_inspector();
         }
         self.restore_conversation(now);
+        self.restore_paste_editor();
         self.advance_launch();
         self.track_verb(now);
         self.hold_waiting_calls(now);

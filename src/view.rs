@@ -368,7 +368,11 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
     app.chrome_selection
         .present(frame.buffer_mut(), &chrome, theme::get().selected());
     if let Some(modal) = app.modal.as_mut().filter(|_| !help) {
-        if !matches!(modal, crate::modal::Modal::Inspection(_)) {
+        if matches!(modal, crate::modal::Modal::PasteEditor) {
+            if let Some(editor) = &mut app.paste_editor {
+                editor.render(frame);
+            }
+        } else if !matches!(modal, crate::modal::Modal::Inspection(_)) {
             modal.render_at(frame, history, &app.history, now);
         }
         if matches!(modal, crate::modal::Modal::Work(_)) {
@@ -1636,7 +1640,7 @@ fn footer_line(
                 ("?", Some("shortcuts")),
                 (
                     "Ctrl+P",
-                    (!app.draft.collapsed_pastes().is_empty()).then_some("inspect paste"),
+                    (!app.draft.collapsed_pastes().is_empty()).then_some("edit paste"),
                 ),
             ] {
                 let Some(action) = action else { continue };

@@ -8781,7 +8781,7 @@ fn mode_shortcut_repeats_never_reach_editing() {
         app.key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
         None
     );
-    assert!(matches!(app.modal, Some(Modal::PastedBlock { .. })));
+    assert!(matches!(app.modal, Some(Modal::PasteEditor)));
 }
 
 #[test]
@@ -16831,16 +16831,16 @@ fn word_kills_accumulate_until_another_key() {
 }
 
 #[test]
-fn ctrl_p_inspects_the_nearest_block_from_anywhere() {
+fn ctrl_p_opens_the_nearest_block_from_anywhere() {
     let mut app = app();
     control(&mut app, 'p');
     assert!(app.modal.is_none());
     app.paste("first\n2\n3\n4");
     type_text(&mut app, " and more");
     control(&mut app, 'p');
-    assert!(
-        matches!(&app.modal, Some(Modal::PastedBlock { text, .. }) if text.starts_with("first"))
-    );
+    assert!(matches!(app.modal, Some(Modal::PasteEditor)));
+    let editor = app.paste_editor.as_ref().unwrap();
+    assert!(editor.text().starts_with("first"));
 }
 
 #[test]

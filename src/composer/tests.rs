@@ -191,6 +191,7 @@ fn search_keeps_a_wide_query_and_its_caret_in_view() {
     assert_eq!(composer.search_window(5), ("abc界", 0));
 }
 use super::*;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[test]
 fn edits_by_character_not_byte() {
@@ -1480,4 +1481,33 @@ fn mentions_follow_the_harness_file_grammar() {
     assert_eq!(c.text(), "see @src/");
     assert!(c.undo());
     assert_eq!(c.text(), "see @sr");
+}
+
+/// One key's worth of work for the paste editor's size limit. Run with
+/// `cargo test --release measure_editing_a_large_text -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_editing_a_large_text() {
+    for line in [
+        "let value = call(argument, other);\n",
+        "\tif x {\t// 注释 é\n",
+    ] {
+        for kib in [64, 128, 256, 512, 1024] {
+            let mut draft = Composer::restored(&line.repeat(kib * 1024 / line.len()), &[], true);
+            draft.place(draft.text().len() / 2);
+            let mut kills = KillRing::default();
+            let mut worst = std::time::Duration::ZERO;
+            for code in ['x', ' ', 'y']
+                .map(KeyCode::Char)
+                .into_iter()
+                .chain([KeyCode::Up; 5])
+            {
+                let start = std::time::Instant::now();
+                draft.edit_key(&mut kills, KeyEvent::new(code, KeyModifiers::NONE), 92);
+                std::hint::black_box(draft.layout(92));
+                worst = worst.max(start.elapsed());
+            }
+            println!("{kib} KiB of {line:?}: worst key and layout {worst:?}");
+        }
+    }
 }

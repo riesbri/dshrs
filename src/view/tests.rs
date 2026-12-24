@@ -91,7 +91,7 @@ fn collapsed_paste_renders_summary_without_exposing_payload() {
         !text.contains("secret") && !text.contains("second line"),
         "{text}"
     );
-    assert!(text.contains("Ctrl+P inspect paste"), "{text}");
+    assert!(text.contains("Ctrl+P edit paste"), "{text}");
     screen(&mut app, 20, 8);
 }
 

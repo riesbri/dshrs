@@ -270,6 +270,9 @@ impl App {
     pub fn paste(&mut self, text: &str) {
         self.reconcile_composer_selection();
         let over = self.editable_selection();
+        let in_panel = self
+            .focused_paste_editor()
+            .and_then(|panel| panel.selected());
         self.cancel_selection();
         if self.find.is_some() && self.modal.is_none() && self.interactions.is_empty() {
             let sanitized = crate::display::find_query(text);
@@ -284,6 +287,11 @@ impl App {
             return;
         }
         match &mut self.modal {
+            Some(Modal::PasteEditor) => {
+                if let Some(editor) = self.paste_editor.as_deref_mut() {
+                    editor.paste(text, in_panel);
+                }
+            }
             Some(active) => active.paste(&safe_text(text)),
             None => self.paste_draft(text, over),
         }
@@ -347,6 +355,7 @@ impl App {
         let revision = self.transcript.revision();
         let effect = self.handle_key(key, now);
         self.restore_conversation(now);
+        self.restore_paste_editor();
         // Keys that leave the transcript unchanged (navigation, filtering,
         // unrelated shortcuts) never touch the inspector; a key that mutated
         // it refreshes once here.
@@ -444,6 +453,9 @@ impl App {
             && key.kind == KeyEventKind::Press
         {
             return Some(Effect::Suspend);
+        }
+        if self.focused_paste_editor().is_some() {
+            return self.paste_editor_key(key, now);
         }
         if control && key.code == KeyCode::Char('d') && !discovery_owns_ctrl_d {
             return self.delete_or_quit(key, now);
@@ -618,7 +630,7 @@ impl App {
             || permission_chord
         {
             // Consume every event kind so a repeat of Ctrl+Shift+P cannot
-            // fall through to the Ctrl+P paste inspector.
+            // fall through to the Ctrl+P paste editor.
             if key.kind != KeyEventKind::Press {
                 return None;
             }
@@ -842,9 +854,8 @@ impl App {
             }
             KeyCode::Enter if !(shift || alt || control) => return self.submit(),
             KeyCode::Char('p') if control => {
-                let block = self.draft.nearest_block();
-                if let Some(text) = block.and_then(|id| self.draft.block(id)) {
-                    self.modal = Some(Modal::pasted_block(text.to_owned()));
+                if let Some(block) = self.draft.nearest_block() {
+                    self.open_paste_editor(block);
                 } else {
                     self.notify("No pasted block in the prompt", Tone::Info);
                 }

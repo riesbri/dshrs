@@ -6,6 +6,7 @@ use crate::{
     attachments::Image,
     composer::{Composer, Replaced, chord},
     display::safe_text,
+    modal::Modal,
 };
 use crossterm::event::{KeyEvent, KeyEventKind};
 use std::ops::Range;
@@ -14,7 +15,9 @@ use std::ops::Range;
 pub(super) struct Pasting {
     session: String,
     resuming: bool,
-    /// The selection it replaces, valid while the draft has this revision.
+    /// The Ctrl-P panel it was asked for in; the text goes nowhere else.
+    panel: Option<u64>,
+    /// The selection it replaces, valid while the text has this revision.
     over: Option<(Range<usize>, u64)>,
 }
 
@@ -45,6 +48,12 @@ impl App {
     /// The highlighted text, wherever it is; `Some(None)` when what is
     /// highlighted can no longer be read.
     fn selection_text(&self) -> Option<Option<String>> {
+        if let Some(editor) = &self.paste_editor
+            && matches!(self.modal, Some(Modal::PasteEditor))
+            && let Some(text) = editor.selected_text()
+        {
+            return Some(Some(text));
+        }
         if let Some(text) = self.mouse.text.text() {
             return Some(Some(text));
         }
@@ -97,7 +106,7 @@ impl App {
         Some(effect)
     }
 
-    fn cut_text(&mut self, text: String) -> Effect {
+    pub(super) fn cut_text(&mut self, text: String) -> Effect {
         let count = text.chars().count();
         self.notify(format!("Cut · copy sent · {count} characters"), Tone::Info);
         Effect::Copy(text)
@@ -119,13 +128,18 @@ impl App {
         if self.pasting.is_some() {
             return None;
         }
+        let panel = self
+            .focused_paste_editor()
+            .map(|editor| (editor.serial, editor.revision()));
+        let revision = panel.map_or(self.draft.revision(), |(_, revision)| revision);
         self.pasting = Some(Pasting {
+            panel: panel.map(|(serial, _)| serial),
             session: self.info.session.clone(),
             resuming: self.connection == Connection::Resuming,
-            over: over.map(|range| (range, self.draft.revision())),
+            over: over.map(|range| (range, revision)),
         });
         Some(Effect::PasteClipboard {
-            images: self.image_slots_left() > 0,
+            images: panel.is_none() && self.image_slots_left() > 0,
         })
     }
 
@@ -144,6 +158,21 @@ impl App {
         let Some(pasting) = self.take_pasting() else {
             return;
         };
+        if let Some(serial) = pasting.panel {
+            let Some(editor) = self
+                .focused_paste_editor()
+                .filter(|editor| editor.serial == serial)
+            else {
+                self.notify("Not pasted: the pasted text was closed", Tone::Warning);
+                return;
+            };
+            let over = pasting
+                .over
+                .filter(|(_, revision)| *revision == editor.revision())
+                .map(|(range, _)| range);
+            editor.paste(text, over);
+            return;
+        }
         if !self.composer_focused() {
             self.notify(
                 "Not pasted: another panel opened · press Ctrl+V again",

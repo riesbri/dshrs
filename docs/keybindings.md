@@ -14,7 +14,7 @@ Press `?` on an empty prompt for a short version.
 | Ctrl+G | Edit the prompt in `$VISUAL`, `$EDITOR` or `vi` |
 | Ctrl+V | Attach the clipboard image, or paste its text (on Linux with `wl-paste` or `xclip`). Over SSH this is the remote machine's clipboard: paste text with your terminal's own key |
 | Backspace on an empty prompt | Remove the last attachment |
-| Ctrl+P | Show the collapsed paste nearest the cursor |
+| Ctrl+P | [Edit the collapsed paste](#pasted-text) nearest the cursor. |
 | Ctrl+S | Put the prompt aside; on an empty prompt, bring it back |
 | Ctrl+R | Search prompt history, also inside pasted blocks. Enter or Tab recalls |
 
@@ -38,6 +38,20 @@ Press `?` on an empty prompt for a short version.
 A word is a run of letters and digits, so `src/utils/foo.ts` is four; a collapsed paste is one word. Ctrl+Shift+Z needs a terminal with the Kitty keyboard protocol; others send Ctrl+Z, which suspends.
 
 On macOS, terminals that pass ⌘ on also get ⌘← / ⌘→ (start or end of the line), ⌘Backspace (delete to the start), ⌘Z (undo) and ⌘⇧Z (redo). Other ⌘ keys do nothing.
+
+### Pasted text
+
+Ctrl+P opens a collapsed paste in a panel. The [editing keys](#editing), the mouse, Ctrl+V and pasting work as in the prompt, and also:
+
+| Key | Action |
+| --- | --- |
+| Esc | Save and close. The paste stays collapsed; one undo in the prompt reverts the edit. An emptied paste is removed |
+| Ctrl+C | With nothing selected, close without saving. After changes it asks for a second press |
+| Enter / Tab | New line / tab |
+| PgUp / PgDn, Ctrl+Home / Ctrl+End | Move by page, or to the start or end |
+| Ctrl+G | Edit only this paste in your editor |
+
+Text with characters the prompt cannot show, such as terminal escapes, and text over 512 KiB is read-only there: use Ctrl+G.
 
 ## Session
 
