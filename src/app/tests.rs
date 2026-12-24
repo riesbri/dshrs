@@ -16781,6 +16781,35 @@ fn command_chords_edit_or_do_nothing_but_never_type() {
     assert!(app.find.as_ref().unwrap().query.is_empty());
 }
 
+/// With the Kitty protocol, Ctrl and Alt are keys of their own.
+#[test]
+fn pressing_a_modifier_is_not_a_key() {
+    use crossterm::event::ModifierKeyCode::{LeftAlt, LeftControl};
+    let hold = |app: &mut App, key, modifiers| {
+        assert_eq!(chord(app, KeyCode::Modifier(key), modifiers), None);
+    };
+    let mut app = app();
+    type_text(&mut app, "one two three");
+    for _ in 0..2 {
+        hold(&mut app, LeftControl, KeyModifiers::CONTROL);
+        control(&mut app, 'w');
+    }
+    assert_eq!(app.draft.text(), "one ");
+    // Any other key ends the run, also one that leaves the prompt alone.
+    press(&mut app, KeyCode::PageUp);
+    control(&mut app, 'w');
+    control(&mut app, 'y');
+    assert_eq!(app.draft.text(), "one ");
+    hold(&mut app, LeftAlt, KeyModifiers::ALT);
+    chord(&mut app, KeyCode::Char('y'), KeyModifiers::ALT);
+    assert_eq!(app.draft.text(), "two three");
+
+    control(&mut app, 'c');
+    control(&mut app, 'c');
+    hold(&mut app, LeftControl, KeyModifiers::CONTROL);
+    assert_eq!(control(&mut app, 'c'), Some(Effect::Quit));
+}
+
 /// Kitty reports Shift with a letter as the capital alone: crossterm parses
 /// `CSI 122:90;6u` as Ctrl and `Z`, and `CSI 122:90;10u` as Cmd and `Z`.
 #[test]

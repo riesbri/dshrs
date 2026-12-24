@@ -336,6 +336,10 @@ impl App {
         mut key: KeyEvent,
         now: Instant,
     ) -> Option<Effect> {
+        // The Kitty protocol reports Ctrl, Alt or Shift itself being pressed.
+        if matches!(key.code, KeyCode::Modifier(_)) {
+            return None;
+        }
         // With the Kitty protocol, Ctrl+Shift+Z arrives as Ctrl and a capital
         // Z, without Shift.
         if matches!(key.code, KeyCode::Char(ch) if ch.is_uppercase())
@@ -422,6 +426,7 @@ impl App {
             return None;
         }
 
+        self.kills.before(key);
         self.reset_word_clicks();
         self.mouse.rest();
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -848,7 +853,6 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         self.composer_selection.follow_caret();
-        self.kills.before(key);
         match key.code {
             KeyCode::Esc
                 if let Some(active) = &self.signing_in
