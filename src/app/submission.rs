@@ -154,6 +154,11 @@ impl App {
     pub(super) fn undo(&mut self) {
         if self.draft.undo() {
             self.popup = 0;
+            if self.shows_entry_as_kept()
+                && let Some(browsing) = &mut self.browsing
+            {
+                browsing.shown = self.draft.revision();
+            }
         } else if self.browsing.is_some() {
             self.return_to_draft();
         } else {
@@ -335,12 +340,24 @@ impl App {
         self.history.get(entry.checked_sub(self.history_base)?)
     }
 
-    /// Whether the composer shows a history entry the user has not edited.
+    /// Whether the composer shows a history entry the user has not edited, or
+    /// whose edits undo has taken back.
     /// Completion then leaves the arrows to history.
     pub(super) fn showing_history_entry(&self) -> bool {
         self.browsing
             .as_ref()
             .is_some_and(|browsing| browsing.shown == self.draft.revision())
+    }
+
+    /// Whether undo has brought the history entry back to how history keeps it.
+    fn shows_entry_as_kept(&self) -> bool {
+        self.browsing
+            .as_ref()
+            .and_then(|browsing| self.history_entry(browsing.entry))
+            .filter(|entry| entry.text() == self.draft.text())
+            .is_some_and(|entry| {
+                entry.compose().collapsed_pastes() == self.draft.collapsed_pastes()
+            })
     }
 
     /// Steps through prompt history; `direction` is -1 for older.

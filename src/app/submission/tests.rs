@@ -221,6 +221,27 @@ fn arrows_step_past_commands_and_mentions_until_an_edit() {
 }
 
 #[test]
+fn undoing_every_edit_shows_the_history_entry_again() {
+    let mut app = app();
+    for prompt in ["oldest", "/plan", "newest"] {
+        app.remember_input(Prompt::new(prompt.into(), Shape::default()));
+    }
+    press(&mut app, KeyCode::Up);
+    press(&mut app, KeyCode::Up);
+    type_text(&mut app, "x");
+    control(&mut app, '_');
+    assert_eq!(app.draft.text(), "/plan");
+    assert!(app.suggestions().is_empty());
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.draft.text(), "oldest");
+    // The same text typed again is still an edit.
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Backspace);
+    type_text(&mut app, "n");
+    assert!(!app.suggestions().is_empty());
+}
+
+#[test]
 fn a_prompt_comes_back_as_it_looked() {
     // Sent, and cleared.
     for clear in [false, true] {
