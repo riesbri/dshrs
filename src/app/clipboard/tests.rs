@@ -338,6 +338,25 @@ fn ctrl_v_pastes_text_at_the_caret_or_over_the_selection() {
 }
 
 #[test]
+fn a_late_paste_replaces_nothing_once_the_caret_or_selection_moved() {
+    let ask = || {
+        let mut app = app();
+        app.draft.set("alpha beta gamma");
+        select(&mut app, "beta");
+        assert_eq!(control(&mut app, 'v'), PASTE);
+        app
+    };
+    let mut app = ask();
+    press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    app.clipboard_text("?");
+    assert_eq!(app.draft.text(), "?alpha beta gamma");
+    let mut app = ask();
+    select(&mut app, "alpha");
+    app.clipboard_text("?");
+    assert_eq!(app.draft.text(), "alpha beta gamma?");
+}
+
+#[test]
 fn a_late_clipboard_never_reaches_another_panel_or_session() {
     let secret = || Modal::Secret {
         provider: "p".into(),

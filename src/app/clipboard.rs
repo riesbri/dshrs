@@ -17,8 +17,9 @@ pub(super) struct Pasting {
     left: bool,
     /// The Ctrl-P panel it was asked for in; the text goes nowhere else.
     panel: Option<u64>,
-    /// The selection it replaces, valid while the text has this revision.
-    over: Option<(Range<usize>, u64)>,
+    /// The selection it replaces, unless the text or the caret changed since:
+    /// see `Composer::position`.
+    over: Option<(Range<usize>, (u64, usize))>,
     /// Enter was pressed meanwhile; Esc then gives the paste up.
     holds_enter: bool,
 }
@@ -136,12 +137,12 @@ impl App {
         }
         let panel = self
             .focused_paste_editor()
-            .map(|editor| (editor.serial, editor.revision()));
-        let revision = panel.map_or(self.draft.revision(), |(_, revision)| revision);
+            .map(|editor| (editor.serial, editor.position()));
+        let position = panel.map_or(self.draft.position(), |(_, position)| position);
         self.pasting = Some(Pasting {
             panel: panel.map(|(serial, _)| serial),
             left: false,
-            over: over.map(|range| (range, revision)),
+            over: over.map(|range| (range, position)),
             holds_enter: false,
         });
         Some(Effect::PasteClipboard {
@@ -204,7 +205,8 @@ impl App {
             };
             let over = pasting
                 .over
-                .filter(|(_, revision)| *revision == editor.revision())
+                .filter(|(_, position)| *position == editor.position())
+                .filter(|_| editor.selected().is_none())
                 .map(|(range, _)| range);
             editor.paste(text, over);
             return;
@@ -216,11 +218,12 @@ impl App {
             );
             return;
         }
-        self.cancel_selection();
         let over = pasting
             .over
-            .filter(|(_, revision)| *revision == self.draft.revision())
+            .filter(|(_, position)| *position == self.draft.position())
+            .filter(|_| !self.composer_selection.active())
             .map(|(range, _)| range);
+        self.cancel_selection();
         self.paste_draft(text, over);
     }
 

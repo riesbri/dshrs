@@ -151,7 +151,7 @@ impl PasteEditor {
         let armed = std::mem::take(&mut self.discard_armed);
         let plain = key.modifiers.is_empty();
         let control = key.modifiers == KeyModifiers::CONTROL;
-        let before = self.revision();
+        let before = self.position().0;
         if key.code == KeyCode::Tab && plain {
             kills.before(key);
             self.paste("\t", self.selected());
@@ -168,7 +168,7 @@ impl PasteEditor {
                 self.cancel_selection();
                 return match replaced {
                     Replaced::Done => {
-                        if types(key) && self.revision() == before {
+                        if types(key) && self.position().0 == before {
                             self.notify(FULL);
                         }
                         Step::Stay
@@ -319,10 +319,11 @@ impl PasteEditor {
         }
     }
 
-    pub fn revision(&self) -> u64 {
+    /// See `Composer::position`.
+    pub fn position(&self) -> (u64, usize) {
         match &self.body {
-            Body::Draft { draft, .. } => draft.revision(),
-            Body::Locked(_) => 0,
+            Body::Draft { draft, .. } => draft.position(),
+            Body::Locked(_) => (0, 0),
         }
     }
 

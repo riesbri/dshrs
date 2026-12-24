@@ -258,6 +258,11 @@ impl Composer {
         self.revision
     }
 
+    /// Changes with every edit, and when the caret moves.
+    pub fn position(&self) -> (u64, usize) {
+        (self.revision, self.cursor)
+    }
+
     /// Starts over with `text`: tabs stay, other controls are dropped.
     pub fn set(&mut self, text: &str) {
         self.clear();
