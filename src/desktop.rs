@@ -187,7 +187,7 @@ mod tests {
     use super::*;
 
     const PLIST: &str = "<dict>\n<key>CFBundleName</key>\n<string>x</string>\n\
-        <key>CFBundleShortVersionString</key>\n    <string>0.3.0-rc.4</string>\n</dict>";
+        <key>CFBundleShortVersionString</key>\n    <string>0.3.0-rc.5</string>\n</dict>";
 
     fn scratch(label: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("dshrs-desktop-{label}-{}", std::process::id()));
@@ -200,7 +200,7 @@ mod tests {
     fn plist_version_is_read_only_from_its_own_key() {
         assert_eq!(
             plist_string(PLIST, "CFBundleShortVersionString").as_deref(),
-            Some("0.3.0-rc.4")
+            Some("0.3.0-rc.5")
         );
         assert_eq!(plist_string(PLIST, "Missing"), None);
         assert_eq!(
@@ -224,10 +224,10 @@ mod tests {
             fs::write(path, PLIST).unwrap();
         }
         let found = Desktop::at(&app).unwrap();
-        assert_eq!(found.version, "0.3.0-rc.4");
-        assert_eq!(found.mismatch("0.3.0-rc.4"), None);
+        assert_eq!(found.version, "0.3.0-rc.5");
+        assert_eq!(found.mismatch("0.3.0-rc.5"), None);
         let warning = found.mismatch("0.3.0").unwrap();
-        assert!(warning.contains("0.3.0-rc.4") && warning.contains(CHOICE_ENV));
+        assert!(warning.contains("0.3.0-rc.5") && warning.contains(CHOICE_ENV));
         fs::remove_dir_all(app).unwrap();
     }
 

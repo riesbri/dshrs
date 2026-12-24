@@ -355,7 +355,7 @@ fn window_changes(
 /// changes it; a directory only changes by being replaced.
 type Stamp = Option<(u64, u64, Option<(i64, i64, u64)>)>;
 
-/// Everything Harness 0.3.0-rc.4 reads once at boot and never again.
+/// Everything Harness 0.3.0-rc.5 reads once at boot and never again.
 /// Credentials are absent because Harness watches that file itself.
 fn stamps(launch: &Value) -> Vec<(PathBuf, Stamp)> {
     let path = |key: &str| PathBuf::from(launch[key].as_str().unwrap_or_default());

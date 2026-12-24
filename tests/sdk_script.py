@@ -1,4 +1,4 @@
-"""Shared helpers for scripted SDK fixtures; mirrors the pinned Harness event order (recorded from 0.2.2-rc.5, unchanged in 0.3.0-rc.4)."""
+"""Shared helpers for scripted SDK fixtures; mirrors the pinned Harness event order (recorded from 0.2.2-rc.5, unchanged in 0.3.0-rc.5)."""
 import json
 import sys
 import threading

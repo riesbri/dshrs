@@ -57,7 +57,7 @@ impl Fixture {
         let package = root.join("runtime/node_modules/@deepseek-ai/dsh");
         fs::create_dir_all(package.join("lib")).unwrap();
         fs::write(package.join("lib/bin.js"), "").unwrap();
-        fs::write(package.join(MANIFEST), r#"{"version":"0.3.0-rc.4"}"#).unwrap();
+        fs::write(package.join(MANIFEST), r#"{"version":"0.3.0-rc.5"}"#).unwrap();
         let dsh = root.join("runtime").join(DSH);
         fs::create_dir_all(dsh.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink("../@deepseek-ai/dsh/lib/bin.js", &dsh).unwrap();
@@ -284,7 +284,7 @@ fn desktop_resolves_packages_from_its_own_archive() {
         for (file, text) in [
             (
                 "Contents/Info.plist",
-                "<key>CFBundleShortVersionString</key><string>0.3.0-rc.4</string>",
+                "<key>CFBundleShortVersionString</key><string>0.3.0-rc.5</string>",
             ),
             ("Contents/MacOS/DeepSeek Harness", ""),
             ("Contents/Resources/runtime/cli/bin/dsh", ""),
@@ -299,7 +299,7 @@ fn desktop_resolves_packages_from_its_own_archive() {
         assert!(overlay.anchor.ends_with("dsh-desktop-host/lib/cli.js"));
         assert_eq!(
             overlay.store.0,
-            f.root.join("data/dshrs/catalog/desktop-0.3.0-rc.4")
+            f.root.join("data/dshrs/catalog/desktop-0.3.0-rc.5")
         );
     });
 }
