@@ -14,7 +14,7 @@ No suite needs credentials. Every suite that starts a real Harness uses scratch 
 
 `scripts/check-native.sh` runs the full native check: formatting, Clippy, tests, a release build, the bridge suites and, on Linux, the PTY suites. Most PTY suites are Linux-only.
 
-Requirements for the PTY suites: Python 3 with `pexpect` and `pyte`, plus `zstandard` for the pinned gate.
+Requirements for the PTY suites: Python 3 with `pexpect` and `pyte`, plus `zstandard` for the pinned gate. Each imports `tests/fake_clipboard.py` first, so none reaches your own clipboard; a new suite must too.
 
 `tests/demo-sdk.py` plays a turn with reasoning, a tool call, todos and Markdown, for looking at the UI without a model.
 

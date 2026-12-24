@@ -636,13 +636,13 @@ impl App {
         Some(self.copy_text(text))
     }
 
-    fn copy_text(&mut self, text: String) -> Effect {
+    pub(super) fn copy_text(&mut self, text: String) -> Effect {
         let count = text.chars().count();
         self.notify(format!("Copy sent · {count} characters"), Tone::Info);
         Effect::Copy(text)
     }
 
-    fn selected_text(&self, start: select::Point, end: select::Point) -> Option<String> {
+    pub(super) fn selected_text(&self, start: select::Point, end: select::Point) -> Option<String> {
         let view = self.selection.view()?;
         if end.row >= view.total || self.transcript.has_evicted_rows() {
             return None;

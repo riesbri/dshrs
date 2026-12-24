@@ -7,6 +7,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Times:** thoughts and tool calls that take a second or longer show how long they took, and count while they run. Waiting for your approval does not count.
+- **Copy and paste around a selection:** Ctrl+C copies selected text, and typing, pasting, Backspace, Delete and Ctrl+X act on a selection in the prompt. Ctrl+V pastes text when the clipboard has no image. Copies also reach the desktop's clipboard outside SSH.
 
 ### Changed
 

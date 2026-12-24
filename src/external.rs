@@ -1,7 +1,6 @@
-//! Programs the composer borrows: the user's editor (Ctrl-G) and the system
-//! clipboard's image (Ctrl-V). Draft text and pictures pass through a private
-//! temporary directory that is removed as soon as the program is done.
-use crate::wake::Waker;
+//! Programs the composer borrows: the user's editor (Ctrl-G) and the desktop's
+//! link opener. Draft text passes through a private temporary directory that is
+//! removed as soon as the editor is done.
 use std::{
     env, fs, io,
     io::Write,
@@ -11,28 +10,35 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, TryRecvError, channel},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const POLL: Duration = Duration::from_millis(20);
-/// A clipboard owner that never answers must not leave a job behind.
-const CLIPBOARD_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A directory only this user can read, removed on drop.
 pub struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new() -> io::Result<Self> {
+    pub fn new() -> io::Result<Self> {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let path = env::temp_dir().join(format!("dshrs-{}-{stamp}", std::process::id()));
+        // The clock can be too coarse to tell two apart.
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        let path = env::temp_dir().join(format!("dshrs-{}-{stamp}-{made}", std::process::id()));
         // Fails if the path exists, so nobody can have prepared it.
         fs::DirBuilder::new().mode(0o700).create(&path)?;
         Ok(Self(path))
+    }
+}
+
+impl Scratch {
+    pub fn path(&self) -> &Path {
+        &self.0
     }
 }
 
@@ -188,123 +194,10 @@ fn wait(child: &mut Child, tick: &mut dyn FnMut() -> bool) -> io::Result<std::pr
     }
 }
 
-/// An image copied out of the clipboard; the file lives as long as this does.
-pub struct ClipboardImage {
-    _scratch: Scratch,
-    path: PathBuf,
-}
-
-impl ClipboardImage {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-/// Reading the clipboard on its own thread: the owner of a selection can be
-/// slow, or gone.
-pub struct ClipboardJob(Receiver<Result<ClipboardImage, String>>);
-
-impl ClipboardJob {
-    pub fn start(waker: Waker) -> io::Result<Self> {
-        let (tx, rx) = channel();
-        thread::Builder::new()
-            .name("clipboard".into())
-            .spawn(move || {
-                let _ = tx.send(read_clipboard_image());
-                waker.ring();
-            })?;
-        Ok(Self(rx))
-    }
-
-    pub fn poll(&self) -> Option<Result<ClipboardImage, String>> {
-        match self.0.try_recv() {
-            Ok(result) => Some(result),
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Err("The clipboard reader failed".into())),
-        }
-    }
-}
-
-fn read_clipboard_image() -> Result<ClipboardImage, String> {
-    let scratch =
-        Scratch::new().map_err(|error| format!("Could not read the clipboard: {error}"))?;
-    let path = scratch.0.join("clipboard.png");
-    let mut command = clipboard_command(&path)
-        .map_err(|error| format!("Could not read the clipboard: {error}"))?;
-    let name = command.get_program().to_string_lossy().into_owned();
-    let mut child = command
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => format!("Pasting images needs {name}"),
-            _ => format!("Could not run {name}: {error}"),
-        })?;
-    let deadline = Instant::now() + CLIPBOARD_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("The clipboard did not answer".into());
-            }
-        }
-    }
-    // These tools report "no image" as an error, an empty file or both.
-    if fs::metadata(&path).map_or(0, |file| file.len()) == 0 {
-        return Err("No image on the clipboard".into());
-    }
-    Ok(ClipboardImage {
-        _scratch: scratch,
-        path,
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn clipboard_command(path: &Path) -> io::Result<Command> {
-    let mut command = Command::new("osascript");
-    command
-        .args([
-            "-e",
-            "on run argv",
-            "-e",
-            "set picture to the clipboard as «class PNGf»",
-            "-e",
-            "set out to open for access (POSIX file (item 1 of argv)) with write permission",
-            "-e",
-            "write picture to out",
-            "-e",
-            "close access out",
-            "-e",
-            "end run",
-        ])
-        .arg(path)
-        .stdout(Stdio::null());
-    Ok(command)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn clipboard_command(path: &Path) -> io::Result<Command> {
-    let mut command = if env::var_os("WAYLAND_DISPLAY").is_some() {
-        let mut command = Command::new("wl-paste");
-        command.args(["--type", "image/png"]);
-        command
-    } else {
-        let mut command = Command::new("xclip");
-        command.args(["-selection", "clipboard", "-t", "image/png", "-o"]);
-        command
-    };
-    command.stdout(fs::File::create(path)?);
-    Ok(command)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::{os::unix::fs::PermissionsExt, time::Instant};
 
     #[test]
     fn an_edited_draft_comes_back_without_the_editors_final_newline() {
@@ -323,6 +216,25 @@ mod tests {
         let started = Instant::now();
         assert!(edit_with("sleep 30; true", "x", || false).is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn scratch_directories_made_at_once_are_apart() {
+        let together = std::sync::Barrier::new(8);
+        let failed = std::sync::atomic::AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        together.wait();
+                        if Scratch::new().is_err() {
+                            failed.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(failed.into_inner(), 0);
     }
 
     #[test]

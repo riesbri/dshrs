@@ -330,6 +330,36 @@ impl Composer {
         self.last_edit = Some((kind, self.cursor, self.text.len()));
     }
 
+    /// Replaces `range`, widened to whole collapsed pastes, with what `insert`
+    /// adds at the caret, as one undoable edit. When `insert` returns false the
+    /// draft stays as it was.
+    pub fn replace_range(
+        &mut self,
+        range: Range<usize>,
+        insert: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        let before = self.clone();
+        self.checkpoint(Edit::Other);
+        let undo = std::mem::take(&mut self.undo);
+        let (mut start, mut end) = (range.start, range.end);
+        for paste in &self.collapsed {
+            if paste.start < range.end && range.start < paste.end {
+                start = start.min(paste.start);
+                end = end.max(paste.end);
+            }
+        }
+        self.remove(start, end);
+        self.cursor = start;
+        self.settle();
+        self.last_edit = None;
+        if !insert(self) {
+            *self = before;
+            return false;
+        }
+        self.undo = undo;
+        true
+    }
+
     /// Restores the draft before the last edit; false when there is none.
     pub fn undo(&mut self) -> bool {
         while let Some(step) = self.undo.pop() {

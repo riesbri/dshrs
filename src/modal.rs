@@ -28,7 +28,7 @@ pub const SHORTCUTS: [(&str, &str); 22] = [
     ("/", "commands and skills"),
     ("@", "files"),
     ("ctrl+g", "edit in $EDITOR"),
-    ("ctrl+v", "attach clipboard image"),
+    ("ctrl+v", "paste clipboard image or text"),
     ("ctrl+s", "stash prompt · restore it"),
     ("shift+tab", "cycle reasoning effort"),
     ("alt+g", "toggle plan mode"),
@@ -47,7 +47,7 @@ pub const SHORTCUTS: [(&str, &str); 22] = [
         "delete word · to line start · to line end",
     ),
     ("esc", "close dialog · press twice to clear prompt"),
-    ("ctrl+c", "clear prompt · press twice to quit"),
+    ("ctrl+c", "copy selection · clear prompt · twice to quit"),
     ("ctrl+d", "delete next · press twice to quit"),
 ];
 

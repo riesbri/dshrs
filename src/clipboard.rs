@@ -1,0 +1,384 @@
+//! The system clipboard: what Ctrl-V reads, and the native copy made beside
+//! the terminal's own (OSC 52). Desktop tools do the work, off the UI thread.
+//! Pictures pass through a private temporary directory that is removed as soon
+//! as they are loaded; text never touches the disk.
+use crate::{composer, external::Scratch, wake::Waker};
+use std::{
+    env, fs, io,
+    io::{Read, Write},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
+    thread,
+    time::{Duration, Instant},
+};
+
+const POLL: Duration = Duration::from_millis(20);
+/// A clipboard owner that never answers must not leave a job behind.
+const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long quitting waits for a copy that is still being written.
+const FLUSH: Duration = Duration::from_secs(1);
+/// Text the composer could not hold is not read to the end.
+const MAX_TEXT: u64 = composer::LIMIT as u64;
+/// Well above the largest image that can be attached.
+const MAX_IMAGE: u64 = 256 * 1024 * 1024;
+
+/// What the clipboard held.
+pub enum Contents {
+    Image(Image),
+    Text(String),
+}
+
+/// An image copied out of the clipboard; the file lives as long as this does.
+pub struct Image {
+    _scratch: Scratch,
+    path: PathBuf,
+}
+
+impl Image {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// The commands that read the clipboard; tests supply their own.
+struct Reader {
+    /// Writes a PNG to the path, or fails when there is no image.
+    image: fn(&Path) -> io::Result<Command>,
+    /// Prints the text.
+    text: fn() -> Command,
+    timeout: Duration,
+    max_text: u64,
+    max_image: u64,
+}
+
+impl Reader {
+    fn system() -> Self {
+        Self {
+            image: image_command,
+            text: text_command,
+            timeout: TIMEOUT,
+            max_text: MAX_TEXT,
+            max_image: MAX_IMAGE,
+        }
+    }
+
+    /// The image if there is one and `images` allows it, else the text.
+    fn read(&self, images: bool) -> Result<Contents, String> {
+        let deadline = Instant::now() + self.timeout;
+        if images && let Some(image) = self.read_image(deadline)? {
+            return Ok(Contents::Image(image));
+        }
+        let text = self.read_text(deadline)?;
+        if text.is_empty() {
+            return Err(if images {
+                "The clipboard has no image or text".into()
+            } else {
+                "The clipboard has no text, and no more images fit this message".into()
+            });
+        }
+        Ok(Contents::Text(text))
+    }
+
+    /// `None` when the clipboard has no image, or no tool can say.
+    fn read_image(&self, deadline: Instant) -> Result<Option<Image>, String> {
+        let failed = |error: io::Error| format!("Could not read the clipboard: {error}");
+        let scratch = Scratch::new().map_err(failed)?;
+        let path = scratch.path().join("clipboard.png");
+        let size = || fs::metadata(&path).map_or(0, |file| file.len());
+        let mut command = (self.image)(&path).map_err(failed)?;
+        let mut tool = match Tool::spawn(command.stdin(Stdio::null())) {
+            Ok(tool) => tool,
+            // The text reader names the missing tool.
+            Err(_) => return Ok(None),
+        };
+        if !tool.finish(deadline, || size() <= self.max_image)? || size() > self.max_image {
+            return Err("The clipboard image is too large".into());
+        }
+        // These tools report "no image" as an error, an empty file or both.
+        Ok((size() > 0).then_some(Image {
+            _scratch: scratch,
+            path,
+        }))
+    }
+
+    fn read_text(&self, deadline: Instant) -> Result<String, String> {
+        let mut command = (self.text)();
+        let name = command.get_program().to_string_lossy().into_owned();
+        let mut tool =
+            Tool::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped())).map_err(|error| {
+                match error.kind() {
+                    io::ErrorKind::NotFound => {
+                        format!("Ctrl+V needs {name} · paste text with your terminal's own key")
+                    }
+                    _ => format!("Could not run {name}: {error}"),
+                }
+            })?;
+        let stdout = tool.0.stdout.take().expect("stdout is piped");
+        let (tx, rx) = channel();
+        let limit = self.max_text;
+        // Ends when the tool does: dropping `tool` closes the pipe.
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = stdout.take(limit + 1).read_to_end(&mut bytes);
+            let _ = tx.send(read.map(|_| bytes));
+        });
+        let bytes = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(error)) => return Err(format!("Could not read the clipboard: {error}")),
+            Err(_) => return Err(SILENT.into()),
+        };
+        if bytes.len() as u64 > limit {
+            return Err("The clipboard text exceeds the composer limit".into());
+        }
+        // An error here means "no text"; there is then no output either.
+        tool.finish(deadline, || true)?;
+        String::from_utf8(bytes).map_err(|_| "The clipboard text is not UTF-8".into())
+    }
+}
+
+const SILENT: &str = "The clipboard did not answer";
+
+/// A clipboard tool in its own process group. Dropped while it still runs, it
+/// is killed with everything it started, and always reaped.
+struct Tool(Child);
+
+impl Tool {
+    fn spawn(command: &mut Command) -> io::Result<Self> {
+        command
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map(Self)
+    }
+
+    /// Waits for the tool to exit. False when `within` stopped holding first.
+    fn finish(&mut self, deadline: Instant, within: impl Fn() -> bool) -> Result<bool, String> {
+        loop {
+            match self.0.try_wait() {
+                Ok(Some(_)) => return Ok(true),
+                Ok(None) if !within() => return Ok(false),
+                Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
+                _ => return Err(SILENT.into()),
+            }
+        }
+    }
+}
+
+impl Drop for Tool {
+    fn drop(&mut self) {
+        // Once it exited, a server it left behind (`wl-copy`, `xclip`) owns
+        // the clipboard and must live on.
+        if matches!(self.0.try_wait(), Ok(None)) {
+            // SAFETY: the child is not reaped yet, so its group is still ours.
+            unsafe { libc::kill(-(self.0.id() as libc::pid_t), libc::SIGKILL) };
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// Reading the clipboard on its own thread: the owner of a selection can be
+/// slow, or gone.
+pub struct ClipboardJob(Receiver<Result<Contents, String>>);
+
+impl ClipboardJob {
+    pub fn start(images: bool, waker: Waker) -> io::Result<Self> {
+        let (tx, rx) = channel();
+        thread::Builder::new()
+            .name("clipboard".into())
+            .spawn(move || {
+                let _ = tx.send(Reader::system().read(images));
+                waker.ring();
+            })?;
+        Ok(Self(rx))
+    }
+
+    pub fn poll(&self) -> Option<Result<Contents, String>> {
+        match self.0.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("The clipboard reader failed".into())),
+        }
+    }
+}
+
+/// Where copied text goes. A plain writer is a terminal, reached with OSC 52;
+/// terminals that refuse it ignore it.
+pub trait Clipboard {
+    fn copy(&mut self, text: &str) -> io::Result<()>;
+}
+
+impl<W: Write> Clipboard for W {
+    fn copy(&mut self, text: &str) -> io::Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        write!(self, "\x1b]52;c;{}\x07", STANDARD.encode(text))?;
+        self.flush()
+    }
+}
+
+/// The terminal's clipboard, and the desktop's when it is this machine's.
+pub struct Desktop {
+    native: Option<Native>,
+}
+
+impl Desktop {
+    pub fn system() -> Self {
+        Self {
+            native: copy_command().and_then(|command| Native::start(command, TIMEOUT).ok()),
+        }
+    }
+}
+
+impl Clipboard for Desktop {
+    fn copy(&mut self, text: &str) -> io::Result<()> {
+        if let Some(native) = &self.native {
+            native.send(text);
+        }
+        io::stdout().copy(text)
+    }
+}
+
+/// One worker writes the copies in order, so an old one never lands last.
+struct Native {
+    copies: Option<Sender<String>>,
+    done: Receiver<()>,
+}
+
+impl Native {
+    fn start(command: fn() -> Command, timeout: Duration) -> io::Result<Self> {
+        let (copies, queue) = channel::<String>();
+        let (tx, done) = channel::<()>();
+        thread::Builder::new().name("copy".into()).spawn(move || {
+            while let Ok(mut text) = queue.recv() {
+                // Only the newest of a backlog matters.
+                while let Ok(newer) = queue.try_recv() {
+                    text = newer;
+                }
+                write_native(command(), &text, timeout);
+            }
+            drop(tx);
+        })?;
+        Ok(Self {
+            copies: Some(copies),
+            done,
+        })
+    }
+
+    fn send(&self, text: &str) {
+        if let Some(copies) = &self.copies {
+            let _ = copies.send(text.to_owned());
+        }
+    }
+}
+
+impl Drop for Native {
+    fn drop(&mut self) {
+        // Leaving mid-write would hand the tool a truncated copy.
+        self.copies = None;
+        // Nothing is ever sent: the worker's end closes when it is done.
+        let _ = self.done.recv_timeout(FLUSH);
+    }
+}
+
+/// Failure is silent: the terminal was asked as well, and the toast only says
+/// that the copy was sent.
+fn write_native(mut command: Command, text: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let Ok(mut tool) = Tool::spawn(command.stdin(Stdio::piped()).stdout(Stdio::null())) else {
+        return;
+    };
+    let mut stdin = tool.0.stdin.take().expect("stdin is piped");
+    thread::scope(|scope| {
+        scope.spawn(move || stdin.write_all(text.as_bytes()));
+        let _ = tool.finish(deadline, || true);
+        // Kills a tool that hangs, which also ends the writer above.
+        drop(tool);
+    });
+}
+
+/// Whether the desktop, and so its clipboard, is on another machine.
+fn remote() -> bool {
+    ["SSH_CONNECTION", "SSH_TTY"]
+        .iter()
+        .any(|name| env::var_os(name).is_some())
+}
+
+/// The tool that sets this machine's clipboard, if its user is here.
+fn copy_command() -> Option<fn() -> Command> {
+    if remote() {
+        None
+    } else if cfg!(target_os = "macos") {
+        Some(|| utf8("pbcopy", &[]))
+    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
+        Some(|| utf8("wl-copy", &["--type", "text/plain;charset=utf-8"]))
+    } else if env::var_os("DISPLAY").is_some() {
+        Some(|| utf8("xclip", &["-selection", "clipboard", "-in"]))
+    } else {
+        None
+    }
+}
+
+fn text_command() -> Command {
+    if cfg!(target_os = "macos") {
+        utf8("pbpaste", &["-Prefer", "txt"])
+    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
+        utf8("wl-paste", &["--no-newline", "--type", "text"])
+    } else {
+        utf8(
+            "xclip",
+            &["-selection", "clipboard", "-t", "UTF8_STRING", "-o"],
+        )
+    }
+}
+
+/// `pbcopy` and `pbpaste` follow the locale, and would garble text without one.
+fn utf8(program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    if cfg!(target_os = "macos") {
+        command.env("LC_ALL", "en_US.UTF-8");
+    }
+    command
+}
+
+#[cfg(target_os = "macos")]
+fn image_command(path: &Path) -> io::Result<Command> {
+    let mut command = Command::new("osascript");
+    command
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "set picture to the clipboard as «class PNGf»",
+            "-e",
+            "set out to open for access (POSIX file (item 1 of argv)) with write permission",
+            "-e",
+            "write picture to out",
+            "-e",
+            "close access out",
+            "-e",
+            "end run",
+        ])
+        .arg(path)
+        .stdout(Stdio::null());
+    Ok(command)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn image_command(path: &Path) -> io::Result<Command> {
+    let mut command = if env::var_os("WAYLAND_DISPLAY").is_some() {
+        let mut command = Command::new("wl-paste");
+        command.args(["--type", "image/png"]);
+        command
+    } else {
+        let mut command = Command::new("xclip");
+        command.args(["-selection", "clipboard", "-t", "image/png", "-o"]);
+        command
+    };
+    command.stdout(fs::File::create(path)?);
+    Ok(command)
+}
+
+#[cfg(test)]
+mod tests;

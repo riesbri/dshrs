@@ -18,6 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import fake_clipboard  # noqa: F401
 import pexpect
 import pyte
 

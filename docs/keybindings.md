@@ -12,7 +12,7 @@ Press `?` on an empty prompt for a short version.
 | `@` | Complete a file or directory: ↑/↓ choose, Tab or Enter inserts, Esc closes |
 | `/` | Complete a command or skill: Tab completes, Enter runs |
 | Ctrl+G | Edit the prompt in `$VISUAL`, `$EDITOR` or `vi` |
-| Ctrl+V | Attach the clipboard image (on Linux with `wl-paste` or `xclip`). Paste text with your terminal's own key |
+| Ctrl+V | Attach the clipboard image, or paste its text (on Linux with `wl-paste` or `xclip`). Over SSH this is the remote machine's clipboard: paste text with your terminal's own key |
 | Backspace on an empty prompt | Remove the last attachment |
 | Ctrl+P | Show the collapsed paste next to the cursor |
 | Ctrl+S | Put the prompt aside; on an empty prompt, bring it back |
@@ -29,13 +29,14 @@ Press `?` on an empty prompt for a short version.
 | Ctrl+D | Delete the next character |
 | Ctrl+Y | Put back what was last deleted |
 | Ctrl+_, Ctrl+Shift+- | Undo, also a recall that replaced your prompt |
+| With text selected in the prompt | Typing or pasting replaces it, Backspace or Delete removes it, Ctrl+X cuts it. Moving the cursor or Esc drops the selection |
 
 ## Session
 
 | Key | Action |
 | --- | --- |
 | Esc | Interrupt the running turn or `/compact`. When idle, twice clears the prompt, which stays in history |
-| Ctrl+C | Close the dialog or clear the prompt. On an empty prompt, interrupt the turn, or twice to quit |
+| Ctrl+C | With text selected anywhere, copy it and nothing else. Otherwise, close the dialog or clear the prompt. On an empty prompt, interrupt the turn, or twice to quit |
 | Ctrl+D twice on an empty prompt | Quit |
 | Ctrl+Z | Suspend to the shell; `fg` returns. A running turn continues |
 | Shift+Tab | Next reasoning effort |
@@ -78,7 +79,7 @@ The provider editor has [its own keys](custom-providers.md#keys).
 | Click | Choose a row, press a key hint, place the cursor, or open what the title and footer show |
 | Click a tool summary, a call's icon, a `+N lines` row or a thought's `✻` | Open or close it |
 | Click a link | Open it in the browser; over SSH, copy it |
-| Drag | Select text and copy it on release |
+| Drag | Select text and copy it on release. Ctrl+C copies it again (also Cmd+C, where the terminal passes it on) |
 | Double-click | Copy a word |
 | Shift+drag | Your terminal's own selection |
 | Wheel | Scroll what is under the pointer |
