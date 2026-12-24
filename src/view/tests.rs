@@ -9332,7 +9332,7 @@ fn a_collapsed_thought_shows_what_is_being_written() {
 }
 
 #[test]
-fn a_thought_shows_its_time_and_keeps_its_text_in_place() {
+fn a_thought_shows_its_time_where_there_is_room() {
     use crate::transport::{Stream, Thought};
     let t0 = Instant::now();
     let at = |ms| t0 + Duration::from_millis(ms);

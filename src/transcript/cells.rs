@@ -40,7 +40,9 @@ pub fn reasoning_rows_indented(
 }
 
 /// Columns kept for a streaming thought's time, up to `Thinking 59m 59s · `,
-/// so that its text keeps its place while the time grows.
+/// so that its row breaks at the same words while the time grows. The text
+/// follows the time directly, shifting as it gains a digit: padding the time
+/// instead would leave a gap, widest before the first second.
 const THINKING_TIME: usize = 19;
 
 /// Whether a thought with `room` columns shows its time: in fewer, its text
