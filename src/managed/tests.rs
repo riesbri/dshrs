@@ -56,10 +56,10 @@ impl Drop for Scratch {
 #[test]
 fn manifest_has_the_reviewed_pin_and_targets() {
     let m = manifest().unwrap();
-    assert_eq!(m.harness_version, "0.3.0-rc.4");
+    assert_eq!(m.harness_version, "0.3.0-rc.5");
     assert_eq!(
         m.harness_source_commit,
-        "22a53e17f6b4c38096bfa655da76c46f2f9887b3"
+        "42235f1263a2e7bd2e07617d27f498dcbb77a261"
     );
     assert_eq!(m.supported_platforms.len(), 3);
     assert!(m.sdk_bridge_compatibility.contains("bridge-v5"));

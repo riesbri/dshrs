@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 /// `agent/inbox/spliced` events for the attached session.
 ///
 /// Verified against the pinned Harness runtime (`@deepseek-ai/dsh-agent-loop`
-/// 0.3.0-rc.4, `src/inbox.ts` and `src/agent.ts`; unchanged since 0.2.2-rc.5):
+/// 0.3.0-rc.5, `src/inbox.ts` and `src/agent.ts`; unchanged since 0.2.2-rc.5):
 /// - Insertion (`ReactLoopInbox.append`/`prepend`/`splice`/`steer`): a durable
 ///   splice with `target: "next-step"`, `start`, optional `removedCount`,
 ///   `inserted: [UserMessage]` (each carrying `id`, `content`, `source.kind`)

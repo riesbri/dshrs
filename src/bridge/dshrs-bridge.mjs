@@ -2,7 +2,7 @@
 // project; see the repository NOTICE for the source commit, paths and notice.
 //
 // dshrs bridge: a Harness profile plugin with named operations the
-// stdio SDK lacks at Harness 0.3.0-rc.4, over a private Unix socket owned by
+// stdio SDK lacks at Harness 0.3.0-rc.5, over a private Unix socket owned by
 // the frontend. It never exposes a generic proxy.
 //
 //   session/interrupt {sessionId} -> {accepted: true}

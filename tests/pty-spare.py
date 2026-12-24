@@ -23,7 +23,7 @@ import pexpect
 import pyte
 
 HERE = Path(__file__).resolve().parent
-PLIST = "<dict><key>CFBundleShortVersionString</key><string>0.3.0-rc.4</string></dict>"
+PLIST = "<dict><key>CFBundleShortVersionString</key><string>0.3.0-rc.5</string></dict>"
 
 
 def alive(pid):

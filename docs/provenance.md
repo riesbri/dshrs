@@ -10,7 +10,7 @@
 
 These are behavioural references, separate from the material listed above.
 
-- **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/tree/22a53e17f6b4c38096bfa655da76c46f2f9887b3)**, at the pinned version: the runtime and its protocol. The custom provider editor follows its Models page and provider guide, and inline diffs follow the diff metadata it records.
+- **[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/tree/42235f1263a2e7bd2e07617d27f498dcbb77a261)**, at the pinned version: the runtime and its protocol. The custom provider editor follows its Models page and provider guide, and inline diffs follow the diff metadata it records.
 - **[dshline's Rust renderer](https://github.com/riesbri/dshline/tree/c7e1179338106fc28f95dc1a2a195a8c7483beaa/crates/dshline-renderer)**: presentation primitives.
 
 ## Dependencies

@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const COMPATIBILITY_ID: &str = "harness-0.3.0-rc.4-bridge-v5";
+pub const COMPATIBILITY_ID: &str = "harness-0.3.0-rc.5-bridge-v5";
 /// Protocol version embedded in `bridge/ready`; additive Work methods are v2 and
 /// subagent conversations v4.
 pub const PROTOCOL_VERSION: u64 = 4;
