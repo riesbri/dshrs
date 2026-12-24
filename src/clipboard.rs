@@ -59,6 +59,8 @@ struct Reader {
     timeout: Duration,
     max_text: u64,
     max_image: u64,
+    /// The copies made here before, which the answer must include.
+    after: Option<Sent>,
     /// Set when nobody waits for the answer any more: what runs is ended.
     cancelled: Arc<AtomicBool>,
 }
@@ -71,6 +73,7 @@ impl Reader {
             timeout: TIMEOUT,
             max_text: MAX_TEXT,
             max_image: MAX_IMAGE,
+            after: None,
             cancelled: Arc::default(),
         }
     }
@@ -82,6 +85,11 @@ impl Reader {
     /// The image if there is one and `images` allows it, else the text. Each
     /// has its own time to answer. Without text, what kept the image is said.
     fn read(&self, images: bool) -> Result<Contents, String> {
+        if let Some(sent) = &self.after
+            && !sent.settle(Instant::now() + self.timeout, || self.wanted())
+        {
+            return Err("The last copy is still on its way to the clipboard".into());
+        }
         let nothing = if !images {
             "The clipboard has no text, and no more images fit this message".into()
         } else {
@@ -253,11 +261,7 @@ pub struct ClipboardJob {
 }
 
 impl ClipboardJob {
-    pub fn start(images: bool, waker: Waker) -> io::Result<Self> {
-        Self::read(Reader::system(), images, waker)
-    }
-
-    fn read(reader: Reader, images: bool, waker: Waker) -> io::Result<Self> {
+    fn start(reader: Reader, images: bool, waker: Waker) -> io::Result<Self> {
         let cancelled = reader.cancelled.clone();
         let (tx, contents) = channel();
         thread::Builder::new()
@@ -314,6 +318,15 @@ impl Desktop {
             native: copy_command().and_then(|command| Native::start(command, TIMEOUT, FLUSH).ok()),
         }
     }
+
+    /// Reads the clipboard as the copies made so far leave it.
+    pub fn read(&self, images: bool, waker: Waker) -> io::Result<ClipboardJob> {
+        let reader = Reader {
+            after: self.native.as_ref().map(Native::sent),
+            ..Reader::system()
+        };
+        ClipboardJob::start(reader, images, waker)
+    }
 }
 
 impl Clipboard for Desktop {
@@ -341,6 +354,10 @@ struct Copies {
 struct Queue {
     /// Only the newest copy matters: it replaces one not begun yet.
     next: Option<String>,
+    /// How many copies were asked for, and how many of them are over with:
+    /// written, replaced by a newer one or given up.
+    sent: u64,
+    settled: u64,
     /// No more copies come: the worker ends after the last one.
     closing: bool,
     /// Nobody waits for the last one either: its tool is ended.
@@ -354,22 +371,26 @@ impl Copies {
     }
 
     fn work(&self, command: impl Fn() -> Command, timeout: Duration) {
-        while let Some(text) = self.next() {
+        while let Some((text, sent)) = self.next() {
             let wanted = || !self.lock().abandoned;
             write_native(command(), text.as_bytes(), timeout, wanted);
+            self.lock().settled = sent;
+            self.changed.notify_all();
         }
         self.lock().ended = true;
         self.changed.notify_all();
     }
 
-    /// Waits for a copy to write; `None` once there will be none.
-    fn next(&self) -> Option<String> {
+    /// Waits for a copy to write, and says which it is; `None` once there will
+    /// be none.
+    fn next(&self) -> Option<(String, u64)> {
         let idle = |queue: &mut Queue| queue.next.is_none() && !queue.closing;
         let mut queue = self
             .changed
             .wait_while(self.lock(), idle)
             .unwrap_or_else(PoisonError::into_inner);
-        queue.next.take().filter(|_| !queue.abandoned)
+        let text = queue.next.take().filter(|_| !queue.abandoned)?;
+        Some((text, queue.sent))
     }
 
     fn wait_for_end<'a>(
@@ -399,8 +420,43 @@ impl Native {
     }
 
     fn send(&self, text: &str) {
-        self.copies.lock().next = Some(text.to_owned());
+        let mut queue = self.copies.lock();
+        queue.next = Some(text.to_owned());
+        queue.sent += 1;
         self.copies.changed.notify_all();
+    }
+
+    fn sent(&self) -> Sent {
+        Sent {
+            count: self.copies.lock().sent,
+            copies: Arc::clone(&self.copies),
+        }
+    }
+}
+
+/// The copies asked for up to some moment.
+struct Sent {
+    copies: Arc<Copies>,
+    count: u64,
+}
+
+impl Sent {
+    /// Waits until they are over with. False when `wanted` stopped holding or
+    /// the time was up first.
+    fn settle(&self, deadline: Instant, wanted: impl Fn() -> bool) -> bool {
+        let mut queue = self.copies.lock();
+        while queue.settled < self.count {
+            if !wanted() || Instant::now() >= deadline {
+                return false;
+            }
+            queue = self
+                .copies
+                .changed
+                .wait_timeout(queue, POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        true
     }
 }
 

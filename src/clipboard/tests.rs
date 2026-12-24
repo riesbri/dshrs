@@ -24,6 +24,7 @@ fn reader(image: fn(&Path) -> io::Result<Command>, text: fn() -> Command) -> Rea
         timeout: Duration::from_secs(10),
         max_text: 16,
         max_image: 16,
+        after: None,
         cancelled: Arc::default(),
     }
 }
@@ -188,6 +189,41 @@ fn copies_reach_the_native_tool_in_order_and_before_quitting() {
 }
 
 #[test]
+fn a_paste_waits_for_the_copies_made_before_it() {
+    static CLIPBOARD: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let slow = "until [ -e \"$1/go\" ]; do sleep 0.02; done; \
+                cat > \"$1/part\"; mv \"$1/part\" \"$1/text\"";
+    let (native, scratch) = copier(slow, LONG, LONG);
+    let clipboard = CLIPBOARD.get_or_init(|| scratch.path().join("text"));
+    fs::write(clipboard, "old").unwrap();
+    let paste = |timeout| {
+        let reader = Reader {
+            after: Some(native.sent()),
+            timeout,
+            ..reader(no_image, || {
+                let mut command = Command::new("cat");
+                command.arg(CLIPBOARD.get().unwrap());
+                command
+            })
+        };
+        ClipboardJob::start(reader, true, Waker::detached()).unwrap()
+    };
+    let answer = |job: ClipboardJob| text(job.contents.recv_timeout(LONG).unwrap());
+
+    // Nothing was copied here: nothing to wait for.
+    assert_eq!(answer(paste(LONG)).unwrap(), "old");
+    native.send("new");
+    // Neither an old answer nor an endless wait.
+    assert_eq!(
+        answer(paste(Duration::from_millis(300))).unwrap_err(),
+        "The last copy is still on its way to the clipboard"
+    );
+    let job = paste(LONG);
+    fs::write(scratch.path().join("go"), "").unwrap();
+    assert_eq!(answer(job).unwrap(), "new");
+}
+
+#[test]
 fn quitting_ends_a_native_tool_that_hangs() {
     // One never reads its input, the other read it all.
     for (script, text) in [
@@ -268,7 +304,7 @@ fn a_read_nobody_waits_for_ends_with_its_tool_and_files() {
     }
     for images in [true, false] {
         let job =
-            ClipboardJob::read(reader(slow_image, slow_text), images, Waker::detached()).unwrap();
+            ClipboardJob::start(reader(slow_image, slow_text), images, Waker::detached()).unwrap();
         let started = Instant::now();
         let said = loop {
             if let Ok(said) = fs::read_to_string(note()) {
