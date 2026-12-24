@@ -85,6 +85,23 @@ pub fn streaming_thought_row(
     content
 }
 
+/// Further lines of a thought shown in full: what `reasoning_rows_indented`
+/// draws for them below its first.
+pub fn more_reasoning_rows(text: &str, width: usize, indent: usize) -> RenderedContent {
+    let style = theme::get().subdued().add_modifier(Modifier::ITALIC);
+    let lead = [Span::raw(" ".repeat(indent + 2))];
+    let mut content = RenderedContent::new();
+    for row in text.split('\n') {
+        content.push_wrapped(wrap_rows(
+            &[Span::styled(row.to_owned(), style)],
+            width,
+            &lead,
+            &lead,
+        ));
+    }
+    content
+}
+
 /// One thought at `level`, indented by `indent` columns inside a tool run.
 /// `time` is drawn before its text and is not part of it.
 /// `expanded` marks a thought the user opened, which can be closed again.
@@ -144,17 +161,19 @@ fn thought_rows(
             pulses: Vec::new(),
         };
     }
-    let rest = [Span::raw(format!("{pad}  "))];
     let first_lead = &lead[usize::from(indent == 0)..3 - usize::from(time.is_empty())];
-    let mut content = RenderedContent::new();
-    for (index, row) in text.split('\n').enumerate() {
-        let first = if index == 0 { first_lead } else { &rest };
-        content.push_wrapped(wrap_rows(
-            &[Span::styled(row.to_owned(), style)],
-            width,
-            first,
-            &rest,
-        ));
+    let (first, more) = match text.split_once('\n') {
+        Some((first, more)) => (first, Some(more)),
+        None => (text, None),
+    };
+    let mut content = RenderedContent::from_wrapped(wrap_rows(
+        &[Span::styled(first.to_owned(), style)],
+        width,
+        first_lead,
+        &[Span::raw(format!("{pad}  "))],
+    ));
+    if let Some(more) = more {
+        content.append(more_reasoning_rows(more, width, indent));
     }
     if expanded {
         content.targets.push(toggle(0));

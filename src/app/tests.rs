@@ -5874,6 +5874,44 @@ fn assert_live_matches(app: &mut App, width: usize, view: View, context: &str) {
 }
 
 #[test]
+fn a_full_thought_grows_in_place_and_matches_a_full_render() {
+    let full = View {
+        thinking: Thinking::Full,
+        ..View::default()
+    };
+    let text = "\n\n  Plan the change \n\n\n- read the parser and whoever calls it, then 漢字漢字 \n\
+                \tindented\n   \n\nand a much longer last line that has to wrap a few times.\n";
+    crate::theme::with_test_palette("tide", || {
+        for in_run in [false, true] {
+            for size in [1, 3, 11] {
+                let mut app = app();
+                app.apply(Update::Running(true));
+                app.apply(Update::TurnStarted);
+                if in_run {
+                    tool_call(&mut app, "a", "a.txt", Some("ok"), false);
+                }
+                app.apply(Update::Stream(Stream::Start));
+                let mut resumed = 0;
+                let chars: Vec<char> = text.repeat(4).chars().collect();
+                for (step, piece) in chars.chunks(size).enumerate() {
+                    app.apply(Update::Stream(Stream::Reasoning(piece.iter().collect())));
+                    // Text below the thought moves with it.
+                    if step == 40 {
+                        app.apply(Update::Stream(Stream::Text("a reply".into())));
+                    }
+                    app.live_thought_expanded = step % 29 > 20;
+                    let width = if step % 50 < 40 { 34 } else { 21 };
+                    assert_live_matches(&mut app, width, full, &format!("{size}/{step}"));
+                    let layout = app.live_layout.as_ref().unwrap();
+                    resumed += usize::from(layout.thought_continues());
+                }
+                assert!(resumed > 0);
+            }
+        }
+    });
+}
+
+#[test]
 fn live_rows_match_a_full_render_through_reasoning_resizes_views_and_themes() {
     let views = [
         View::default(),

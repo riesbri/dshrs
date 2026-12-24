@@ -4,7 +4,9 @@ mod search;
 mod text;
 mod tools;
 
-pub use cells::{reasoning_rows_indented, streaming_thought_row, streaming_thought_time};
+pub use cells::{
+    more_reasoning_rows, reasoning_rows_indented, streaming_thought_row, streaming_thought_time,
+};
 pub use runs::RunInfo;
 pub(crate) use runs::run_icon;
 use runs::{Hint, Kind, Summary, ToolFacts, kind, summary_row};

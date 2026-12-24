@@ -5,8 +5,8 @@ use crate::{
     display::safe_text_owned,
     live::{Live, LiveKind, LiveTool},
     transcript::{
-        Cell, RenderedContent, Thinking, View, reasoning_rows_indented, streaming_thought_row,
-        streaming_thought_time,
+        Cell, RenderedContent, Thinking, View, more_reasoning_rows, reasoning_rows_indented,
+        streaming_thought_row, streaming_thought_time,
     },
     transport::{Stream, Thought},
     wrap::RowCopy,
@@ -23,6 +23,19 @@ const RECENT_COMMITS: usize = 16;
 
 /// Columns before a thought on the active run's live line: `  ⎿ ✻ `.
 const LIVE_LINE_LEAD: usize = 6;
+
+/// Where the last line of a thought shown in full starts, and the rows above
+/// it, of the `head` rows the thought takes. Zero while it has one line.
+fn stable_thought(reasoning: &str, width: usize, indent: usize, head: usize) -> (usize, usize) {
+    let text = reasoning.trim_end();
+    match text.rfind('\n') {
+        Some(end) if !text[..end].trim().is_empty() => {
+            let last = more_reasoning_rows(&text[end + 1..], width, indent);
+            (end + 1, head - last.lines.len())
+        }
+        _ => (0, 0),
+    }
+}
 
 /// The rows a streaming thought draws of its own.
 fn thought_rows(
@@ -78,7 +91,7 @@ pub(super) struct LiveLayoutKey {
 /// reply streams.
 ///
 /// `live_rows` holds a spacer and the reasoning rows (`head` rows, none
-/// without reasoning), then a spacer and the Markdown rows of the text (none
+/// without reasoning, of which a delta redoes only the last line's), then a spacer and the Markdown rows of the text (none
 /// while the text is blank). The first `stable_len` bytes of the text were
 /// rendered as the first `stable_rows` Markdown rows, which later text cannot
 /// change, so each delta renders only the rest. A width, view or theme change
@@ -93,6 +106,9 @@ pub(super) struct LiveLayout {
     seconds: u64,
     pub(super) text_len: usize,
     pub(super) head: usize,
+    /// Bytes of a thought shown in full before its last line, and the head
+    /// rows they take: later deltas cannot change those.
+    thought_stable: (usize, usize),
     pub(super) stable_len: usize,
     pub(super) stable_rows: usize,
     pub(super) after: Option<crate::markdown::After>,
@@ -110,12 +126,18 @@ impl LiveLayout {
             seconds: 0,
             text_len: 0,
             head: 0,
+            thought_stable: (0, 0),
             stable_len: 0,
             stable_rows: 0,
             after: None,
             whole: false,
             caret_on_stable: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn thought_continues(&self) -> bool {
+        self.thought_stable.0 > 0
     }
 }
 
@@ -353,7 +375,22 @@ impl App {
         let seconds = live.thinking().elapsed(now).as_secs();
         let ticked = thinking == Thinking::Collapsed && !expanded && layout.seconds != seconds;
         layout.seconds = seconds;
-        if !layout.laid_out || ticked || layout.reasoning_len != live.reasoning.len() {
+        let indent = if placement == LiveThoughtPlacement::InRun {
+            2
+        } else {
+            0
+        };
+        if layout.thought_stable.0 > 0 && layout.reasoning_len != live.reasoning.len() {
+            // Only the last line of a thought shown in full can still grow.
+            let (from, keep) = layout.thought_stable;
+            let more = more_reasoning_rows(live.reasoning[from..].trim_end(), width, indent);
+            let head = keep + more.lines.len();
+            rows.lines.splice(keep..layout.head, more.lines);
+            rows.copy.splice(keep..layout.head, more.copy);
+            layout.head = head;
+            layout.reasoning_len = live.reasoning.len();
+            layout.thought_stable = stable_thought(&live.reasoning, width, indent, head);
+        } else if !layout.laid_out || ticked || layout.reasoning_len != live.reasoning.len() {
             let reasoning = thought_rows(live, width, thinking, expanded, placement, now);
             let spacer = usize::from(
                 placement == LiveThoughtPlacement::Standalone && !reasoning.lines.is_empty(),
@@ -387,6 +424,9 @@ impl App {
             );
             layout.head = head;
             layout.reasoning_len = live.reasoning.len();
+            if head > 0 && (thinking == Thinking::Full || expanded) {
+                layout.thought_stable = stable_thought(&live.reasoning, width, indent, head);
+            }
         }
         if layout.laid_out && layout.text_len == live.text.len() {
             return;
