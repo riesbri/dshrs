@@ -159,6 +159,25 @@ fn dropped_entries_do_not_shift_the_one_on_screen() {
 }
 
 #[test]
+fn edits_go_with_the_entry_they_belong_to() {
+    for on_screen in [false, true] {
+        let mut app = app();
+        for index in 0..HISTORY {
+            app.remember_input(Prompt::unknown(format!("prompt {index}")));
+        }
+        app.show_history(0, true);
+        type_text(&mut app, " edited");
+        if !on_screen {
+            press(&mut app, KeyCode::Down);
+            assert_eq!(app.history_edits.len(), 1);
+        }
+        app.remember_input(Prompt::unknown("late".into()));
+        press(&mut app, KeyCode::Down);
+        assert!(app.history_edits.is_empty(), "on_screen={on_screen}");
+    }
+}
+
+#[test]
 fn history_is_bounded_by_text_as_well_as_by_count() {
     let mut app = app();
     for ch in ['a', 'b', 'c'] {

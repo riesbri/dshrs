@@ -316,6 +316,9 @@ impl App {
             bytes -= self.history.remove(0).text().len();
             self.history_base += 1;
         }
+        // The edits of a dropped entry are out of reach too.
+        let oldest = self.history_base;
+        self.history_edits.retain(|(entry, _)| *entry >= oldest);
     }
 
     /// `text` as this session last showed it, if history still has it.
@@ -402,7 +405,8 @@ impl App {
     /// Keeps an entry's edits for when it is shown again, and hands back the
     /// draft. History itself keeps the prompt as it was.
     fn keep_edit(&mut self, browsing: Browsing, shown: Composer) -> Composer {
-        if browsing.edited || browsing.shown != shown.revision() {
+        let edited = browsing.edited || browsing.shown != shown.revision();
+        if edited && browsing.entry >= self.history_base {
             self.history_edits
                 .retain(|(entry, _)| *entry != browsing.entry);
             self.history_edits.push((browsing.entry, shown));
