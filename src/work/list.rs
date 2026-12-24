@@ -6,7 +6,12 @@
 
 use super::model::{WorkCall, WorkCounts, WorkEvent, WorkSnapshot};
 use super::ui::{Clock, flat, next_request_id};
-use crate::{mouse, stopwatch::format_duration, theme, transcript::truncate};
+use crate::{
+    mouse,
+    stopwatch::{format_duration, next_change},
+    theme,
+    transcript::truncate,
+};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -269,16 +274,17 @@ impl AgentList {
         self.focused = false;
     }
 
-    fn entries(&self) -> Vec<Entry> {
+    fn entries(&self, now: Instant) -> Vec<Entry> {
         let Some(snapshot) = &self.snapshot else {
             return Vec::new();
         };
-        let now_ms = self.clock.now_ms();
-        let elapsed = |since: u64| format_duration(now_ms.saturating_sub(since));
+        let now_ms = self.clock.ms_at(now);
+        let age = |since: u64| now_ms.saturating_sub(since);
         let subagents = snapshot.subagents.iter().map(|item| Entry {
             key: item.key().as_wire(),
             name: flat(item.name()),
-            elapsed: elapsed(item.started_at_ms),
+            elapsed: format_duration(age(item.started_at_ms)),
+            changes_in: next_change(age(item.started_at_ms)),
             doing: item.activity.as_ref().map_or_else(String::new, |activity| {
                 let word = activity.word.label();
                 match activity.title.as_deref().map(flat) {
@@ -291,7 +297,8 @@ impl AgentList {
         let workflows = snapshot.workflows.iter().map(|item| Entry {
             key: item.key().as_wire(),
             name: flat(&item.label),
-            elapsed: elapsed(item.started_at_ms),
+            elapsed: format_duration(age(item.started_at_ms)),
+            changes_in: next_change(age(item.started_at_ms)),
             doing: format!("Workflow, {} active", item.members_active),
             busy: item.members_executing > 0,
         });
@@ -300,8 +307,8 @@ impl AgentList {
 
     /// Name, elapsed time and activity in columns. The footer above already
     /// says that these run and how many, so the rows carry no marks: a name
-    /// is dim while its subagent waits.
-    pub fn render(&mut self, frame: &mut Frame, area: Rect) {
+    /// is dim while its subagent waits. Returns when a time shown changes next.
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, now: Instant) -> Option<Instant> {
         // The marker lines up with the prompt's, the names with its text.
         let body = Rect {
             x: area.x + 2.min(area.width),
@@ -310,11 +317,11 @@ impl AgentList {
         };
         if body.is_empty() {
             self.hide();
-            return;
+            return None;
         }
         self.area = area;
         let t = theme::get();
-        let entries = self.entries();
+        let entries = self.entries(now);
         let page = usize::from(area.height);
         self.top = self.top.min(entries.len().saturating_sub(page));
         if self.focused {
@@ -371,6 +378,12 @@ impl AgentList {
                 mouse::Target::Agent(entry.key.clone()),
             );
         }
+        let shown = entries.iter().skip(self.top).take(page);
+        let changes_in = shown.map(|entry| entry.changes_in).min()?;
+        // The marker, the names and two gaps come before and between them.
+        (4 + names + times <= width)
+            .then(|| now.checked_add(Duration::from_millis(changes_in)))
+            .flatten()
     }
 }
 
@@ -379,6 +392,8 @@ struct Entry {
     key: String,
     name: String,
     elapsed: String,
+    /// Milliseconds until `elapsed` reads differently.
+    changes_in: u64,
     doing: String,
     busy: bool,
 }

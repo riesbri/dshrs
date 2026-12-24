@@ -310,7 +310,11 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
         prompt_state,
         suggestions.is_empty(),
     );
-    app.agent_list.render(frame, agents_area);
+    if let Some(next) = app.agent_list.render(frame, agents_area, now)
+        && app.modal.is_none()
+    {
+        activity_frames.at(next);
+    }
     let mut footer_text = Default::default();
     let mut footer_tokens = footer_line(
         app,

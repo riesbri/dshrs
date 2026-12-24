@@ -26,5 +26,5 @@ The footer counts running subagents, but seeing what they do meant opening the d
 ## Consequences
 
 - The prompt moves up by a few rows when subagents start.
-- While subagents run, the bridge follows their activity even with the dashboard closed, and the screen is drawn at least once a second for the clocks.
+- While subagents run, the bridge follows their activity even with the dashboard closed, and the screen is drawn whenever a time in the list changes: each second, or each minute once all have run for an hour.
 - Subagents started by other subagents are not listed: the bridge follows only the runs this session started itself.

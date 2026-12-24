@@ -18325,3 +18325,30 @@ fn the_selected_subagent_stays_in_view_when_the_list_gets_shorter() {
     let rows = screen_rows(&mut app, 100, 11);
     assert!(rows[10].contains("› agent 4"), "{rows:#?}");
 }
+
+#[test]
+fn the_subagent_list_is_drawn_again_only_when_a_time_it_shows_changes() {
+    let next = |app: &mut App, width: u16| {
+        let now = Instant::now();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        let mut frames = None;
+        terminal
+            .draw(|frame| frames = Some(crate::view::render_at(app, frame, now)))
+            .unwrap();
+        assert_eq!(app.work_frame_cadence(), None);
+        frames.unwrap().next.map(|at| at - now)
+    };
+    let mut app = agents_app(2, 0);
+    app.whale_enabled = false;
+    let wait = next(&mut app, 100).expect("seconds are shown");
+    assert!(wait <= Duration::from_secs(1), "{wait:?}");
+    // Hours and minutes: no redraw every second.
+    name_agents(&mut app, &["old", "older"]);
+    let wait = next(&mut app, 100).expect("minutes are shown");
+    assert!(wait > Duration::from_secs(50), "{wait:?}");
+    // No room for the time, or a dialog in front.
+    assert_eq!(next(&mut app, 12), None);
+    app.open_work_picker();
+    assert_eq!(next(&mut app, 100), None);
+}

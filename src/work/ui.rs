@@ -94,8 +94,14 @@ impl Clock {
         self.at = Some(at);
     }
 
-    pub(super) fn now_ms(self) -> u64 {
-        let elapsed = self.at.map_or(0, |at| at.elapsed().as_millis() as u64);
+    fn now_ms(self) -> u64 {
+        self.ms_at(Instant::now())
+    }
+
+    pub(super) fn ms_at(self, now: Instant) -> u64 {
+        let elapsed = self
+            .at
+            .map_or(0, |at| now.saturating_duration_since(at).as_millis() as u64);
         self.base_ms.saturating_add(elapsed)
     }
 }

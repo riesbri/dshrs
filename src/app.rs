@@ -1337,9 +1337,7 @@ impl App {
     pub fn work_frame_cadence(&self) -> Option<Duration> {
         match &self.modal {
             Some(Modal::Work(ui)) if self.interactions.is_empty() => ui.frame_cadence(),
-            Some(Modal::Work(_)) => None,
-            // The list's clocks.
-            _ => self.agent_list.visible().then_some(Duration::from_secs(1)),
+            _ => None,
         }
     }
 

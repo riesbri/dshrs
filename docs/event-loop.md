@@ -29,7 +29,8 @@ Timers are deadlines, computed each turn and passed to the wait. With none activ
 | New-session whale (24 fps) | the empty page is visible during the single breach; one final redraw clears the spray |
 | Time of a streaming thought or a running call, each second (`App::next_second`) | its row is in view and wide enough to show it, and no dialog or decision is open |
 | Page glide or wheel burst (8 ms), token count catch-up (16 ms) | the view is still moving |
-| Work spinner (120 ms) and clocks (1 s) | the dashboard or the subagent list shows one |
+| Work spinner (120 ms) and clocks (1 s) | the dashboard shows one |
+| Times in the subagent list, each second, or each minute from an hour on (`AgentList::render`) | the list shows them and no dialog or decision is open |
 | Toasts and confirmations (`App::deadline`) | one is visible or pending |
 | Work refresh and retry (`WorkUi::deadline`, `AgentList::deadline`) | a refresh is due |
 | Voice hold (350 ms) | Space is held |
