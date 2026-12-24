@@ -291,6 +291,15 @@ fn the_mouse_places_the_caret_and_edits_a_selection() {
 }
 
 #[test]
+fn tab_replaces_a_selection_like_any_character() {
+    let mut app = open();
+    drag(&mut app, "three");
+    press(&mut app, KeyCode::Tab);
+    let text = app.paste_editor.as_ref().unwrap().text();
+    assert_eq!(text, "one\n\ttwo\r\n\t\nfour");
+}
+
+#[test]
 fn the_wheel_scrolls_without_moving_the_caret() {
     let mut app = app();
     app.paste(&(0..90).map(|n| format!("row{n:02}\n")).collect::<String>());

@@ -152,6 +152,11 @@ impl PasteEditor {
         let plain = key.modifiers.is_empty();
         let control = key.modifiers == KeyModifiers::CONTROL;
         let before = self.revision();
+        if key.code == KeyCode::Tab && plain {
+            kills.before(key);
+            self.paste("\t", self.selected());
+            return Step::Stay;
+        }
         if let Some(range) = self.selected() {
             let mut key = key;
             if key.code == KeyCode::Enter {
@@ -228,11 +233,6 @@ impl PasteEditor {
             KeyCode::Home if control => draft.place(0),
             KeyCode::End if control => draft.place(draft.text().len()),
             KeyCode::Char('d') if control => draft.delete(),
-            KeyCode::Tab if plain => {
-                if !draft.paste_exact("\t") {
-                    self.notify(FULL);
-                }
-            }
             _ if chord(key, 'v') && !key.modifiers.intersects(COMMAND) => {
                 return Step::Paste(None);
             }
@@ -281,9 +281,7 @@ impl PasteEditor {
         let refused = match &mut self.body {
             Body::Locked(_) => Some("Read-only · ctrl+g edit in your editor · esc close"),
             _ if text.is_empty() => None,
-            _ if size > EDITABLE_BYTES => {
-                Some("Not pasted: too large to edit here · ctrl+g edit in your editor")
-            }
+            _ if size > EDITABLE_BYTES => Some(FULL),
             _ if !displayable(text) => {
                 Some("Not pasted: it has characters that cannot be shown here · ctrl+g edit")
             }
