@@ -288,7 +288,7 @@ def exercise(binary):
         tui.command_consumed()
 
         # Concealed or multiline paste content never dispatches a command.
-        tui.send("\x1b[200~\n/permissions danger-full-access\x1b[201~\r")
+        tui.send("\x1b[200~\n\n\n/permissions danger-full-access\x1b[201~\r")
         tui.shows(CONCEALED_REFUSED)
         tui.quiet()
         unchanged()

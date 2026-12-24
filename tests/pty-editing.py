@@ -1,7 +1,8 @@
 """Linux PTY regression for composer editing: python3 tests/pty-editing.py /abs/path/dshrs
 
 Editing keys act on whole graphemes, and Up moves between soft-wrapped
-rows of the draft before it recalls history, through the real event loop.
+rows of the draft before it recalls history. Blocks, tabs, the external
+editor, undo and Command chords go through the real event loop too.
 """
 from pathlib import Path
 import os
@@ -48,7 +49,8 @@ def composer():
 
 with tempfile.TemporaryDirectory() as home:
     child = pexpect.spawn(sys.argv[1], ["--dsh", str(mock), "--profile", "sdk", "--home", home, "--model", "fixture/fixture"],
-                          timeout=10, dimensions=(ROWS, COLS), env={**os.environ, "HOME": home})
+                          timeout=10, dimensions=(ROWS, COLS), env={**os.environ, "HOME": home,
+                                         "VISUAL": "append() { printf ' a\\tb\\n' >> \"$1\"; }; append"})
     try:
         wait(child, lambda t: "Type a message" in t, "composer")
         # A decomposed é (e + U+0301) is one grapheme: Left steps over it and
@@ -77,10 +79,34 @@ with tempfile.TemporaryDirectory() as home:
         assert screen.cursor.y == before - 1, (before, screen.cursor.y, text())
         rows_after, _ = composer()
         assert rows_after == rows, "Up changed the draft instead of moving the caret"
+        child.sendcontrol("c")
+        wait(child, lambda t: "Type a message" in t, "wrapped draft cleared")
+
+        # A block is one word to Ctrl+W, and Ctrl+Y puts it back folded.
+        child.send("c \x1b[200~1\n2\n3\n4\n\x1b[201~")
+        wait(child, lambda t: "› c [Pasted text 1: 5 lines]" in t, "block")
+        child.send("\x17")
+        wait(child, lambda t: "› c" in t and "Pasted" not in t, "only the block removed")
+        child.send("\x19")
+        wait(child, lambda t: "› c [Pasted text 1: 5 lines]" in t, "block yanked back")
+        # Ctrl+G keeps the block and the tab; Ctrl+_ and Alt+/ undo and redo.
+        child.send("\x07")
+        wait(child, lambda t: "5 lines] a    b" in t, "editor result")
+        child.send("\x1f")
+        wait(child, lambda t: "5 lines]" in t and "a    b" not in t, "undone")
+        child.send("\x1b/")
+        wait(child, lambda t: "5 lines] a    b" in t, "redone")
+        # Command chords, as the Kitty protocol reports them, type nothing.
+        # The first Cmd+Backspace joins the empty last line the editor left.
+        child.send("\x1b[118;9u\x1b[127;9u\x1b[127;9u")
+        wait(child, lambda t: "Type a message" in t, "Cmd+Backspace cleared the line")
+        # A short paste with a tab and a final newline stays readable.
+        child.send("\x1b[200~x\ty\n\x1b[201~")
+        wait(child, lambda t: "› x    y" in t and "Pasted" not in t, "inline paste")
         child.send("\x03\x04\x04")
         child.expect(pexpect.EOF)
         child.close()
         assert child.exitstatus == 0, child.exitstatus
     finally:
         child.close(force=True)
-print("PASS: whole-grapheme Left/Backspace, Up by drawn row without recalling history")
+print("PASS: whole-grapheme Left/Backspace, Up by drawn row without recalling history, blocks, tabs and the editor")

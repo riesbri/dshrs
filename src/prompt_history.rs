@@ -1,10 +1,9 @@
 //! Prompts as history keeps them: the exact text and how the composer showed it.
-use crate::{commands, composer::Composer};
+use crate::{
+    commands,
+    composer::{self, Composer},
+};
 use std::ops::Range;
-
-/// A prompt whose origin is unknown comes back as a block when it is longer.
-const INLINE_CHARS: usize = 800;
-const INLINE_LINES: usize = 3;
 
 /// What the composer knew about a prompt's text beyond its bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,16 +69,13 @@ impl Prompt {
     }
 }
 
-/// Whether text of unknown origin can be shown in full: it must be drawable
-/// as it is, and short unless it is a command, which has to stay readable.
+/// Whether text of unknown origin can be shown in full: like a paste, but a
+/// single-line command always has to stay readable.
 fn shown_inline(text: &str) -> bool {
-    let drawable = |line: &str| Composer::default().paste_exact(line);
-    if commands::exact(text).is_some() {
-        return drawable(text);
-    }
-    text.chars().nth(INLINE_CHARS).is_none()
-        && text.split('\n').count() <= INLINE_LINES
-        && text.split('\n').all(drawable)
+    composer::shown_inline(text)
+        || commands::exact(text).is_some()
+            && !text.contains(char::is_control)
+            && composer::displayable(text)
 }
 
 /// The history entry being shown in place of the draft.

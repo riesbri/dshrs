@@ -404,3 +404,17 @@ fn a_draft_left_behind_is_kept_in_history() {
     press(&mut app, KeyCode::Up);
     assert_eq!(rows(&app), [MIXED_ROW]);
 }
+
+#[test]
+fn redoing_an_edit_to_a_recalled_prompt_keeps_the_draft_behind_it() {
+    let mut app = app();
+    say(&mut app, "sent");
+    type_text(&mut app, "draft");
+    press(&mut app, KeyCode::Up);
+    type_text(&mut app, " again");
+    app.undo();
+    app.redo();
+    assert_eq!(app.draft.text(), "sent again");
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.draft.text(), "draft");
+}

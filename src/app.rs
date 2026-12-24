@@ -32,7 +32,7 @@ use crate::{
     attachments::{self, Image},
     chrome_selection::ChromeSelection,
     commands::{self, Command},
-    composer::{Composer, Killed, Mention},
+    composer::{Composer, KillRing, Mention},
     composer_selection::ComposerSelection,
     display::{is_unsafe, safe_text, safe_text_owned},
     find::Find,
@@ -515,12 +515,12 @@ pub struct App {
     clear_armed: Option<Instant>,
     /// A prompt reached Harness in this session.
     prompted: bool,
-    /// Text removed by the last kill, for Ctrl-Y.
-    killed: Killed,
     /// A Ctrl-V whose clipboard is still being read.
     pasting: Option<clipboard::Pasting>,
     /// The Ctrl-C now held down copied a selection.
     copy_held: bool,
+    /// Text removed by word and line kills, for Ctrl-Y and Alt-Y.
+    kills: KillRing,
     /// Drafts put aside with Ctrl-S, newest last.
     stashed: Vec<Composer>,
     skills: SkillMenu,
@@ -687,9 +687,9 @@ impl App {
             quit_armed: None,
             clear_armed: None,
             prompted: false,
-            killed: Killed::default(),
             pasting: None,
             copy_held: false,
+            kills: KillRing::default(),
             stashed: Vec::new(),
             skills: SkillMenu::default(),
             files: FileLookup::default(),

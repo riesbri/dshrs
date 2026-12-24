@@ -14,7 +14,7 @@ Press `?` on an empty prompt for a short version.
 | Ctrl+G | Edit the prompt in `$VISUAL`, `$EDITOR` or `vi` |
 | Ctrl+V | Attach the clipboard image, or paste its text (on Linux with `wl-paste` or `xclip`). Over SSH this is the remote machine's clipboard: paste text with your terminal's own key |
 | Backspace on an empty prompt | Remove the last attachment |
-| Ctrl+P | Show the collapsed paste next to the cursor |
+| Ctrl+P | Show the collapsed paste nearest the cursor |
 | Ctrl+S | Put the prompt aside; on an empty prompt, bring it back |
 | Ctrl+R | Search prompt history, also inside pasted blocks. Enter or Tab recalls |
 
@@ -24,12 +24,20 @@ Press `?` on an empty prompt for a short version.
 | --- | --- |
 | Home / End, Ctrl+A / Ctrl+E | Start or end of the line |
 | Ctrl+← / →, Alt+← / →, Alt+B / Alt+F | Move by word |
-| Ctrl+W, Alt+Backspace, Ctrl+Backspace | Delete the previous word |
+| Alt+Backspace, Ctrl+Backspace | Delete the previous word |
+| Alt+D, Alt+Delete, Ctrl+Delete | Delete the next word |
+| Ctrl+W | Delete back to the previous space |
 | Ctrl+U / Ctrl+K | Delete to the start or end of the line |
 | Ctrl+D | Delete the next character |
-| Ctrl+Y | Put back what was last deleted |
-| Ctrl+_, Ctrl+Shift+- | Undo, also a recall that replaced your prompt |
+| Ctrl+Y | Put back what the word and line keys last deleted; deletions in a row come back together |
+| Alt+Y after Ctrl+Y | Swap it for the deletion before |
+| Ctrl+_, Ctrl+/, Ctrl+Shift+- | Undo, also a recall that replaced your prompt |
+| Alt+/, Ctrl+Shift+Z | Redo |
 | With text selected in the prompt | Typing or pasting replaces it, Backspace or Delete removes it, Ctrl+X cuts it. Moving the cursor or Esc drops the selection |
+
+A word is a run of letters and digits, so `src/utils/foo.ts` is four; a collapsed paste is one word. Ctrl+Shift+Z needs a terminal with the Kitty keyboard protocol; others send Ctrl+Z, which suspends.
+
+On macOS, terminals that pass ⌘ on also get ⌘← / ⌘→ (start or end of the line), ⌘Backspace (delete to the start), ⌘Z (undo) and ⌘⇧Z (redo). Other ⌘ keys do nothing.
 
 ## Session
 

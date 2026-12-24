@@ -71,12 +71,12 @@ with tempfile.TemporaryDirectory() as home:
         child.send("\x1b")
         wait(child, lambda display: "enter send prompt" not in display, "pasted help closed")
 
-        # A concealed multiline paste never dispatches a command.
-        child.send("\x1b[200~\n/help\x1b[201~\r")
+        # A concealed paste block never dispatches a command.
+        child.send("\x1b[200~\n\n\n/help\x1b[201~\r")
         shows(child, "Slash commands must be visible, single-line text")
         assert "enter send prompt" not in "\n".join(screen.display), screen.display
         child.sendcontrol("c")
-        wait(child, lambda display: "[Pasted text 1: 2 lines]" not in display,
+        wait(child, lambda display: "[Pasted text 1: 4 lines]" not in display,
              "concealed draft cleared")
 
         child.send("\x04\x04")

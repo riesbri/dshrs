@@ -213,7 +213,7 @@ fn concealed_multiline_and_control_pastes_stay_out_of_command_dispatch() {
         "/plan\n",
         "/plan\tnow",
         "/permissions \u{1b}[31m",
-        &format!("/goal {}", "x".repeat(300)),
+        &format!("/goal {}", "x".repeat(900)),
     ] {
         let mut app = app();
         app.paste(payload);
@@ -3896,7 +3896,7 @@ fn no_argument_commands_reject_suffixes_without_effects() {
         ("/NEW now", "/new"),
         (" /clear   old output ", "/clear"),
         ("/status now", "/status"),
-        ("/detach\tfirst.png", "/detach"),
+        ("/detach  first.png", "/detach"),
         ("/quit later", "/quit or /exit"),
         ("/EXIT later", "/quit or /exit"),
         ("/providers add", "/providers"),
@@ -16179,8 +16179,8 @@ fn embedded_path_completion_attempts_preserve_draft_cursor_paste_and_attachments
     // Preserve a multiline collapsed paste boundary and staged attachment.
     app.draft.end();
     press(&mut app, KeyCode::Char(' '));
-    app.paste("line one\nline two 漢字");
-    let pasted = format!("{edited} line one\nline two 漢字");
+    app.paste("line one\nline two 漢字\n3\n4");
+    let pasted = format!("{edited} line one\nline two 漢字\n3\n4");
     assert_eq!(app.draft.text(), pasted);
     assert_eq!(app.draft.collapsed_pastes().len(), 1);
     let staged = staged_image("shot one.png");
@@ -16739,6 +16739,123 @@ fn killed_text_yanks_and_stashed_drafts_return() {
     control(&mut app, 'u');
     control(&mut app, 's');
     assert_eq!(app.draft.text(), "twoone ");
+}
+
+fn command(app: &mut App, code: KeyCode, extra: KeyModifiers) {
+    assert_eq!(chord(app, code, KeyModifiers::SUPER | extra), None);
+}
+
+#[test]
+fn command_chords_edit_or_do_nothing_but_never_type() {
+    let none = KeyModifiers::NONE;
+    let mut app = app();
+    type_text(&mut app, "one two");
+    for ch in "acvxsqk/7".chars() {
+        for modifier in [KeyModifiers::SUPER, KeyModifiers::HYPER, KeyModifiers::META] {
+            assert_eq!(chord(&mut app, KeyCode::Char(ch), modifier), None);
+        }
+    }
+    command(&mut app, KeyCode::Enter, none);
+    assert_eq!(app.draft.text(), "one two");
+    command(&mut app, KeyCode::Left, none);
+    type_text(&mut app, ">");
+    command(&mut app, KeyCode::Right, none);
+    type_text(&mut app, "<");
+    assert_eq!(app.draft.text(), ">one two<");
+    command(&mut app, KeyCode::Backspace, none);
+    assert!(app.draft.is_empty());
+    command(&mut app, KeyCode::Char('z'), none);
+    assert_eq!(app.draft.text(), ">one two<");
+    command(&mut app, KeyCode::Char('Z'), KeyModifiers::SHIFT);
+    assert!(app.draft.is_empty());
+    control(&mut app, 'y');
+    assert_eq!(app.draft.text(), ">one two<");
+
+    // Nor into a dialog or the find bar.
+    control(&mut app, 'r');
+    command(&mut app, KeyCode::Char('v'), none);
+    assert!(matches!(&app.modal, Some(Modal::History { query, .. }) if query.is_empty()));
+    press(&mut app, KeyCode::Esc);
+    control(&mut app, 'f');
+    command(&mut app, KeyCode::Char('v'), none);
+    assert!(app.find.as_ref().unwrap().query.is_empty());
+}
+
+/// Kitty reports Shift with a letter as the capital alone: crossterm parses
+/// `CSI 122:90;6u` as Ctrl and `Z`, and `CSI 122:90;10u` as Cmd and `Z`.
+#[test]
+fn shifted_chords_work_when_only_the_capital_says_so() {
+    for modifier in [KeyModifiers::CONTROL, KeyModifiers::SUPER] {
+        let mut app = app();
+        type_text(&mut app, "one");
+        control(&mut app, '_');
+        assert!(app.draft.is_empty());
+        assert_eq!(chord(&mut app, KeyCode::Char('Z'), modifier), None);
+        assert_eq!(app.draft.text(), "one");
+    }
+    let mut app = app();
+    assert_eq!(control(&mut app, 'G'), Some(Effect::Submit("/plan".into())));
+}
+
+#[test]
+fn word_kills_accumulate_until_another_key() {
+    let alt = KeyModifiers::ALT;
+    let mut app = app();
+    type_text(&mut app, "alpha beta/gamma");
+    control(&mut app, 'w');
+    control(&mut app, 'w');
+    control(&mut app, 'y');
+    assert_eq!(app.draft.text(), "alpha beta/gamma");
+    chord(&mut app, KeyCode::Backspace, alt);
+    assert_eq!(app.draft.text(), "alpha beta/");
+    press(&mut app, KeyCode::Home);
+    chord(&mut app, KeyCode::Char('d'), alt);
+    assert_eq!(app.draft.text(), " beta/");
+    chord(&mut app, KeyCode::Delete, KeyModifiers::CONTROL);
+    assert_eq!(app.draft.text(), "/");
+    control(&mut app, 'y');
+    assert_eq!(app.draft.text(), "alpha beta/");
+    chord(&mut app, KeyCode::Char('y'), alt);
+    assert_eq!(app.draft.text(), "gamma/");
+    control(&mut app, '_');
+    chord(&mut app, KeyCode::Char('/'), alt);
+    assert_eq!(app.draft.text(), "gamma/");
+    control(&mut app, '/');
+    assert_eq!(app.draft.text(), "alpha beta/");
+    chord(
+        &mut app,
+        KeyCode::Char('Z'),
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+    );
+    assert_eq!(app.draft.text(), "gamma/");
+}
+
+#[test]
+fn ctrl_p_inspects_the_nearest_block_from_anywhere() {
+    let mut app = app();
+    control(&mut app, 'p');
+    assert!(app.modal.is_none());
+    app.paste("first\n2\n3\n4");
+    type_text(&mut app, " and more");
+    control(&mut app, 'p');
+    assert!(
+        matches!(&app.modal, Some(Modal::PastedBlock { text, .. }) if text.starts_with("first"))
+    );
+}
+
+#[test]
+fn an_editor_result_keeps_tabs_and_blocks() {
+    let mut app = app();
+    type_text(&mut app, "fix ");
+    app.paste("fn a() {\n\tb();\n}\n");
+    app.paste("1\n2\n3\n4");
+    let before = app.draft.text().to_owned();
+    app.edited(Ok(format!("{before} ok")));
+    assert_eq!(app.draft.text(), format!("{before} ok"));
+    assert_eq!(app.draft.collapsed_pastes().len(), 1);
+    control(&mut app, '_');
+    assert_eq!(app.draft.text(), before);
+    assert_eq!(app.draft.collapsed_pastes().len(), 1);
 }
 
 fn queued_app() -> App {

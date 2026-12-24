@@ -1401,11 +1401,11 @@ def grammar_dispatch(gate):
         # A deliberately submitted single-line paste executes through the same
         # native path; a concealed or multiline paste never dispatches one.
         native("/PlAn", "Plan mode on. Use /plan off to leave.", paste=True)
-        tui.send("\x1b[200~\n/PlAn\x1b[201~\r")
+        tui.send("\x1b[200~\n\n\n/PlAn\x1b[201~\r")
         tui.shows(CONCEALED_REFUSED)
-        tui.shows("[Pasted text 1: 2 lines]")
+        tui.shows("[Pasted text 1: 4 lines]")
         tui.send("\x03")
-        tui.wait(lambda: "[Pasted text 1: 2 lines]" not in tui.text(),
+        tui.wait(lambda: "[Pasted text 1: 4 lines]" not in tui.text(),
                  "concealed draft cleared")
         native("/PlAn off", "Plan mode off.")
 
@@ -1589,11 +1589,11 @@ def native_command_contracts(gate):
         pasted_native("/permissions read-only", "read-only")
         pasted_native("/权限 workspace-write", "workspace-write")
         # Concealed content cannot dispatch a command at all.
-        tui.send("\x1b[200~\n/权限 danger-full-access\x1b[201~\r")
+        tui.send("\x1b[200~\n\n\n/权限 danger-full-access\x1b[201~\r")
         tui.shows(CONCEALED_REFUSED)
-        tui.shows("[Pasted text 1: 2 lines]")
+        tui.shows("[Pasted text 1: 4 lines]")
         tui.send("\x03")
-        tui.wait(lambda: "[Pasted text 1: 2 lines]" not in tui.text(),
+        tui.wait(lambda: "[Pasted text 1: 4 lines]" not in tui.text(),
                  "concealed draft cleared")
         # Neither form arms a goal. The typed space bypasses English completion.
         native("/GoAl ", "No goal is currently set.")

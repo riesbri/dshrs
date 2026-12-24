@@ -93,7 +93,7 @@ impl App {
         let modifiers = key.modifiers;
         let control = modifiers.contains(KeyModifiers::CONTROL);
         let plain =
-            !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
+            !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | super::keys::COMMAND);
         let mut effect = None;
         match key.code {
             _ if chord(key, 'x') => {
@@ -117,9 +117,9 @@ impl App {
                 self.type_over(range, '\n');
             }
             KeyCode::Char('j') if control => self.type_over(range, '\n'),
-            KeyCode::Char('y') if control && !self.killed.text.is_empty() => {
-                let killed = self.killed.clone();
-                if !self.draft.replace_range(range, |draft| draft.yank(&killed)) {
+            KeyCode::Char('y') if control && !self.kills.is_empty() => {
+                let kills = &mut self.kills;
+                if !self.draft.replace_range(range, |draft| kills.yank(draft)) {
                     self.notify("Not pasted: the prompt is at its limit", Tone::Warning);
                 }
             }
@@ -215,13 +215,7 @@ impl App {
 
     /// Pastes into the draft, over the selected range if there is one.
     pub(super) fn paste_draft(&mut self, text: &str, over: Option<Range<usize>>) {
-        let insert = |draft: &mut Composer| {
-            if text.len() < 256 && !text.contains(['\n', '\r']) {
-                draft.paste_exact(text) || draft.paste_collapsed(text)
-            } else {
-                draft.paste_collapsed(text)
-            }
-        };
+        let insert = |draft: &mut Composer| draft.paste_text(text);
         let inserted = match over {
             // Some terminals report an empty paste for a clipboard image.
             Some(_) if text.is_empty() => true,

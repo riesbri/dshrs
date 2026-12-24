@@ -5,7 +5,7 @@ use super::{
     derived_reference,
 };
 use crate::{
-    composer::Composer,
+    composer::{Composer, Killed},
     display::safe_text,
     interaction::{Interaction, Step},
     modal::{Action, Modal, PickerKind},
@@ -18,6 +18,12 @@ use crate::{
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::Instant;
+
+/// macOS Command and its kin. Terminals that report them pass on the chords
+/// they do not use themselves.
+pub(super) const COMMAND: KeyModifiers = KeyModifiers::SUPER
+    .union(KeyModifiers::HYPER)
+    .union(KeyModifiers::META);
 
 impl App {
     pub(super) fn picked(&mut self, kind: PickerKind, value: String) -> Option<Effect> {
@@ -313,7 +319,18 @@ impl App {
         self.handle_key_with_voice(key, Instant::now())
     }
 
-    pub(super) fn handle_key_with_voice(&mut self, key: KeyEvent, now: Instant) -> Option<Effect> {
+    pub(super) fn handle_key_with_voice(
+        &mut self,
+        mut key: KeyEvent,
+        now: Instant,
+    ) -> Option<Effect> {
+        // With the Kitty protocol, Ctrl+Shift+Z arrives as Ctrl and a capital
+        // Z, without Shift.
+        if matches!(key.code, KeyCode::Char(ch) if ch.is_uppercase())
+            && key.modifiers.intersects(KeyModifiers::CONTROL | COMMAND)
+        {
+            key.modifiers |= KeyModifiers::SHIFT;
+        }
         self.reconcile_composer_selection();
         if let Some(effect) = self.copy_key(key) {
             return effect;
@@ -449,6 +466,16 @@ impl App {
                     self.viewport.follow_tail();
                 }
                 self.viewport.claim_escape(now);
+                return None;
+            }
+        }
+        if key.modifiers.intersects(COMMAND) && key.code != KeyCode::Esc {
+            if self.modal.is_none() && self.interactions.is_empty() && self.find.is_none() {
+                self.command_key(key);
+                return None;
+            }
+            // A Command chord never types its letter into a field either.
+            if matches!(key.code, KeyCode::Char(_)) {
                 return None;
             }
         }
@@ -750,6 +777,27 @@ impl App {
         true
     }
 
+    /// A Command chord on the composer: macOS's own editing keys, or nothing.
+    fn command_key(&mut self, key: KeyEvent) {
+        self.quit_armed = None;
+        self.composer_selection.follow_caret();
+        match key.code {
+            KeyCode::Backspace => return self.kill(true, Composer::kill_line_start),
+            KeyCode::Left => self.draft.home(),
+            KeyCode::Right => self.draft.end(),
+            KeyCode::Char('z' | 'Z') if key.modifiers.contains(KeyModifiers::SHIFT) => self.redo(),
+            KeyCode::Char('z') => self.undo(),
+            _ => {}
+        }
+        self.kills.interrupt();
+    }
+
+    /// Kills with `cut` and keeps the text for Ctrl-Y.
+    fn kill(&mut self, backward: bool, cut: fn(&mut Composer) -> Killed) {
+        self.popup = 0;
+        self.kills.kill(&mut self.draft, backward, cut);
+    }
+
     /// A key for the composer: editing, history and its shortcuts.
     /// `clear_armed` says the previous key was the first Esc of a clear.
     fn composer_key(&mut self, key: KeyEvent, now: Instant, clear_armed: bool) -> Option<Effect> {
@@ -757,6 +805,16 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         self.composer_selection.follow_caret();
+        let kills = match key.code {
+            KeyCode::Backspace | KeyCode::Delete => alt || control,
+            KeyCode::Char('w' | 'u' | 'k') => control,
+            KeyCode::Char('d') => alt,
+            KeyCode::Char('y') => alt || control,
+            _ => false,
+        };
+        if !kills {
+            self.kills.interrupt();
+        }
         match key.code {
             KeyCode::Esc
                 if let Some(active) = &self.signing_in
@@ -786,13 +844,11 @@ impl App {
             KeyCode::Char('j') if control => self.draft.insert('\n'),
             KeyCode::Enter => return self.submit(),
             KeyCode::Char('p') if control => {
-                if let Some(text) = self.draft.paste_at_cursor() {
+                let block = self.draft.nearest_block();
+                if let Some(text) = block.and_then(|id| self.draft.block(id)) {
                     self.modal = Some(Modal::pasted_block(text.to_owned()));
                 } else {
-                    self.notify(
-                        "Move the cursor next to a pasted block to inspect it",
-                        Tone::Info,
-                    );
+                    self.notify("No pasted block in the prompt", Tone::Info);
                 }
             }
             KeyCode::Char('f') if control => self.open_find(""),
@@ -814,13 +870,20 @@ impl App {
             KeyCode::Char('v') if control => return self.paste_key(None),
             KeyCode::Char('s') if control => self.stash_draft(),
             KeyCode::Char('y') if control => {
-                if !self.draft.yank(&self.killed.clone()) {
+                if !self.kills.yank(&mut self.draft) {
                     self.notify("Not pasted: the prompt is at its limit", Tone::Warning);
                 }
             }
-            // Ctrl-_ arrives as Ctrl-7 without the Kitty protocol, and as
-            // Ctrl-Shift-- with it on many layouts.
-            KeyCode::Char('_' | '7') if control => self.undo(),
+            KeyCode::Char('y') if alt => {
+                if !self.kills.cycle(&mut self.draft) {
+                    self.notify("Not pasted: the prompt is at its limit", Tone::Warning);
+                }
+            }
+            KeyCode::Char('/') if alt => self.redo(),
+            KeyCode::Char('z' | 'Z') if control && shift => self.redo(),
+            // Ctrl-_ and Ctrl-/ arrive as Ctrl-7 without the Kitty protocol,
+            // and Ctrl-_ as Ctrl-Shift-- with it on many layouts.
+            KeyCode::Char('_' | '7' | '/') if control => self.undo(),
             KeyCode::Char('-') if control && shift => self.undo(),
             KeyCode::Up if !self.draft.up(self.composer_width) => {
                 if self.browsing.is_some() || !self.recall_queue() {
@@ -838,22 +901,12 @@ impl App {
             KeyCode::End => self.draft.end(),
             KeyCode::Char('a') if control => self.draft.home(),
             KeyCode::Char('e') if control => self.draft.end(),
-            KeyCode::Char('w') if control => {
-                let killed = self.draft.delete_word();
-                self.keep_killed(killed);
-            }
-            KeyCode::Backspace if alt || control => {
-                let killed = self.draft.delete_word();
-                self.keep_killed(killed);
-            }
-            KeyCode::Char('u') if control => {
-                let killed = self.draft.kill_line_start();
-                self.keep_killed(killed);
-            }
-            KeyCode::Char('k') if control => {
-                let killed = self.draft.kill_line_end();
-                self.keep_killed(killed);
-            }
+            KeyCode::Char('w') if control => self.kill(true, Composer::delete_word),
+            KeyCode::Backspace if alt || control => self.kill(true, Composer::delete_word_left),
+            KeyCode::Char('d') if alt => self.kill(false, Composer::delete_word_right),
+            KeyCode::Delete if alt || control => self.kill(false, Composer::delete_word_right),
+            KeyCode::Char('u') if control => self.kill(true, Composer::kill_line_start),
+            KeyCode::Char('k') if control => self.kill(false, Composer::kill_line_end),
             KeyCode::Delete => self.draft.delete(),
             KeyCode::Backspace if self.draft.is_empty() && self.submitted_images != 0 => {
                 self.notify("Wait for Harness to accept the attachments", Tone::Warning);
