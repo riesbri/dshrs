@@ -7,9 +7,9 @@ mod tools;
 pub use cells::{
     more_reasoning_rows, reasoning_rows_indented, streaming_thought_row, streaming_thought_time,
 };
-pub use runs::RunInfo;
 pub(crate) use runs::run_icon;
 use runs::{Hint, Kind, Summary, ToolFacts, kind, summary_row};
+pub use runs::{LIVE_LINE_LEAD, RunInfo};
 pub use search::FindField;
 pub use search::FindMatch;
 use search::{

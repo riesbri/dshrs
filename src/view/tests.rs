@@ -9370,7 +9370,7 @@ fn a_thought_shows_its_time_and_keeps_its_text_in_place() {
         );
         // Too narrow for both: the text wins.
         let frame = screen_at(&mut app, 40, 16, at(20_000));
-        assert!(in_run || frame.contains("✻ one two"), "{frame}");
+        assert!(frame.contains("✻ one two"), "{in_run}: {frame}");
     }
 }
 

@@ -43,12 +43,17 @@ pub fn reasoning_rows_indented(
 /// so that its text keeps its place while the time grows.
 const THINKING_TIME: usize = 19;
 
-/// A thought narrower than this shows no time: its text needs the room.
-const TIMED_THOUGHT: usize = 45;
+/// Whether a thought with `room` columns shows its time: in fewer, its text
+/// needs them.
+pub fn thought_shows_time(room: usize) -> bool {
+    room >= 45
+}
 
-/// `Thought for 12s · `, or nothing without a whole second to show.
-pub(super) fn thought_time(elapsed: Option<Duration>) -> String {
+/// `Thought for 12s · ` before a thought with `room` columns, or nothing
+/// without a whole second to show.
+pub(super) fn thought_time(elapsed: Option<Duration>, room: usize) -> String {
     elapsed
+        .filter(|_| thought_shows_time(room))
         .and_then(whole_seconds)
         .map(|time| format!("Thought for {time} · "))
         .unwrap_or_default()
@@ -57,7 +62,7 @@ pub(super) fn thought_time(elapsed: Option<Duration>) -> String {
 /// The time and text columns of a thought streaming through one row with
 /// `room` columns: `Thinking 12s · ` and what is left for its text.
 pub fn streaming_thought_time(elapsed: Duration, room: usize) -> (String, usize) {
-    if room < TIMED_THOUGHT {
+    if !thought_shows_time(room) {
         return (String::new(), room);
     }
     let time = whole_seconds(elapsed)
@@ -120,11 +125,6 @@ fn thought_rows(
     let t = theme::get();
     let style = t.subdued().add_modifier(Modifier::ITALIC);
     let pad = " ".repeat(indent);
-    let time = if width.saturating_sub(indent + 2) < TIMED_THOUGHT {
-        ""
-    } else {
-        time
-    };
     let lead = [
         Span::raw(pad.clone()),
         Span::styled("✻ ", t.subdued()),
@@ -279,7 +279,10 @@ impl Cell {
                 }
             }
             Cell::Thinking(thought) => thought_rows(
-                &thought_time(thought.elapsed),
+                &thought_time(
+                    thought.elapsed,
+                    width.saturating_sub(presentation.indent + 2),
+                ),
                 &thought.text,
                 width,
                 presentation.level,

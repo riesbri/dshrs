@@ -222,6 +222,9 @@ fn name_list(names: &[String]) -> String {
     }
 }
 
+/// Columns before a thought on the live line: `  ⎿ ✻ `.
+pub const LIVE_LINE_LEAD: usize = 6;
+
 /// The live line: the `⎿` row that ends an active run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Hint {
@@ -231,8 +234,8 @@ pub(super) enum Hint {
     Done(String, Option<Duration>),
     /// The latest call failed.
     Failed(String, Option<Duration>),
-    /// The latest committed thought's first line.
-    Thought(String),
+    /// The latest committed thought's first line and how long it took.
+    Thought(String, Option<Duration>),
     /// A thought still streaming into the run: its `✻` expands the stream.
     StreamingThought(String),
     /// Tool-call arguments are streaming: `Preparing Write… · 12.0 KB`.
@@ -372,6 +375,7 @@ fn live_row(hint: &Hint, running: Option<Duration>, width: usize) -> Line<'stati
         let room = width.saturating_sub(4 + mark + time.width()).max(1);
         format!("{}{time}", truncate(target, room))
     };
+    let thought = t.muted().add_modifier(Modifier::ITALIC);
     let mut segments = vec![("  ⎿ ".to_owned(), t.muted())];
     match hint {
         Hint::Running(call, _) => segments.push((target(call, 0), t.muted())),
@@ -383,10 +387,11 @@ fn live_row(hint: &Hint, running: Option<Duration>, width: usize) -> Line<'stati
             segments.push(("✗ ".to_owned(), t.fg(t.bad)));
             segments.push((target(call, 2), t.muted()));
         }
-        Hint::Thought(line) | Hint::StreamingThought(line) => segments.push((
-            format!("✻ {line}"),
-            t.muted().add_modifier(Modifier::ITALIC),
-        )),
+        Hint::Thought(line, took) => {
+            let time = thought_time(*took, width.saturating_sub(LIVE_LINE_LEAD));
+            segments.push((format!("✻ {time}{line}"), thought));
+        }
+        Hint::StreamingThought(line) => segments.push((format!("✻ {line}"), thought)),
         Hint::Preparing(status) => segments.push((status.clone(), t.muted())),
     }
     Line::from(fit(segments, width))
@@ -589,8 +594,7 @@ impl Transcript {
                     && view.thinking != Thinking::Hidden
                     && let Some(line) = thought.text.trim().lines().next()
                 {
-                    let time = thought_time(thought.elapsed);
-                    latest = Some(Hint::Thought(format!("{time}{line}")));
+                    latest = Some(Hint::Thought(line.to_owned(), thought.elapsed));
                 }
                 continue;
             };

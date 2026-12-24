@@ -5,8 +5,8 @@ use crate::{
     display::safe_text_owned,
     live::{Live, LiveKind, LiveTool},
     transcript::{
-        Cell, RenderedContent, Thinking, View, more_reasoning_rows, reasoning_rows_indented,
-        streaming_thought_row, streaming_thought_time,
+        Cell, LIVE_LINE_LEAD, RenderedContent, Thinking, View, more_reasoning_rows,
+        reasoning_rows_indented, streaming_thought_row, streaming_thought_time,
     },
     transport::{Stream, Thought},
     wrap::RowCopy,
@@ -20,9 +20,6 @@ const PENDING_EXPANSIONS: usize = 32;
 
 /// Reasoning commits remembered for a late confirmation.
 const RECENT_COMMITS: usize = 16;
-
-/// Columns before a thought on the active run's live line: `  ⎿ ✻ `.
-const LIVE_LINE_LEAD: usize = 6;
 
 /// Where the last line of a thought shown in full starts, and the rows above
 /// it, of the `head` rows the thought takes. Zero while it has one line.
