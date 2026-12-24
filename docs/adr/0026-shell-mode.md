@@ -13,7 +13,7 @@ In Claude Code, a prompt that starts with `!` is a shell command. dshrs wants th
 - The result joins the session through `agent.inject`, which does not wake the agent. The model reads it with the next prompt. The entry's source, `user-shell`, holds the command and outcome, so a resumed session shows it again.
 - **Commands wait for the running turn**, one at a time. Harness gives a running turn whatever joins its session, and that costs another model step. If something else starts a turn meanwhile, the bridge holds the result until it ends.
 - A prompt entered after a command waits in dshrs for it, or it would start without the output. Harness's queue cannot hold it: an idle Harness starts at once. Steers still go to the running turn.
-- Only text on screen can run. A collapsed paste never does.
+- Only text on screen can run, and only on Enter. A collapsed paste never does, and a `!` prompt from the command line waits in the composer.
 - A command joins the saved prompt history ([ADR 0024](0024-prompt-history-across-sessions.md)) when it runs, and comes back as a command.
 
 ## Alternatives

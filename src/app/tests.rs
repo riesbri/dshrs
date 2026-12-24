@@ -17202,6 +17202,22 @@ fn a_launch_prompt_is_sent_once_ready_unless_edited() {
 }
 
 #[test]
+fn a_launch_prompt_never_runs_as_a_shell_command() {
+    let mut app = App::new(app().info.clone());
+    app.set_launch(Launch {
+        prompt: Some("!touch /tmp/x".into()),
+        resume: LaunchResume::No,
+    });
+    app.apply(Update::Bridge(true));
+    app.apply(Update::Ready);
+    assert!(shell_runs(&mut app).is_empty() && !app.shell_running());
+    // It waits for the user's own Enter.
+    assert_eq!(app.draft.text(), "!touch /tmp/x");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(shell_runs(&mut app)[0].1, "touch /tmp/x");
+}
+
+#[test]
 fn continue_opens_the_session_last_used_here() {
     let entry = |id: &str, cwd: &str, opened_ms, delegated| SessionEntry {
         id: id.into(),

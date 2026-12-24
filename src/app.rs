@@ -841,9 +841,14 @@ impl App {
         }
         let prompt = launch.prompt;
         self.launch = None;
-        if prompt == Some(self.draft.revision())
-            && let Some(effect) = self.submit()
-        {
+        if prompt != Some(self.draft.revision()) {
+            return;
+        }
+        // Whoever wrote the command line may not have written this text: a
+        // script can pass on an issue's title. Only a key press runs a command.
+        if self.shell_draft() {
+            self.notify("Enter runs this as a shell command", Tone::Warning);
+        } else if let Some(effect) = self.submit() {
             self.effects.push(effect);
         }
     }
