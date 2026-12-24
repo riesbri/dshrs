@@ -9544,6 +9544,38 @@ fn harness_times_give_thoughts_and_calls_their_duration() {
             ("b".to_owned(), Duration::from_secs(35)),
         ]
     );
+    // Live and replayed, the session reports them with each thought and call.
+    let timed = |updates: Vec<Update>| -> Vec<_> {
+        updates
+            .into_iter()
+            .filter(|update| matches!(update, Update::Reasoning(_) | Update::ToolTook { .. }))
+            .collect()
+    };
+    let mut sdk = session();
+    for event in &events {
+        sdk.event(event);
+    }
+    let live = timed(sdk.pending.drain(..).collect());
+    let thought = |text: &str, secs| {
+        Update::Reasoning(crate::transport::Thought {
+            text: text.into(),
+            elapsed: Some(Duration::from_secs(secs)),
+        })
+    };
+    let ran = |id: &str, secs| Update::ToolTook {
+        id: id.into(),
+        elapsed: Duration::from_secs(secs),
+    };
+    assert_eq!(
+        live,
+        [
+            thought("first", 2),
+            thought("second", 1),
+            ran("a", 5),
+            ran("b", 35)
+        ]
+    );
+    assert_eq!(timed(replay_events(&mut session(), events.to_vec())), live);
     let thoughts = |data: &serde_json::Value| -> Vec<_> {
         crate::conversation::entries("assistant/message", data)
             .into_iter()

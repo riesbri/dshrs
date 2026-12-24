@@ -2175,6 +2175,7 @@ fn ctrl_o_toggles_detailed_tools_without_touching_reasoning() {
     use crate::transport::Stream;
 
     let mut app = app();
+    app.apply(Update::TurnStarted);
     app.apply(Update::ToolCall {
         id: "tool".into(),
         name: "bash".into(),
@@ -2192,15 +2193,23 @@ fn ctrl_o_toggles_detailed_tools_without_touching_reasoning() {
     )));
     for committed in [false, true] {
         if committed {
+            app.apply(Update::Stream(Stream::Clear));
             app.apply(Update::Reasoning("first thought\nlast thought".into()));
         }
+        // One row: the latest while it streams, the first once committed.
+        let (shown, folded) = if committed {
+            ("✻ first thought", "last thought")
+        } else {
+            ("✻ last thought", "first thought")
+        };
         for detailed in [true, false] {
             app.key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
             assert_eq!(app.display == Display::Detailed, detailed);
             assert_eq!(app.thinking, Thinking::Collapsed);
             let text = screen(&mut app, 80, 24);
             // Reasoning stays collapsed in both views.
-            assert!(text.contains("✻ last thought"), "{text}");
+            assert!(text.contains(shown), "{text}");
+            assert!(!text.contains(folded), "{text}");
             assert_eq!(text.contains("TOOL DETAILS"), detailed, "{text}");
         }
     }

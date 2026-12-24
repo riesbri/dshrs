@@ -3481,45 +3481,47 @@ fn managing_a_schedule_is_not_shown_as_editing_files() {
 
 #[test]
 fn the_live_line_ends_the_run_below_its_diffs() {
-    let mut transcript = Transcript::new(16);
-    transcript.set_live(true);
-    transcript.push(call("r", "read", r#"{"path":"a.rs"}"#, Some("x"), false));
-    for id in ["1", "2", "3"] {
-        transcript.push(edit(id, &[("a.rs", Some("old"), "new")]));
+    theme::with_test_palette("tide", || {
+        let mut transcript = Transcript::new(16);
+        transcript.set_live(true);
+        transcript.push(call("r", "read", r#"{"path":"a.rs"}"#, Some("x"), false));
+        for id in ["1", "2", "3"] {
+            transcript.push(edit(id, &[("a.rs", Some("old"), "new")]));
+            let rows = shown(&mut transcript, 60, View::default());
+            assert!(rows.last().unwrap().starts_with("  ⎿ ✓ "), "{rows:#?}");
+            assert_eq!(rows.iter().filter(|row| row.contains('✓')).count(), 1);
+        }
+        let settled = shown(&mut transcript, 60, View::default());
+        transcript.set_streaming_thought(Some("what next".into()));
+        let thinking = shown(&mut transcript, 60, View::default());
+        assert_eq!(thinking.last().unwrap(), "  ⎿ ✻ what next");
+        assert_eq!(thinking[..thinking.len() - 1], settled[..settled.len() - 1]);
+
+        // The words change without laying any cell out again.
+        let renders = transcript.renders();
+        transcript.set_streaming_thought(Some("something else".into()));
         let rows = shown(&mut transcript, 60, View::default());
-        assert!(rows.last().unwrap().starts_with("  ⎿ ✓ "), "{rows:#?}");
-        assert_eq!(rows.iter().filter(|row| row.contains('✓')).count(), 1);
-    }
-    let settled = shown(&mut transcript, 60, View::default());
-    transcript.set_streaming_thought(Some("what next".into()));
-    let thinking = shown(&mut transcript, 60, View::default());
-    assert_eq!(thinking.last().unwrap(), "  ⎿ ✻ what next");
-    assert_eq!(thinking[..thinking.len() - 1], settled[..settled.len() - 1]);
+        assert_eq!(rows.last().unwrap(), "  ⎿ ✻ something else");
+        assert_eq!(transcript.renders(), renders);
 
-    // The words change without laying any cell out again.
-    let renders = transcript.renders();
-    transcript.set_streaming_thought(Some("something else".into()));
-    let rows = shown(&mut transcript, 60, View::default());
-    assert_eq!(rows.last().unwrap(), "  ⎿ ✻ something else");
-    assert_eq!(transcript.renders(), renders);
+        // A click on it opens the run its first cell leads.
+        let (id, toggle) = transcript.hit(rows.len() - 1, 20).unwrap();
+        assert_eq!(toggle, Toggle::Group);
+        assert_eq!(
+            transcript.hit(rows.len() - 1, 4).unwrap(),
+            (id, Toggle::Stream)
+        );
+        assert!(transcript.toggle(id, toggle));
+        assert_eq!(transcript.tail_run_open(View::default()), Some(true));
 
-    // A click on it opens the run its first cell leads.
-    let (id, toggle) = transcript.hit(rows.len() - 1, 20).unwrap();
-    assert_eq!(toggle, Toggle::Group);
-    assert_eq!(
-        transcript.hit(rows.len() - 1, 4).unwrap(),
-        (id, Toggle::Stream)
-    );
-    assert!(transcript.toggle(id, toggle));
-    assert_eq!(transcript.tail_run_open(View::default()), Some(true));
-
-    // The turn ends: only the live line goes.
-    transcript.height(60, View::default());
-    assert!(transcript.toggle(transcript.cells[0].id, Toggle::Group));
-    transcript.set_streaming_thought(None);
-    transcript.set_live(false);
-    assert_eq!(
-        shown(&mut transcript, 60, View::default()),
-        settled[..settled.len() - 1]
-    );
+        // The turn ends: only the live line goes.
+        transcript.height(60, View::default());
+        assert!(transcript.toggle(transcript.cells[0].id, Toggle::Group));
+        transcript.set_streaming_thought(None);
+        transcript.set_live(false);
+        assert_eq!(
+            shown(&mut transcript, 60, View::default()),
+            settled[..settled.len() - 1]
+        );
+    });
 }
