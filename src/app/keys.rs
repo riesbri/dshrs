@@ -825,7 +825,7 @@ impl App {
             .edit_key(&mut self.kills, key, self.composer_width)
         {
             Edited::Done | Edited::Ignored => {}
-            Edited::Full => self.notify("Not pasted: the prompt is at its limit", Tone::Warning),
+            Edited::Refused(reason) => self.notify(reason, Tone::Warning),
             Edited::Above => {
                 if self.browsing.is_some() || !self.recall_queue() {
                     self.recall(-1);

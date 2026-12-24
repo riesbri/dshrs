@@ -1,7 +1,7 @@
 //! Text removed by the word and line kills: Ctrl-Y puts it back and Alt-Y
 //! swaps it for an older one.
 
-use super::{Composer, LIMIT, Paste};
+use super::{Composer, LIMIT, Paste, displayable};
 use std::ops::Range;
 
 /// Older kills are dropped beyond this many, or this much text. The newest
@@ -14,6 +14,8 @@ const KILL_BYTES: usize = 4 * 1024 * 1024;
 pub struct Killed {
     text: String,
     blocks: Vec<(Range<usize>, Paste)>,
+    /// It came from a draft with pasted text, which is sent byte for byte.
+    pasted: bool,
 }
 
 impl Killed {
@@ -26,6 +28,7 @@ impl Killed {
         };
         let offset = first.text.len();
         *self = first;
+        self.pasted |= second.pasted;
         self.text.push_str(&second.text);
         self.blocks.extend(
             second
@@ -88,35 +91,47 @@ impl KillRing {
         self.last = Last::Kill(draft.revision, draft.cursor);
     }
 
-    /// Puts the newest kill back; false when it does not fit.
-    pub fn yank(&mut self, draft: &mut Composer) -> bool {
+    /// Puts the newest kill back, or says why it cannot go there.
+    pub fn yank(&mut self, draft: &mut Composer) -> Result<(), &'static str> {
         let Some(index) = self.entries.len().checked_sub(1) else {
-            return true;
+            return Ok(());
         };
         let at = draft.cursor;
         self.put(draft, at..at, index)
     }
 
     /// Swaps what was just yanked for the kill before it, from the oldest
-    /// back to the newest. Does nothing unless a yank came right before.
-    pub fn cycle(&mut self, draft: &mut Composer) -> bool {
-        match &self.last {
-            Last::Yank(revision, caret, range, index)
-                if (*revision, *caret) == (draft.revision, draft.cursor) =>
-            {
-                let index = index.checked_sub(1).unwrap_or(self.entries.len() - 1);
-                self.put(draft, range.clone(), index)
-            }
-            _ => true,
+    /// back to the newest, passing over any that cannot go there. Does nothing
+    /// unless a yank came right before.
+    pub fn cycle(&mut self, draft: &mut Composer) -> Result<(), &'static str> {
+        let Last::Yank(revision, caret, range, index) = self.last.clone() else {
+            return Ok(());
+        };
+        if (revision, caret) != (draft.revision, draft.cursor) {
+            return Ok(());
         }
+        let mut refused = Ok(());
+        for older in (0..index)
+            .rev()
+            .chain((index + 1..self.entries.len()).rev())
+        {
+            refused = self.put(draft, range.clone(), older);
+            if refused.is_ok() {
+                break;
+            }
+        }
+        refused
     }
 
-    fn put(&mut self, draft: &mut Composer, range: Range<usize>, index: usize) -> bool {
-        let Some(range) = draft.put_killed(range, &self.entries[index]) else {
-            return false;
-        };
+    fn put(
+        &mut self,
+        draft: &mut Composer,
+        range: Range<usize>,
+        index: usize,
+    ) -> Result<(), &'static str> {
+        let range = draft.put_killed(range, &self.entries[index])?;
         self.last = Last::Yank(draft.revision, draft.cursor, range, index);
-        true
+        Ok(())
     }
 }
 
@@ -129,6 +144,7 @@ impl Composer {
         self.checkpoint(super::Edit::Other);
         let killed = Killed {
             text: self.text[range.clone()].to_owned(),
+            pasted: self.has_paste,
             blocks: self
                 .collapsed
                 .iter()
@@ -145,27 +161,42 @@ impl Composer {
     }
 
     /// Replaces `range` with killed text and its blocks as one undoable edit.
-    /// Returns where it went, or `None` when it does not fit.
-    fn put_killed(&mut self, range: Range<usize>, killed: &Killed) -> Option<Range<usize>> {
-        if self.text.len() - range.len() + killed.text.len() > LIMIT {
-            return None;
+    /// Returns where it went, or why it did not.
+    fn put_killed(
+        &mut self,
+        range: Range<usize>,
+        killed: &Killed,
+    ) -> Result<Range<usize>, &'static str> {
+        let length = self.text.len() - range.len() + killed.text.len();
+        if length > LIMIT {
+            return Err("Not pasted: the prompt is at its limit");
         }
+        let blocks = match self.plain_limit {
+            Some(limit) if length > limit => {
+                return Err("Not pasted: too large to edit here");
+            }
+            Some(_) if !killed.blocks.is_empty() && !displayable(&killed.text) => {
+                return Err("Not pasted: it has characters that cannot be shown here");
+            }
+            Some(_) => &[],
+            None => killed.blocks.as_slice(),
+        };
         self.checkpoint(super::Edit::Other);
         self.remove(range.start, range.end);
         self.cursor = range.start;
         self.insert_text(&killed.text);
         let start = range.start;
         let index = self.collapsed.partition_point(|block| block.start < start);
-        for (offset, (block, paste)) in killed.blocks.iter().enumerate() {
+        for (offset, (block, paste)) in blocks.iter().enumerate() {
             let id = self.free_id(paste.id);
             self.collapsed
                 .insert(index + offset, block.start + start..block.end + start);
             self.pastes.insert(index + offset, Paste { id, ..*paste });
         }
-        self.has_paste |= !killed.blocks.is_empty();
+        self.has_paste |= killed.pasted;
         self.settle();
         self.last_edit = None;
-        Some(start..start + killed.text.len())
+        Ok(start..start + killed.text.len())
     }
 
     /// `id` again when no block has it now, otherwise the next one.

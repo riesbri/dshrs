@@ -323,3 +323,117 @@ fn a_failed_clipboard_read_is_said_in_the_panel() {
     let rows = draw(&mut app).join("\n");
     assert!(rows.contains("no clipboard tool"), "{rows}");
 }
+
+#[test]
+fn only_a_ctrl_c_right_after_the_warning_discards() {
+    type Act = fn(&mut App);
+    let between: [(&str, Act); 6] = [
+        ("paste", |app| app.paste("more")),
+        ("click", |app| {
+            let at = find(app, "three");
+            mouse(app, MouseEventKind::Down(MouseButton::Left), at);
+            mouse(app, MouseEventKind::Up(MouseButton::Left), at);
+        }),
+        ("copy", |app| {
+            drag(app, "three");
+            control(app, 'c');
+        }),
+        ("wheel", |app| {
+            let at = find(app, "three");
+            mouse(app, MouseEventKind::ScrollDown, at);
+        }),
+        ("clipboard", |app| {
+            control(app, 'v');
+            control(app, 'c');
+            app.clipboard_text("more");
+        }),
+        ("approval", |app| {
+            app.apply(Update::Approval(Approval {
+                ticket: 9,
+                tool: "bash".into(),
+                call: None,
+                reason: None,
+                child_session: None,
+            }));
+            press(app, KeyCode::Esc);
+        }),
+    ];
+    for (name, act) in between {
+        let mut app = open();
+        typed(&mut app, "x");
+        control(&mut app, 'c');
+        act(&mut app);
+        control(&mut app, 'c');
+        assert!(app.paste_editor.is_some(), "{name}: asks again");
+        release_ctrl_c(&mut app);
+        control(&mut app, 'c');
+        assert!(app.paste_editor.is_none(), "{name}");
+    }
+}
+
+fn release_ctrl_c(app: &mut App) {
+    app.key(KeyEvent::new_with_kind(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+        crossterm::event::KeyEventKind::Release,
+    ));
+}
+
+#[test]
+fn a_yank_in_the_panel_is_plain_text_or_refused() {
+    // Killed as a block, but short enough to show.
+    let mut app = app();
+    assert!(app.draft.paste_collapsed("hidden\nblock"));
+    control(&mut app, 'w');
+    app.paste(BLOCK);
+    control(&mut app, 'p');
+    control(&mut app, 'y');
+    let panel = app.paste_editor.as_ref().unwrap();
+    assert_eq!(panel.text(), format!("hidden\nblock{BLOCK}"));
+    let rows = draw(&mut app).join("\n");
+    assert!(!rows.contains("[Pasted text"), "{rows}");
+    assert!(rows.contains("hidden"), "{rows}");
+
+    // What cannot be shown stays out, also over a selection and with Alt-Y.
+    let mut app = self::app();
+    type_text_and_kill(&mut app);
+    app.paste("hidden \x1b[31m");
+    control(&mut app, 'w');
+    app.paste(BLOCK);
+    control(&mut app, 'p');
+    control(&mut app, 'y');
+    let panel = app.paste_editor.as_ref().unwrap();
+    assert!(!panel.changed(), "{:?}", panel.text());
+    let rows = draw(&mut app).join("\n");
+    assert!(rows.contains("Not pasted"), "{rows}");
+    drag(&mut app, "three");
+    control(&mut app, 'y');
+    assert!(!app.paste_editor.as_ref().unwrap().changed());
+
+    // Alt-Y passes over it.
+    typed(&mut app, "newer");
+    control(&mut app, 'w');
+    control(&mut app, 'y');
+    let alt_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT);
+    app.key(alt_y);
+    let panel = app.paste_editor.as_ref().unwrap();
+    assert!(panel.text().contains("older"), "{:?}", panel.text());
+}
+
+#[test]
+fn a_yank_never_makes_the_panel_too_large_to_edit() {
+    let mut panel = crate::paste_editor::PasteEditor::new(1, 1, "s1".into(), BLOCK);
+    let mut kills = crate::composer::KillRing::default();
+    let mut draft = Composer::default();
+    assert!(draft.paste_collapsed(&"x\n".repeat(LIMIT / 2)));
+    kills.kill(&mut draft, true, Composer::delete_word);
+    let ctrl_y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL);
+    panel.key(ctrl_y, &mut kills);
+    assert!(!panel.changed());
+}
+
+fn type_text_and_kill(app: &mut App) {
+    typed(app, "older");
+    control(app, 'w');
+    press(app, KeyCode::Left);
+}

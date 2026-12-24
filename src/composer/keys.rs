@@ -17,8 +17,8 @@ pub enum Edited {
     Done,
     /// Nothing: not an editing key.
     Ignored,
-    /// What it would insert does not fit.
-    Full,
+    /// Nothing was inserted, for this reason.
+    Refused(&'static str),
     /// Up on the first row, or Down on the last.
     Above,
     Below,
@@ -30,7 +30,8 @@ pub enum Edited {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Replaced {
     Done,
-    Full,
+    /// Nothing was inserted, for this reason.
+    Refused(&'static str),
     /// The text to put on the clipboard.
     Cut(String),
     /// Paste the clipboard over this range.
@@ -79,13 +80,13 @@ impl Composer {
             KeyCode::Enter => self.insert('\n'),
             KeyCode::Char('j') if control => self.insert('\n'),
             KeyCode::Char('y') if control => {
-                if !kills.yank(self) {
-                    return Edited::Full;
+                if let Err(reason) = kills.yank(self) {
+                    return Edited::Refused(reason);
                 }
             }
             KeyCode::Char('y') if alt => {
-                if !kills.cycle(self) {
-                    return Edited::Full;
+                if let Err(reason) = kills.cycle(self) {
+                    return Edited::Refused(reason);
                 }
             }
             KeyCode::Char('/') if alt => return Edited::Redo,
@@ -172,8 +173,13 @@ impl Composer {
             }
             KeyCode::Char('j') if control => self.type_over(range, '\n'),
             KeyCode::Char('y') if control && !kills.is_empty() => {
-                if !self.replace_range(range, |draft| kills.yank(draft)) {
-                    return Some(Replaced::Full);
+                let mut yanked = Ok(());
+                self.replace_range(range, |draft| {
+                    yanked = kills.yank(draft);
+                    yanked.is_ok()
+                });
+                if let Err(reason) = yanked {
+                    return Some(Replaced::Refused(reason));
                 }
             }
             KeyCode::Char(ch) if plain => self.type_over(range, ch),

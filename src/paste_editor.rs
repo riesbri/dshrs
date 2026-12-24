@@ -87,7 +87,7 @@ impl Body {
         } else if !displayable(&text) {
             HIDDEN
         } else {
-            let mut draft = Composer::restored(&text, &[], true);
+            let mut draft = Composer::plain(&text, EDITABLE_BYTES);
             draft.place(0);
             return Self::Draft {
                 draft: Box::new(draft),
@@ -134,7 +134,15 @@ impl PasteEditor {
 
     /// Says something in place of the key hints.
     pub fn notify(&mut self, text: impl Into<String>) {
+        self.discard_armed = false;
         self.notice = Some(text.into());
+    }
+
+    /// Something other than a second Ctrl-C came after the discard warning.
+    pub fn disarm(&mut self) {
+        if std::mem::take(&mut self.discard_armed) {
+            self.notice = None;
+        }
     }
 
     pub fn key(&mut self, key: KeyEvent, kills: &mut KillRing) -> Step {
@@ -153,7 +161,10 @@ impl PasteEditor {
                 self.cancel_selection();
                 return match replaced {
                     Replaced::Done => Step::Stay,
-                    Replaced::Full => self.full(),
+                    Replaced::Refused(reason) => {
+                        self.notify(reason);
+                        Step::Stay
+                    }
                     Replaced::Cut(text) => Step::Cut(text),
                     Replaced::Paste(range) => Step::Paste(Some(range)),
                 };
@@ -172,8 +183,8 @@ impl PasteEditor {
                 if armed || !self.changed() {
                     return Step::Discard;
                 }
-                self.discard_armed = true;
                 self.notify("Press ctrl+c again to discard your changes · esc save");
+                self.discard_armed = true;
                 return Step::Stay;
             }
             KeyCode::Char('g') if control => return Step::Editor,
@@ -218,7 +229,7 @@ impl PasteEditor {
             }
             _ => match draft.edit_key(kills, key, self.width) {
                 Edited::Done | Edited::Ignored => {}
-                Edited::Full => return self.full(),
+                Edited::Refused(reason) => self.notify(reason),
                 // No history here: the ends of the text are the ends.
                 Edited::Above => draft.place(0),
                 Edited::Below => draft.place(draft.text().len()),
@@ -234,11 +245,6 @@ impl PasteEditor {
                 }
             },
         }
-        Step::Stay
-    }
-
-    fn full(&mut self) -> Step {
-        self.notify("Not pasted: the prompt is at its limit");
         Step::Stay
     }
 
@@ -258,6 +264,7 @@ impl PasteEditor {
     /// Pastes exact text at the caret, or over `range`. Text the panel could
     /// not show would lock it halfway through an edit, so that is refused.
     pub fn paste(&mut self, text: &str, range: Option<Range<usize>>) {
+        self.disarm();
         self.cancel_selection();
         let size = self.text().len() + text.len();
         let refused = match &mut self.body {
@@ -284,6 +291,7 @@ impl PasteEditor {
 
     /// The external editor's result: one undoable edit where that is possible.
     pub fn edited(&mut self, text: String) {
+        self.disarm();
         self.cancel_selection();
         if text == self.text() {
             return;
@@ -371,6 +379,7 @@ impl PasteEditor {
 
     /// Ends a drag: the text to copy, or a click that moved the caret.
     pub fn mouse_up(&mut self, x: u16, y: u16, now: Instant) -> Option<String> {
+        self.disarm();
         let Body::Draft {
             draft, selection, ..
         } = &mut self.body
@@ -389,6 +398,7 @@ impl PasteEditor {
     }
 
     pub fn wheel(&mut self, down: bool, rows: usize) {
+        self.disarm();
         let page = self.page;
         match &mut self.body {
             Body::Draft { selection, .. } => {

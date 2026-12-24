@@ -126,6 +126,7 @@ impl App {
             return;
         }
         if self.modal.is_none() && self.interactions.is_empty() {
+            editor.disarm();
             self.modal = Some(Modal::PasteEditor);
         }
     }

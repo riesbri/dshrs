@@ -71,6 +71,9 @@ pub struct Composer {
     pastes: Vec<Paste>,
     next_paste_id: usize,
     has_paste: bool,
+    /// Set where a block would be out of place, such as inside the text of one:
+    /// all text is shown, up to this many bytes.
+    plain_limit: Option<usize>,
     revision: u64,
     /// The visual column Up and Down aim for, kept while they repeat: the
     /// caret and text length it was set for, and the column.
@@ -295,8 +298,18 @@ impl Composer {
         }
     }
 
+    /// A field for `text` that shows everything in it: what comes back from the
+    /// kill ring is never a block, and nothing larger than `limit` does.
+    pub fn plain(text: &str, limit: usize) -> Self {
+        Self {
+            plain_limit: Some(limit),
+            ..Self::restored(text, &[], true)
+        }
+    }
+
     pub fn clear(&mut self) {
         *self = Self {
+            plain_limit: self.plain_limit,
             revision: self.revision + 1,
             ..Self::default()
         };

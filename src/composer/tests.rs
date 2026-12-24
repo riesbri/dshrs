@@ -1023,7 +1023,7 @@ fn a_killed_paste_yanks_back_as_the_same_block() {
     c.paste_collapsed("a\tb\nc");
     kills.kill(&mut c, true, Composer::delete_word);
     assert!(c.is_empty());
-    assert!(kills.yank(&mut c));
+    assert_eq!(kills.yank(&mut c), Ok(()));
     assert_eq!(c.collapsed_pastes().len(), 1);
     assert_eq!(c.text(), "a\tb\nc");
     assert!(!c.is_visible_single_line());
@@ -1398,17 +1398,17 @@ fn kills_in_a_row_yank_back_as_they_were() {
     while !c.is_empty() {
         kills.kill(&mut c, true, Composer::delete_word);
     }
-    assert!(kills.yank(&mut c));
+    assert_eq!(kills.yank(&mut c), Ok(()));
     assert_eq!((c.text(), &c.layout(WIDE).rows), (text.as_str(), &rows));
     // Both directions around the caret.
     c.cursor = c.collapsed[0].end;
     kills.kill(&mut c, true, Composer::kill_line_start);
     kills.kill(&mut c, false, Composer::kill_line_end);
-    assert!(kills.yank(&mut c));
+    assert_eq!(kills.yank(&mut c), Ok(()));
     // The first block spans lines, but is one place on its line.
     assert_eq!((c.text(), &c.layout(WIDE).rows), (text.as_str(), &rows));
     // Yanked twice, the copies get numbers of their own.
-    assert!(kills.yank(&mut c));
+    assert_eq!(kills.yank(&mut c), Ok(()));
     let ids: std::collections::HashSet<_> = c.pastes.iter().map(|paste| paste.id).collect();
     assert_eq!(ids.len(), 4);
 }
@@ -1423,15 +1423,15 @@ fn alt_y_cycles_through_older_kills() {
         kills.interrupt();
     }
     c.set("> ");
-    assert!(kills.cycle(&mut c));
+    assert_eq!(kills.cycle(&mut c), Ok(()));
     assert_eq!(c.text(), "> ", "only after a yank");
-    kills.yank(&mut c);
+    let _ = kills.yank(&mut c);
     for expected in ["> two", "> one", "> three", "> two"] {
-        kills.cycle(&mut c);
+        let _ = kills.cycle(&mut c);
         assert_eq!(c.text(), expected);
     }
     c.left();
-    kills.cycle(&mut c);
+    let _ = kills.cycle(&mut c);
     assert_eq!(c.text(), "> two", "the caret moved");
     for _ in 0..100 {
         c.set("x");
@@ -1440,9 +1440,9 @@ fn alt_y_cycles_through_older_kills() {
     }
     let mut seen = 1;
     c.set("");
-    kills.yank(&mut c);
+    let _ = kills.yank(&mut c);
     while seen < 100 && c.text() == "x" {
-        kills.cycle(&mut c);
+        let _ = kills.cycle(&mut c);
         seen += 1;
     }
     assert_eq!(seen, 100, "older kills were dropped");
@@ -1603,6 +1603,26 @@ fn a_selection_replaced_before_a_block_leaves_the_block_whole() {
     assert_sound(&c, "after typing on");
 }
 
+#[test]
+fn yanked_text_remembers_that_it_was_pasted() {
+    let mut c = Composer::default();
+    let mut kills = KillRing::default();
+    c.paste_text("x = 1  \n\t\n");
+    for _ in 0..4 {
+        kills.kill(&mut c, true, Composer::kill_line_start);
+    }
+    assert!(c.is_empty());
+    let mut fresh = Composer::default();
+    let _ = kills.yank(&mut fresh);
+    assert_eq!(fresh.text(), "x = 1  \n\t\n");
+    assert!(fresh.has_paste(), "so it is sent byte for byte");
+    let mut typed = at("words", 5);
+    kills.kill(&mut typed, true, Composer::delete_word);
+    let mut fresh = Composer::default();
+    let _ = kills.yank(&mut fresh);
+    assert!(!fresh.has_paste());
+}
+
 /// Random edits of every kind on a draft with blocks.
 fn generated_block_edits(seeds: std::ops::Range<u64>) {
     const PIECES: &[&str] = &[
@@ -1713,10 +1733,10 @@ fn generated_block_edits(seeds: std::ops::Range<u64>) {
                 }
                 13 => {
                     any_block = true;
-                    kills.yank(&mut c);
+                    let _ = kills.yank(&mut c);
                     if roll(&mut seed, 2) == 0 {
                         assert_sound(&c, &context);
-                        kills.cycle(&mut c);
+                        let _ = kills.cycle(&mut c);
                     }
                 }
                 14 => {

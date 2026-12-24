@@ -38,6 +38,9 @@ impl App {
         let selected = self.selection_text()?;
         self.copy_held = true;
         self.quit_armed = None;
+        if let Some(editor) = &mut self.paste_editor {
+            editor.disarm();
+        }
         self.cancel_selection();
         if selected.is_none() {
             self.notify("The selected text is gone · nothing copied", Tone::Warning);
@@ -98,7 +101,7 @@ impl App {
         let mut effect = None;
         match self.draft.selection_key(&mut self.kills, range, key)? {
             Replaced::Done => {}
-            Replaced::Full => self.notify("Not pasted: the prompt is at its limit", Tone::Warning),
+            Replaced::Refused(reason) => self.notify(reason, Tone::Warning),
             Replaced::Cut(text) => effect = Some(self.cut_text(text)),
             Replaced::Paste(range) => return Some(self.paste_key(Some(range))),
         }
