@@ -41,7 +41,8 @@ Provider keys such as `DEEPSEEK_API_KEY` are passed on to Harness. dshrs does no
 - **`/`** completes commands and the skills you can invoke. `/skills` browses them.
 - **Pastes** of several lines or at least 256 bytes collapse into a block. Ctrl+P next to a block shows it, and the full text is sent.
 - **History:** ↑ and Ctrl+R bring back this session's last 100 prompts as they looked, blocks included. Edits to a recalled prompt are kept while you move through history, and ↓ or undo returns to the prompt you were writing. After resuming a session, long prompts come back as a block.
-- **Images:** Ctrl+V attaches the one on the clipboard, `/image <path>` one from disk (PNG, JPEG, WebP or GIF, up to 50 MiB each and 20 per message).
+- **Copying** sends the text to the terminal (OSC 52) and, unless you are on SSH, to the desktop's clipboard with `pbcopy`, `wl-copy` or `xclip`.
+- **Images:** Ctrl+V attaches the one on the clipboard, or pastes the clipboard's text if there is none; `/image <path>` one from disk (PNG, JPEG, WebP or GIF, up to 50 MiB each and 20 per message).
 - **Files:** `/attach <path>` attaches any file as it is. `/detach` removes what is staged.
 
 ### While a turn runs

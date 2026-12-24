@@ -258,6 +258,8 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.reconcile_composer_selection();
+        let over = self.editable_selection();
         self.cancel_selection();
         if self.find.is_some() && self.modal.is_none() && self.interactions.is_empty() {
             let sanitized = crate::display::find_query(text);
@@ -273,21 +275,7 @@ impl App {
         }
         match &mut self.modal {
             Some(active) => active.paste(&safe_text(text)),
-            None => {
-                let inserted = if text.len() < 256 && !text.contains(['\n', '\r']) {
-                    self.draft.paste_exact(text) || self.draft.paste_collapsed(text)
-                } else {
-                    self.draft.paste_collapsed(text)
-                };
-                if !inserted {
-                    self.notify(
-                        "Paste exceeds the composer limit · draft unchanged",
-                        Tone::Warning,
-                    );
-                }
-                self.popup = 0;
-                self.track_completion();
-            }
+            None => self.paste_draft(text, over),
         }
         self.sync_tool_inspector_hint();
     }
@@ -327,6 +315,9 @@ impl App {
 
     pub(super) fn handle_key_with_voice(&mut self, key: KeyEvent, now: Instant) -> Option<Effect> {
         self.reconcile_composer_selection();
+        if let Some(effect) = self.copy_key(key) {
+            return effect;
+        }
         if key.code == KeyCode::Esc
             || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
         {
@@ -416,6 +407,14 @@ impl App {
         let permission_chord = (key.modifiers == KeyModifiers::ALT
             && key.code == KeyCode::Char('p'))
             || (ctrl_shift && matches!(key.code, KeyCode::Char('p' | 'P')));
+        if let Some(range) = self.editable_selection()
+            && let Some(effect) = self.selection_key(range, key)
+        {
+            self.cancel_selection();
+            self.clear_armed = None;
+            self.quit_armed = None;
+            return effect;
+        }
         // Discovery borrows Ctrl+D for bulk selection; elsewhere it quits.
         let discovery_owns_ctrl_d =
             matches!(&self.modal, Some(Modal::ProviderEditor(editor)) if editor.claims_ctrl_d());
@@ -812,9 +811,7 @@ impl App {
             }
             KeyCode::Char('?') if self.draft.is_empty() => self.modal = Some(Modal::Help),
             KeyCode::Char('g') if control && !shift && !alt => return Some(Effect::Editor),
-            KeyCode::Char('v') if control && self.image_slot_free() => {
-                return Some(Effect::PasteImage);
-            }
+            KeyCode::Char('v') if control => return self.paste_key(None),
             KeyCode::Char('s') if control => self.stash_draft(),
             KeyCode::Char('y') if control => {
                 if !self.draft.yank(&self.killed.clone()) {

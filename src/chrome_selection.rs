@@ -72,6 +72,12 @@ impl ChromeSelection {
         self.held.as_ref().is_some_and(|held| held.dragging)
     }
 
+    /// The highlighted text, if any.
+    pub fn text(&self) -> Option<String> {
+        let held = self.held.as_ref()?;
+        held.row.text(held.range())
+    }
+
     pub fn cancel(&mut self) {
         self.held = None;
         self.reset_clicks();

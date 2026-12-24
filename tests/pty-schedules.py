@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 
+import fake_clipboard  # noqa: F401
 import pexpect
 
 view = importlib.import_module("pty-subagent-view")

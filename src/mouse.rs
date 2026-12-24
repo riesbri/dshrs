@@ -479,6 +479,13 @@ impl Mouse {
     }
 }
 
+impl TextSelection {
+    /// The highlighted text, if any.
+    pub fn text(&self) -> Option<String> {
+        self.held.as_ref()?.text()
+    }
+}
+
 impl Held {
     fn cell(&self, x: u16, y: u16) -> &Cell {
         let row = usize::from(y - self.area.y) * usize::from(self.area.width);

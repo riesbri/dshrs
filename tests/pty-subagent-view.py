@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 
+import fake_clipboard  # noqa: F401
 import pexpect
 import pyte
 

@@ -22,6 +22,7 @@ import tempfile
 import termios
 import time
 
+import fake_clipboard  # noqa: F401
 import pyte
 import wide_screen
 

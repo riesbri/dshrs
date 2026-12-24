@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 
+import fake_clipboard  # noqa: F401
 import pexpect
 import pyte
 

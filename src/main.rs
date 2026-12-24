@@ -4,6 +4,7 @@ mod bridge;
 mod catalog;
 mod chrome_selection;
 mod cli;
+mod clipboard;
 mod commands;
 mod compaction;
 mod composer;
@@ -505,13 +506,6 @@ fn input_kind(event: &Event) -> Option<&'static str> {
     }
 }
 
-/// Sets the terminal clipboard with OSC 52; terminals that refuse it ignore it.
-fn copy_to_clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    write!(out, "\x1b]52;c;{}\x07", STANDARD.encode(text))?;
-    out.flush()
-}
-
 struct VoiceCapture {
     #[cfg(feature = "voice")]
     ui_tx: voice::UiSender,
@@ -610,7 +604,7 @@ impl VoiceCapture {
                 #[cfg(feature = "voice")]
                 app.voice_stop();
             }
-            voice::Action::InsertSpace => app.draft.insert(' '),
+            voice::Action::InsertSpace => app.voice_space(),
             voice::Action::None | voice::Action::Pending => {}
         }
     }
@@ -808,6 +802,7 @@ fn run(
     } = wiring;
     let mut input = Some(input::spawn(input_tx.clone())?);
     phase::mark("input_started", "-");
+    let mut desktop = clipboard::Desktop::system();
     let mut capture = VoiceCapture::new(&waker);
     let mut redraw = true;
     let mut first_frame_drawn = false;
@@ -825,7 +820,7 @@ fn run(
     let mut title = None;
     let mut mouse_mode = app.mouse.mode;
     let mut catalog_job: Option<catalog::Job> = None;
-    let mut clipboard_job: Option<external::ClipboardJob> = None;
+    let mut clipboard_job: Option<clipboard::ClipboardJob> = None;
     while !stopping.load(Ordering::Acquire) {
         if let Some(result) = catalog_job.as_mut().and_then(catalog::Job::poll) {
             catalog_job = None;
@@ -834,11 +829,16 @@ fn run(
         }
         if let Some(result) = clipboard_job
             .as_ref()
-            .and_then(external::ClipboardJob::poll)
+            .and_then(clipboard::ClipboardJob::poll)
         {
             clipboard_job = None;
-            let image = result.and_then(|image| load_image(app, image.path()));
-            app.attached(image);
+            match result {
+                Ok(clipboard::Contents::Image(image)) => {
+                    app.clipboard_image(|app| load_image(app, image.path()));
+                }
+                Ok(clipboard::Contents::Text(text)) => app.clipboard_text(&text),
+                Err(reason) => app.clipboard_failed(&reason),
+            }
             redraw = true;
         }
         if let Some(changes) = app.take_unsaved_preferences()
@@ -889,14 +889,7 @@ fn run(
             redraw |= app.tick(now);
         }
         // Drain timed Work effects as well as effects raised by updates.
-        let drained = drain_effects(
-            transport,
-            app,
-            &mut catalog_job,
-            dsh,
-            &waker,
-            &mut io::stdout(),
-        )?;
+        let drained = drain_effects(transport, app, &mut catalog_job, dsh, &waker, &mut desktop)?;
         match drained {
             Drain::Quit => return Ok(()),
             // Sending can apply a failure update immediately.
@@ -1074,12 +1067,10 @@ fn run(
         capture.sync(app);
         redraw = true;
         let effect = match effect {
-            Some(Effect::PasteImage) => {
-                if clipboard_job.is_none() {
-                    match external::ClipboardJob::start(waker.clone()) {
-                        Ok(job) => clipboard_job = Some(job),
-                        Err(error) => app.attached(Err(error.to_string())),
-                    }
+            Some(Effect::PasteClipboard { images }) => {
+                match clipboard::ClipboardJob::start(images, waker.clone()) {
+                    Ok(job) => clipboard_job = Some(job),
+                    Err(error) => app.clipboard_failed(&error.to_string()),
                 }
                 None
             }
@@ -1127,7 +1118,7 @@ fn run(
                 &mut catalog_job,
                 dsh,
                 &waker,
-                &mut io::stdout(),
+                &mut desktop,
                 effect,
             )?;
             if quit {
@@ -1168,7 +1159,7 @@ fn dispatch_effect(
     catalog_job: &mut Option<catalog::Job>,
     dsh: &str,
     waker: &wake::Waker,
-    clipboard: &mut impl Write,
+    clipboard: &mut impl clipboard::Clipboard,
     effect: Effect,
 ) -> io::Result<bool> {
     use transport::Update;
@@ -1197,17 +1188,20 @@ fn dispatch_effect(
             return Ok(false);
         }
         // Only keys raise these, and the loop owns what they need.
-        Effect::Editor | Effect::PasteImage | Effect::Suspend => return Ok(false),
+        Effect::Editor | Effect::PasteClipboard { .. } | Effect::Suspend => return Ok(false),
         Effect::Copy(text) => {
-            copy_to_clipboard(clipboard, &text)?;
+            clipboard.copy(&text)?;
             return Ok(false);
         }
         Effect::OpenLink(url) => {
             match external::open_link(&url) {
                 Ok(true) => app.notify("Opening link in the browser", app::Tone::Info),
                 Ok(false) => {
-                    copy_to_clipboard(clipboard, &url)?;
-                    app.notify("Remote session · link copied", app::Tone::Info);
+                    clipboard.copy(&url)?;
+                    app.notify(
+                        "Remote session · link sent to your clipboard",
+                        app::Tone::Info,
+                    );
                 }
                 Err(error) => {
                     app.notify(format!("Could not open link: {error}"), app::Tone::Warning)
@@ -1268,7 +1262,7 @@ fn drain_effects(
     catalog_job: &mut Option<catalog::Job>,
     dsh: &str,
     waker: &wake::Waker,
-    clipboard: &mut impl Write,
+    clipboard: &mut impl clipboard::Clipboard,
 ) -> io::Result<Drain> {
     let effects = app.take_effects();
     if effects.is_empty() {

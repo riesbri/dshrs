@@ -62,10 +62,14 @@ impl App {
         }
     }
 
+    pub(super) fn image_slots_left(&self) -> usize {
+        let images = self.staged.iter().filter(|item| !item.is_file()).count();
+        attachments::MAX_IMAGES.saturating_sub(images)
+    }
+
     /// Whether one more image fits the message; says so when it does not.
     pub(super) fn image_slot_free(&mut self) -> bool {
-        let images = self.staged.iter().filter(|item| !item.is_file()).count();
-        if images >= attachments::MAX_IMAGES {
+        if self.image_slots_left() == 0 {
             self.notify(
                 format!(
                     "Harness accepts {} images per message",

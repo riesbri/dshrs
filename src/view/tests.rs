@@ -3822,7 +3822,7 @@ fn composer_copy_highlights_exact_cells() {
     assert_eq!(app.draft.text(), "alpha beta  ");
     assert_eq!(app.draft.layout(34).cursor, (0, 7), "a click places it");
     app.key(KeyEvent::new(KeyCode::Char('!'), KeyModifiers::NONE));
-    assert_eq!(app.draft.text(), "alpha b!eta  ");
+    assert_eq!(app.draft.text(), "alpha !  ", "typing replaces the word");
     assert!(!app.composer_selection.active());
 }
 

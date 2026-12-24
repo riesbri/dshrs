@@ -1,4 +1,5 @@
 mod activity;
+mod clipboard;
 mod command;
 mod dictation;
 mod find_bar;
@@ -88,14 +89,17 @@ pub enum Effect {
     UpdateCatalog {
         rollback: bool,
     },
-    /// Put text on the terminal's clipboard (OSC 52).
+    /// Put text on the clipboard (see `clipboard::Clipboard`).
     Copy(String),
     /// Open a web address in the browser.
     OpenLink(String),
     /// Edit the draft in `$VISUAL` or `$EDITOR`, then pass it to `App::edited`.
     Editor,
-    /// Stage the image on the system clipboard, if there is one.
-    PasteImage,
+    /// Read the system clipboard: its image if `images`, else its text. The
+    /// answer goes to one of the `App::clipboard_*` methods.
+    PasteClipboard {
+        images: bool,
+    },
     /// Hand the terminal back to the shell until it resumes dshrs.
     Suspend,
     Quit,
@@ -513,6 +517,10 @@ pub struct App {
     prompted: bool,
     /// Text removed by the last kill, for Ctrl-Y.
     killed: Killed,
+    /// A Ctrl-V whose clipboard is still being read.
+    pasting: Option<clipboard::Pasting>,
+    /// The Ctrl-C now held down copied a selection.
+    copy_held: bool,
     /// Drafts put aside with Ctrl-S, newest last.
     stashed: Vec<Composer>,
     skills: SkillMenu,
@@ -680,6 +688,8 @@ impl App {
             clear_armed: None,
             prompted: false,
             killed: Killed::default(),
+            pasting: None,
+            copy_held: false,
             stashed: Vec::new(),
             skills: SkillMenu::default(),
             files: FileLookup::default(),

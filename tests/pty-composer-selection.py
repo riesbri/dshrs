@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 
+import fake_clipboard
 import pexpect
 import pyte
 
@@ -125,6 +126,7 @@ with tempfile.TemporaryDirectory() as home:
     env = {
         "PATH": os.environ["PATH"],
         "HOME": home,
+        "DISPLAY": ":99",  # for the stand-in xclip on Linux
         "TERM": "xterm-256color",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
@@ -145,7 +147,7 @@ with tempfile.TemporaryDirectory() as home:
         finish_copy(child, end, before, expected)
         before = drag(child, end, head)
         finish_copy(child, head, before, expected)
-        child.send(b"?")
+        child.send(b"\x1b[C?")  # Right drops the highlight, and stays at the end.
         wait(child, lambda: TAIL + "?" in text(), "a drag leaves the caret at the end")
         child.send(b"\x7f")
         wait(child, lambda: TAIL + "?" not in text(), "probe removed")
@@ -181,6 +183,15 @@ with tempfile.TemporaryDirectory() as home:
         finish_copy(child, end, before, full_row)
         before = drag(child, end, start)
         finish_copy(child, start, before, full_row)
+        # Ctrl+C copies the selection again and leaves the draft alone; the
+        # desktop's clipboard has it too, and Ctrl+V pastes it from there.
+        child.sendcontrol("c")
+        wait(child, lambda: len(copies()) == len(before) + 2, "Ctrl+C copied the selection")
+        assert copies()[-1] == full_row and full_row.decode() in text(), "Ctrl+C cleared the draft"
+        wait(child, lambda: fake_clipboard.TEXT.exists() and fake_clipboard.TEXT.read_bytes() == full_row,
+             "the native copy")
+        child.send(b"\x05\x16")
+        wait(child, lambda: text().count(full_row.decode()) == 2, "Ctrl+V pasted the text")
         child.sendcontrol("c")
         wait(child, lambda: "Type a message" in text(), "exact-width draft cleared")
 
@@ -196,7 +207,7 @@ with tempfile.TemporaryDirectory() as home:
         wait(child, lambda: "draft-row-00" in text(), "composer-local scroll to first draft row")
         assert locate("draft-row-00") == edge
         finish_copy(child, edge, before, long_draft.encode())
-        child.sendcontrol("c")
+        child.send("\x1b[C\x03")
         wait(child, lambda: "Type a message" in text(), "long draft cleared")
 
         # A marker can hide terminal controls. They must survive the decoded
@@ -210,7 +221,7 @@ with tempfile.TemporaryDirectory() as home:
         before = drag(child, right(marker, 2), right(marker, 6), watch=marker)
         finish_copy(child, right(marker, 6), before, payload)
         assert control not in raw[offset:], "raw pasted terminal control escaped the marker or OSC 52"
-        child.sendcontrol("c")
+        child.send("\x1b[C\x03")
         wait(child, lambda: "Type a message" in text(), "control-containing paste cleared")
 
         # The strict fixture checks the original marker payload and surrounding
@@ -223,7 +234,7 @@ with tempfile.TemporaryDirectory() as home:
         assert cell(right(marker, len(MARKER) - 1)) != initial_right, "marker highlighted partially"
         finish_copy(child, right(marker, 7), before, PASTE.encode())
         copied_paste = copies()[-1]
-        child.send(b"after\r")
+        child.send(b"\x1b[Cafter\r")
         wait(child, lambda: "paste-ok-1" in text() and "Type a message" in text(), "exact draft submitted")
 
         # Round-trip the captured bytes as bracketed paste; the marker still
