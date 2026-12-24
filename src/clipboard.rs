@@ -6,13 +6,16 @@ use crate::{composer, external::Scratch, wake::Waker};
 use std::{
     env, fs, io,
     io::{Read, Write},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::{
+        fd::AsRawFd,
+        unix::{fs::PermissionsExt, process::CommandExt},
+    },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
+        mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel},
     },
     thread,
     time::{Duration, Instant},
@@ -21,8 +24,8 @@ use std::{
 const POLL: Duration = Duration::from_millis(20);
 /// A clipboard owner that never answers must not leave a job behind.
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// How long quitting waits for a copy that is still being written, or for a
-/// read to end.
+/// How long quitting waits for a copy that is still being written, and for a
+/// tool to end.
 const FLUSH: Duration = Duration::from_secs(1);
 /// Text the composer could not hold is not read to the end.
 const MAX_TEXT: u64 = composer::LIMIT as u64;
@@ -173,6 +176,49 @@ impl Tool {
             .map(Self)
     }
 
+    /// Writes all of `text` to the tool. False when it exited, `wanted` stopped
+    /// holding or the time was up first. Never blocks on the pipe: a server
+    /// the tool left behind can hold it open without reading.
+    fn feed(
+        &mut self,
+        stdin: &mut ChildStdin,
+        mut text: &[u8],
+        deadline: Instant,
+        wanted: impl Fn() -> bool,
+    ) -> bool {
+        let pipe = stdin.as_raw_fd();
+        // SAFETY: plain calls on a descriptor that `stdin` keeps open.
+        let ready = unsafe {
+            let flags = libc::fcntl(pipe, libc::F_GETFL);
+            flags >= 0 && libc::fcntl(pipe, libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0
+        };
+        if !ready {
+            return false;
+        }
+        while !text.is_empty() {
+            if !matches!(self.0.try_wait(), Ok(None)) || !wanted() || Instant::now() >= deadline {
+                return false;
+            }
+            let mut room = libc::pollfd {
+                fd: pipe,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd, for the length of the call.
+            unsafe { libc::poll(&mut room, 1, POLL.as_millis() as libc::c_int) };
+            match stdin.write(text) {
+                Ok(written) => text = &text[written..],
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
     /// Waits for the tool to exit. False when `within` stopped holding first.
     fn finish(&mut self, deadline: Instant, within: impl Fn() -> bool) -> Result<bool, String> {
         loop {
@@ -265,7 +311,7 @@ pub struct Desktop {
 impl Desktop {
     pub fn system() -> Self {
         Self {
-            native: copy_command().and_then(|command| Native::start(command, TIMEOUT).ok()),
+            native: copy_command().and_then(|command| Native::start(command, TIMEOUT, FLUSH).ok()),
         }
     }
 }
@@ -281,60 +327,112 @@ impl Clipboard for Desktop {
 
 /// One worker writes the copies in order, so an old one never lands last.
 struct Native {
-    copies: Option<Sender<String>>,
-    done: Receiver<()>,
+    copies: Arc<Copies>,
+    flush: Duration,
+}
+
+#[derive(Default)]
+struct Copies {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Queue {
+    /// Only the newest copy matters: it replaces one not begun yet.
+    next: Option<String>,
+    /// No more copies come: the worker ends after the last one.
+    closing: bool,
+    /// Nobody waits for the last one either: its tool is ended.
+    abandoned: bool,
+    ended: bool,
+}
+
+impl Copies {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn work(&self, command: impl Fn() -> Command, timeout: Duration) {
+        while let Some(text) = self.next() {
+            let wanted = || !self.lock().abandoned;
+            write_native(command(), text.as_bytes(), timeout, wanted);
+        }
+        self.lock().ended = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits for a copy to write; `None` once there will be none.
+    fn next(&self) -> Option<String> {
+        let idle = |queue: &mut Queue| queue.next.is_none() && !queue.closing;
+        let mut queue = self
+            .changed
+            .wait_while(self.lock(), idle)
+            .unwrap_or_else(PoisonError::into_inner);
+        queue.next.take().filter(|_| !queue.abandoned)
+    }
+
+    fn wait_for_end<'a>(
+        &self,
+        queue: MutexGuard<'a, Queue>,
+        within: Duration,
+    ) -> MutexGuard<'a, Queue> {
+        self.changed
+            .wait_timeout_while(queue, within, |queue| !queue.ended)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
 }
 
 impl Native {
-    fn start(command: fn() -> Command, timeout: Duration) -> io::Result<Self> {
-        let (copies, queue) = channel::<String>();
-        let (tx, done) = channel::<()>();
-        thread::Builder::new().name("copy".into()).spawn(move || {
-            while let Ok(mut text) = queue.recv() {
-                // Only the newest of a backlog matters.
-                while let Ok(newer) = queue.try_recv() {
-                    text = newer;
-                }
-                write_native(command(), &text, timeout);
-            }
-            drop(tx);
-        })?;
-        Ok(Self {
-            copies: Some(copies),
-            done,
-        })
+    fn start(
+        command: impl Fn() -> Command + Send + 'static,
+        timeout: Duration,
+        flush: Duration,
+    ) -> io::Result<Self> {
+        let copies = Arc::<Copies>::default();
+        let worker = Arc::clone(&copies);
+        thread::Builder::new()
+            .name("copy".into())
+            .spawn(move || worker.work(command, timeout))?;
+        Ok(Self { copies, flush })
     }
 
     fn send(&self, text: &str) {
-        if let Some(copies) = &self.copies {
-            let _ = copies.send(text.to_owned());
-        }
+        self.copies.lock().next = Some(text.to_owned());
+        self.copies.changed.notify_all();
     }
 }
 
 impl Drop for Native {
+    /// A copy just made still gets there; a tool that hangs is not left behind.
     fn drop(&mut self) {
-        // Leaving mid-write would hand the tool a truncated copy.
-        self.copies = None;
-        // Nothing is ever sent: the worker's end closes when it is done.
-        let _ = self.done.recv_timeout(FLUSH);
+        let mut queue = self.copies.lock();
+        queue.closing = true;
+        self.copies.changed.notify_all();
+        let mut queue = self.copies.wait_for_end(queue, self.flush);
+        if !queue.ended {
+            queue.abandoned = true;
+            drop(self.copies.wait_for_end(queue, self.flush));
+        }
     }
 }
 
 /// Failure is silent: the terminal was asked as well, and the toast only says
 /// that the copy was sent.
-fn write_native(mut command: Command, text: &str, timeout: Duration) {
+fn write_native(mut command: Command, text: &[u8], timeout: Duration, wanted: impl Fn() -> bool) {
     let deadline = Instant::now() + timeout;
     let Ok(mut tool) = Tool::spawn(command.stdin(Stdio::piped()).stdout(Stdio::null())) else {
         return;
     };
     let mut stdin = tool.0.stdin.take().expect("stdin is piped");
-    thread::scope(|scope| {
-        scope.spawn(move || stdin.write_all(text.as_bytes()));
-        let _ = tool.finish(deadline, || true);
-        // Kills a tool that hangs, which also ends the writer above.
+    if tool.feed(&mut stdin, text, deadline, &wanted) {
+        drop(stdin);
+        let _ = tool.finish(deadline, wanted);
+    } else {
+        // Before its input ends: it must not take a part for the whole copy.
         drop(tool);
-    });
+    }
 }
 
 /// Whether the desktop, and so its clipboard, is on another machine.

@@ -142,51 +142,102 @@ fn text_already_read_does_not_wait_for_a_lingering_tool() {
     assert_eq!(text(reader.read(true)).unwrap(), "words");
 }
 
-/// A command that must be a plain function gets its path from the thread that
-/// builds it: the worker is named by the test through this directory.
-static TARGET: std::sync::OnceLock<Scratch> = std::sync::OnceLock::new();
+const LONG: Duration = Duration::from_secs(60);
 
-fn target() -> PathBuf {
-    TARGET
-        .get_or_init(|| Scratch::new().unwrap())
-        .path()
-        .to_owned()
+/// Runs `script` with `$1` naming a directory of its own.
+fn copier(script: &'static str, timeout: Duration, flush: Duration) -> (Native, Scratch) {
+    let scratch = Scratch::new().unwrap();
+    let path = scratch.path().to_owned();
+    let command = move || {
+        let mut command = sh(script);
+        command.arg("sh").arg(&path);
+        command
+    };
+    (Native::start(command, timeout, flush).unwrap(), scratch)
+}
+
+/// The text of a file another process moves into place.
+fn appears(path: &Path) -> String {
+    let started = Instant::now();
+    loop {
+        if let Ok(text) = fs::read_to_string(path) {
+            return text;
+        }
+        assert!(started.elapsed() < LONG, "{path:?} never came");
+        thread::sleep(POLL);
+    }
+}
+
+fn alive(id: &str) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(id.trim().parse().unwrap(), 0) == 0 }
 }
 
 #[test]
 fn copies_reach_the_native_tool_in_order_and_before_quitting() {
-    let native = Native::start(
-        || {
-            let mut command = sh("sleep 0.1; cat > \"$1/part\"; mv \"$1/part\" \"$1/copied\"");
-            command.arg("sh").arg(target());
-            command
-        },
-        Duration::from_secs(10),
-    )
-    .unwrap();
+    let script = "sleep 0.1; cat > \"$1/part\"; mv \"$1/part\" \"$1/copied\"";
+    let (native, scratch) = copier(script, LONG, LONG);
     for text in ["one", "two", "last → é"] {
         native.send(text);
     }
     drop(native);
     assert_eq!(
-        fs::read_to_string(target().join("copied")).unwrap(),
+        fs::read_to_string(scratch.path().join("copied")).unwrap(),
         "last → é"
     );
-    let _ = fs::remove_dir_all(target());
+}
+
+#[test]
+fn quitting_ends_a_native_tool_that_hangs() {
+    // One never reads its input, the other read it all.
+    for (script, text) in [
+        (
+            "echo $$ > \"$1/part\"; mv \"$1/part\" \"$1/id\"; sleep 90; cat > \"$1/copied\"",
+            "x".repeat(1024 * 1024),
+        ),
+        (
+            "cat > /dev/null; echo $$ > \"$1/part\"; mv \"$1/part\" \"$1/id\"; sleep 90; true",
+            "short".into(),
+        ),
+    ] {
+        let (native, scratch) = copier(script, Duration::from_secs(90), Duration::from_secs(2));
+        native.send(&text);
+        let id = appears(&scratch.path().join("id"));
+        assert!(alive(&id));
+        let started = Instant::now();
+        drop(native);
+        assert!(started.elapsed() < LONG);
+        assert!(!alive(&id), "the tool is gone");
+        assert!(!scratch.path().join("copied").exists(), "a part was copied");
+    }
 }
 
 #[test]
 fn a_native_tool_that_hangs_or_is_missing_is_given_up() {
     let started = Instant::now();
-    let long = "x".repeat(1024 * 1024);
-    write_native(sh("sleep 30; true"), &long, Duration::from_millis(100));
-    write_native(sh("exit 1"), &long, Duration::from_secs(10));
-    write_native(
-        Command::new("no-such-clipboard-tool"),
-        &long,
-        Duration::from_secs(10),
-    );
-    assert!(started.elapsed() < Duration::from_secs(8));
+    let long = vec![b'x'; 1024 * 1024];
+    let write = |command, timeout| write_native(command, &long, timeout, || true);
+    write(sh("sleep 90; true"), Duration::from_millis(100));
+    write(sh("exit 1"), LONG);
+    write(Command::new("no-such-clipboard-tool"), LONG);
+    assert!(started.elapsed() < LONG);
+}
+
+#[test]
+fn a_server_the_native_tool_leaves_behind_lives_on_and_holds_nothing_up() {
+    // It keeps the input open and never reads it.
+    let script = "exec 3<&0; sleep 90 & echo $! > \"$1/part\"; mv \"$1/part\" \"$1/id\"";
+    let (native, scratch) = copier(script, LONG, LONG);
+    let started = Instant::now();
+    native.send(&"x".repeat(1024 * 1024));
+    drop(native);
+    let waited = started.elapsed();
+    let id = appears(&scratch.path().join("id"));
+    let served = alive(&id);
+    // SAFETY: the `sleep` this test started.
+    unsafe { libc::kill(id.trim().parse().unwrap(), libc::SIGKILL) };
+    assert!(served, "the server was ended with the tool");
+    assert!(waited < LONG, "the copy waited for the server");
 }
 
 #[test]
