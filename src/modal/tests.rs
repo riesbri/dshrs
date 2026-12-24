@@ -254,12 +254,16 @@ fn pasted_block_is_sanitized_and_read_only() {
 
 #[test]
 fn history_sanitizes_display_but_recalls_raw_text() {
-    let raw = "hello\x1b\u{202e}world".to_string();
-    assert_eq!(crate::display::modal(&raw), "hello��world");
+    let raw = "hello\x1b\u{202e}world";
+    assert_eq!(crate::display::modal(raw), "hello��world");
     let mut modal = Modal::history();
-    assert!(
-        matches!(modal.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), std::slice::from_ref(&raw)), Action::Recall(text) if text == raw)
-    );
+    assert!(matches!(
+        modal.key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &[raw.into()]
+        ),
+        Action::Recall(0)
+    ));
 }
 
 #[test]
@@ -272,9 +276,10 @@ fn history_filters_newest_first_and_recalls_without_submitting() {
         modal.key(key(KeyCode::Down), &history),
         Action::Stay
     ));
-    assert!(
-        matches!(modal.key(key(KeyCode::Enter), &history), Action::Recall(text) if text == "Alpha first")
-    );
+    assert!(matches!(
+        modal.key(key(KeyCode::Enter), &history),
+        Action::Recall(0)
+    ));
     modal.paste("missing");
     assert!(matches!(
         modal.key(key(KeyCode::Enter), &history),

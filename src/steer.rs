@@ -43,7 +43,7 @@
 //!   (`before` anchors); repeated identical text keeps separate rows; local
 //!   unkeyed submissions stay after keyed rows until their insertion arrives.
 
-use crate::composer::Composer;
+use crate::{composer::Composer, prompt_history::Prompt};
 
 /// A steering message waiting to be admitted or consumed by Harness.
 ///
@@ -88,22 +88,14 @@ pub const MAX_PENDING_ROWS: usize = 3;
 /// reject stale live updates; memory stays bounded across long sessions.
 const MAX_RETIRED: usize = 1024;
 
-/// A draft that could not be combined with the composer without exceeding its
-/// limit. The caller must keep it recoverable (prompt history) without
-/// touching the current draft.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecoveredFallback {
-    pub text: String,
-    pub pasted: bool,
-}
-
 /// What a draft recovery did to the composer.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct DraftRecoveryReport {
     /// The composer was mutated (so history browsing must be cleared).
     pub changed: bool,
-    /// Recovered drafts that did not fit; the current draft is untouched.
-    pub fallbacks: Vec<RecoveredFallback>,
+    /// Recovered drafts that would have exceeded the composer's limit. The
+    /// current draft is untouched; the caller keeps these in prompt history.
+    pub fallbacks: Vec<Prompt>,
 }
 
 /// Result of a failed steer bridge admission (rejection or uncertainty).
@@ -667,16 +659,14 @@ impl SteerPresentation {
         // Combining is unsafe (would exceed the composer limit or cut a paste).
         // Leave the newer composer untouched and report the original verbatim
         // text for a bounded recoverable path.
-        report.fallbacks.push(RecoveredFallback {
-            text: recovered.text().to_owned(),
-            pasted: recovered.has_paste(),
-        });
+        report.fallbacks.push(Prompt::of(&recovered));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prompt_history::Shape;
 
     fn composer(text: &str) -> Composer {
         let mut composer = Composer::default();
@@ -778,10 +768,7 @@ mod tests {
         assert!(!failure.recovery.changed);
         assert_eq!(
             failure.recovery.fallbacks,
-            [RecoveredFallback {
-                text: "recover".into(),
-                pasted: false
-            }]
+            [Prompt::new("recover".into(), Shape::default())]
         );
     }
 

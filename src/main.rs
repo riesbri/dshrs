@@ -31,6 +31,7 @@ mod optimization;
 mod output;
 mod phase;
 mod picker;
+mod prompt_history;
 mod provider_editor;
 mod review_ui;
 mod review_wire;
