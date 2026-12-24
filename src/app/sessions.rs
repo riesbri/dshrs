@@ -271,6 +271,7 @@ impl App {
         if from.is_empty() || target == Some(from.as_str()) || self.switch_stash.is_some() {
             return;
         }
+        self.leave_pasting();
         self.settle_draft();
         let outgoing = self.take_live_stash();
         let evicted = self.stash_insert(from.clone(), outgoing);
@@ -289,6 +290,7 @@ impl App {
         let Some((from, to)) = self.switch_stash.take() else {
             return;
         };
+        self.leave_pasting();
         self.settle_draft();
         let from_stash = self.stash_take(&from);
         if !to.is_empty() {
@@ -891,6 +893,12 @@ impl App {
     /// commit point: reached from `SessionChanged` updates (fresh or resumed),
     /// the `/new` effect in main (`session_started`), and session reopening.
     pub(super) fn commit_session(&mut self, session: String, resumed: bool) {
+        // A switch that was begun swapped the prompt then; the first session
+        // starts under the prompt that is already there.
+        let current = &self.info.session;
+        if self.switch_stash.is_none() && !current.is_empty() && *current != session {
+            self.leave_pasting();
+        }
         self.commit_switch();
         self.cancel_selection();
         self.voice_cancel();

@@ -6,10 +6,17 @@ use crate::{composer, external::Scratch, wake::Waker};
 use std::{
     env, fs, io,
     io::{Read, Write},
-    os::unix::process::CommandExt,
+    os::{
+        fd::AsRawFd,
+        unix::{fs::PermissionsExt, process::CommandExt},
+    },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -17,7 +24,8 @@ use std::{
 const POLL: Duration = Duration::from_millis(20);
 /// A clipboard owner that never answers must not leave a job behind.
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// How long quitting waits for a copy that is still being written.
+/// How long quitting waits for a copy that is still being written, and for a
+/// tool to end.
 const FLUSH: Duration = Duration::from_secs(1);
 /// Text the composer could not hold is not read to the end.
 const MAX_TEXT: u64 = composer::LIMIT as u64;
@@ -51,6 +59,10 @@ struct Reader {
     timeout: Duration,
     max_text: u64,
     max_image: u64,
+    /// The copies made here before, which the answer must include.
+    after: Option<Sent>,
+    /// Set when nobody waits for the answer any more: what runs is ended.
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Reader {
@@ -61,22 +73,38 @@ impl Reader {
             timeout: TIMEOUT,
             max_text: MAX_TEXT,
             max_image: MAX_IMAGE,
+            after: None,
+            cancelled: Arc::default(),
         }
     }
 
-    /// The image if there is one and `images` allows it, else the text.
+    fn wanted(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// The image if there is one and `images` allows it, else the text. Each
+    /// has its own time to answer. Without text, what kept the image is said.
     fn read(&self, images: bool) -> Result<Contents, String> {
-        let deadline = Instant::now() + self.timeout;
-        if images && let Some(image) = self.read_image(deadline)? {
-            return Ok(Contents::Image(image));
+        if let Some(sent) = &self.after
+            && !sent.settle(Instant::now() + self.timeout, || self.wanted())
+        {
+            return Err("The last copy is still on its way to the clipboard".into());
         }
-        let text = self.read_text(deadline)?;
+        let nothing = if !images {
+            "The clipboard has no text, and no more images fit this message".into()
+        } else {
+            match self.read_image(Instant::now() + self.timeout) {
+                Ok(Some(image)) => return Ok(Contents::Image(image)),
+                Ok(None) => "The clipboard has no image or text".into(),
+                Err(reason) => reason,
+            }
+        };
+        if !self.wanted() {
+            return Err(SILENT.into());
+        }
+        let text = self.read_text(Instant::now() + self.timeout)?;
         if text.is_empty() {
-            return Err(if images {
-                "The clipboard has no image or text".into()
-            } else {
-                "The clipboard has no text, and no more images fit this message".into()
-            });
+            return Err(nothing);
         }
         Ok(Contents::Text(text))
     }
@@ -93,7 +121,8 @@ impl Reader {
             // The text reader names the missing tool.
             Err(_) => return Ok(None),
         };
-        if !tool.finish(deadline, || size() <= self.max_image)? || size() > self.max_image {
+        let within = || self.wanted() && size() <= self.max_image;
+        if !tool.finish(deadline, within)? || size() > self.max_image {
             return Err("The clipboard image is too large".into());
         }
         // These tools report "no image" as an error, an empty file or both.
@@ -124,16 +153,18 @@ impl Reader {
             let read = stdout.take(limit + 1).read_to_end(&mut bytes);
             let _ = tx.send(read.map(|_| bytes));
         });
-        let bytes = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(error)) => return Err(format!("Could not read the clipboard: {error}")),
-            Err(_) => return Err(SILENT.into()),
+        let bytes = loop {
+            match rx.recv_timeout(POLL) {
+                Ok(Ok(bytes)) => break bytes,
+                Ok(Err(error)) => return Err(format!("Could not read the clipboard: {error}")),
+                Err(RecvTimeoutError::Timeout) if self.wanted() && Instant::now() < deadline => {}
+                Err(_) => return Err(SILENT.into()),
+            }
         };
         if bytes.len() as u64 > limit {
             return Err("The clipboard text exceeds the composer limit".into());
         }
-        // An error here means "no text"; there is then no output either.
-        tool.finish(deadline, || true)?;
+        // A failed tool means "no text"; there is then no output either.
         String::from_utf8(bytes).map_err(|_| "The clipboard text is not UTF-8".into())
     }
 }
@@ -151,6 +182,49 @@ impl Tool {
             .process_group(0)
             .spawn()
             .map(Self)
+    }
+
+    /// Writes all of `text` to the tool. False when it exited, `wanted` stopped
+    /// holding or the time was up first. Never blocks on the pipe: a server
+    /// the tool left behind can hold it open without reading.
+    fn feed(
+        &mut self,
+        stdin: &mut ChildStdin,
+        mut text: &[u8],
+        deadline: Instant,
+        wanted: impl Fn() -> bool,
+    ) -> bool {
+        let pipe = stdin.as_raw_fd();
+        // SAFETY: plain calls on a descriptor that `stdin` keeps open.
+        let ready = unsafe {
+            let flags = libc::fcntl(pipe, libc::F_GETFL);
+            flags >= 0 && libc::fcntl(pipe, libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0
+        };
+        if !ready {
+            return false;
+        }
+        while !text.is_empty() {
+            if !matches!(self.0.try_wait(), Ok(None)) || !wanted() || Instant::now() >= deadline {
+                return false;
+            }
+            let mut room = libc::pollfd {
+                fd: pipe,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: one valid pollfd, for the length of the call.
+            unsafe { libc::poll(&mut room, 1, POLL.as_millis() as libc::c_int) };
+            match stdin.write(text) {
+                Ok(written) => text = &text[written..],
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => return false,
+            }
+        }
+        true
     }
 
     /// Waits for the tool to exit. False when `within` stopped holding first.
@@ -179,27 +253,43 @@ impl Drop for Tool {
 }
 
 /// Reading the clipboard on its own thread: the owner of a selection can be
-/// slow, or gone.
-pub struct ClipboardJob(Receiver<Result<Contents, String>>);
+/// slow, or gone. Dropped before it is done, it ends the tool that runs and
+/// removes what that wrote, so quitting leaves nothing behind.
+pub struct ClipboardJob {
+    contents: Receiver<Result<Contents, String>>,
+    cancelled: Arc<AtomicBool>,
+}
 
 impl ClipboardJob {
-    pub fn start(images: bool, waker: Waker) -> io::Result<Self> {
-        let (tx, rx) = channel();
+    fn start(reader: Reader, images: bool, waker: Waker) -> io::Result<Self> {
+        let cancelled = reader.cancelled.clone();
+        let (tx, contents) = channel();
         thread::Builder::new()
             .name("clipboard".into())
             .spawn(move || {
-                let _ = tx.send(Reader::system().read(images));
+                let _ = tx.send(reader.read(images));
                 waker.ring();
             })?;
-        Ok(Self(rx))
+        Ok(Self {
+            contents,
+            cancelled,
+        })
     }
 
     pub fn poll(&self) -> Option<Result<Contents, String>> {
-        match self.0.try_recv() {
+        match self.contents.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err("The clipboard reader failed".into())),
         }
+    }
+}
+
+impl Drop for ClipboardJob {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        // The reader answers once its tool is gone, a poll interval from now.
+        let _ = self.contents.recv_timeout(FLUSH);
     }
 }
 
@@ -225,8 +315,17 @@ pub struct Desktop {
 impl Desktop {
     pub fn system() -> Self {
         Self {
-            native: copy_command().and_then(|command| Native::start(command, TIMEOUT).ok()),
+            native: copy_command().and_then(|command| Native::start(command, TIMEOUT, FLUSH).ok()),
         }
+    }
+
+    /// Reads the clipboard as the copies made so far leave it.
+    pub fn read(&self, images: bool, waker: Waker) -> io::Result<ClipboardJob> {
+        let reader = Reader {
+            after: self.native.as_ref().map(Native::sent),
+            ..Reader::system()
+        };
+        ClipboardJob::start(reader, images, waker)
     }
 }
 
@@ -241,60 +340,155 @@ impl Clipboard for Desktop {
 
 /// One worker writes the copies in order, so an old one never lands last.
 struct Native {
-    copies: Option<Sender<String>>,
-    done: Receiver<()>,
+    copies: Arc<Copies>,
+    flush: Duration,
+}
+
+#[derive(Default)]
+struct Copies {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Queue {
+    /// Only the newest copy matters: it replaces one not begun yet.
+    next: Option<String>,
+    /// How many copies were asked for, and how many of them are over with:
+    /// written, replaced by a newer one or given up.
+    sent: u64,
+    settled: u64,
+    /// No more copies come: the worker ends after the last one.
+    closing: bool,
+    /// Nobody waits for the last one either: its tool is ended.
+    abandoned: bool,
+    ended: bool,
+}
+
+impl Copies {
+    fn lock(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn work(&self, command: impl Fn() -> Command, timeout: Duration) {
+        while let Some((text, sent)) = self.next() {
+            let wanted = || !self.lock().abandoned;
+            write_native(command(), text.as_bytes(), timeout, wanted);
+            self.lock().settled = sent;
+            self.changed.notify_all();
+        }
+        self.lock().ended = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits for a copy to write, and says which it is; `None` once there will
+    /// be none.
+    fn next(&self) -> Option<(String, u64)> {
+        let idle = |queue: &mut Queue| queue.next.is_none() && !queue.closing;
+        let mut queue = self
+            .changed
+            .wait_while(self.lock(), idle)
+            .unwrap_or_else(PoisonError::into_inner);
+        let text = queue.next.take().filter(|_| !queue.abandoned)?;
+        Some((text, queue.sent))
+    }
+
+    fn wait_for_end<'a>(
+        &self,
+        queue: MutexGuard<'a, Queue>,
+        within: Duration,
+    ) -> MutexGuard<'a, Queue> {
+        self.changed
+            .wait_timeout_while(queue, within, |queue| !queue.ended)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
 }
 
 impl Native {
-    fn start(command: fn() -> Command, timeout: Duration) -> io::Result<Self> {
-        let (copies, queue) = channel::<String>();
-        let (tx, done) = channel::<()>();
-        thread::Builder::new().name("copy".into()).spawn(move || {
-            while let Ok(mut text) = queue.recv() {
-                // Only the newest of a backlog matters.
-                while let Ok(newer) = queue.try_recv() {
-                    text = newer;
-                }
-                write_native(command(), &text, timeout);
-            }
-            drop(tx);
-        })?;
-        Ok(Self {
-            copies: Some(copies),
-            done,
-        })
+    fn start(
+        command: impl Fn() -> Command + Send + 'static,
+        timeout: Duration,
+        flush: Duration,
+    ) -> io::Result<Self> {
+        let copies = Arc::<Copies>::default();
+        let worker = Arc::clone(&copies);
+        thread::Builder::new()
+            .name("copy".into())
+            .spawn(move || worker.work(command, timeout))?;
+        Ok(Self { copies, flush })
     }
 
     fn send(&self, text: &str) {
-        if let Some(copies) = &self.copies {
-            let _ = copies.send(text.to_owned());
+        let mut queue = self.copies.lock();
+        queue.next = Some(text.to_owned());
+        queue.sent += 1;
+        self.copies.changed.notify_all();
+    }
+
+    fn sent(&self) -> Sent {
+        Sent {
+            count: self.copies.lock().sent,
+            copies: Arc::clone(&self.copies),
         }
     }
 }
 
+/// The copies asked for up to some moment.
+struct Sent {
+    copies: Arc<Copies>,
+    count: u64,
+}
+
+impl Sent {
+    /// Waits until they are over with. False when `wanted` stopped holding or
+    /// the time was up first.
+    fn settle(&self, deadline: Instant, wanted: impl Fn() -> bool) -> bool {
+        let mut queue = self.copies.lock();
+        while queue.settled < self.count {
+            if !wanted() || Instant::now() >= deadline {
+                return false;
+            }
+            queue = self
+                .copies
+                .changed
+                .wait_timeout(queue, POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+}
+
 impl Drop for Native {
+    /// A copy just made still gets there; a tool that hangs is not left behind.
     fn drop(&mut self) {
-        // Leaving mid-write would hand the tool a truncated copy.
-        self.copies = None;
-        // Nothing is ever sent: the worker's end closes when it is done.
-        let _ = self.done.recv_timeout(FLUSH);
+        let mut queue = self.copies.lock();
+        queue.closing = true;
+        self.copies.changed.notify_all();
+        let mut queue = self.copies.wait_for_end(queue, self.flush);
+        if !queue.ended {
+            queue.abandoned = true;
+            drop(self.copies.wait_for_end(queue, self.flush));
+        }
     }
 }
 
 /// Failure is silent: the terminal was asked as well, and the toast only says
 /// that the copy was sent.
-fn write_native(mut command: Command, text: &str, timeout: Duration) {
+fn write_native(mut command: Command, text: &[u8], timeout: Duration, wanted: impl Fn() -> bool) {
     let deadline = Instant::now() + timeout;
     let Ok(mut tool) = Tool::spawn(command.stdin(Stdio::piped()).stdout(Stdio::null())) else {
         return;
     };
     let mut stdin = tool.0.stdin.take().expect("stdin is piped");
-    thread::scope(|scope| {
-        scope.spawn(move || stdin.write_all(text.as_bytes()));
-        let _ = tool.finish(deadline, || true);
-        // Kills a tool that hangs, which also ends the writer above.
+    if tool.feed(&mut stdin, text, deadline, &wanted) {
+        drop(stdin);
+        let _ = tool.finish(deadline, wanted);
+    } else {
+        // Before its input ends: it must not take a part for the whole copy.
         drop(tool);
-    });
+    }
 }
 
 /// Whether the desktop, and so its clipboard, is on another machine.
@@ -304,25 +498,54 @@ fn remote() -> bool {
         .any(|name| env::var_os(name).is_some())
 }
 
+/// Which of the Wayland tool `native` and `xclip` can reach the clipboard here.
+/// Without the Wayland one, X11 programs still share it through XWayland. When
+/// neither is installed, the one to install is named. `None` without a display.
+fn linux_tool(
+    native: &'static str,
+    set: impl Fn(&str) -> bool,
+    installed: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let x11 = set("DISPLAY");
+    if set("WAYLAND_DISPLAY") && (installed(native) || !x11 || !installed("xclip")) {
+        Some(native)
+    } else {
+        x11.then_some("xclip")
+    }
+}
+
+fn wayland(native: &'static str) -> Option<bool> {
+    let set = |name: &str| env::var_os(name).is_some_and(|value| !value.is_empty());
+    linux_tool(native, set, on_path).map(|tool| tool == native)
+}
+
+/// Whether running `name` would find a program.
+fn on_path(name: &str) -> bool {
+    env::var_os("PATH").is_some_and(|path| {
+        env::split_paths(&path).any(|directory| {
+            fs::metadata(directory.join(name))
+                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+        })
+    })
+}
+
 /// The tool that sets this machine's clipboard, if its user is here.
 fn copy_command() -> Option<fn() -> Command> {
     if remote() {
         None
     } else if cfg!(target_os = "macos") {
         Some(|| utf8("pbcopy", &[]))
-    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
+    } else if wayland("wl-copy")? {
         Some(|| utf8("wl-copy", &["--type", "text/plain;charset=utf-8"]))
-    } else if env::var_os("DISPLAY").is_some() {
-        Some(|| utf8("xclip", &["-selection", "clipboard", "-in"]))
     } else {
-        None
+        Some(|| utf8("xclip", &["-selection", "clipboard", "-in"]))
     }
 }
 
 fn text_command() -> Command {
     if cfg!(target_os = "macos") {
         utf8("pbpaste", &["-Prefer", "txt"])
-    } else if env::var_os("WAYLAND_DISPLAY").is_some() {
+    } else if wayland("wl-paste") == Some(true) {
         utf8("wl-paste", &["--no-newline", "--type", "text"])
     } else {
         utf8(
@@ -367,7 +590,7 @@ fn image_command(path: &Path) -> io::Result<Command> {
 
 #[cfg(not(target_os = "macos"))]
 fn image_command(path: &Path) -> io::Result<Command> {
-    let mut command = if env::var_os("WAYLAND_DISPLAY").is_some() {
+    let mut command = if wayland("wl-paste") == Some(true) {
         let mut command = Command::new("wl-paste");
         command.args(["--type", "image/png"]);
         command

@@ -192,13 +192,12 @@ with tempfile.TemporaryDirectory() as home:
         native = fake_clipboard.TEXT
         wait(child, lambda: native.exists() and native.read_bytes() == part, "the native copy of the drag")
         native.unlink()
-        child.sendcontrol("c")
-        wait(child, lambda: copies() == before + [part, part], "Ctrl+C copied the selection")
+        # Ctrl+V right behind it pastes that copy, however slow the write is.
+        child.send(b"\x03\x05\x16")
+        wait(child, lambda: text().count(part.decode()) == 2, "Ctrl+V pasted what Ctrl+C copied")
+        assert copies() == before + [part, part], "Ctrl+C did not send the copy to the terminal"
+        assert native.read_bytes() == part, "the native copy of Ctrl+C"
         assert full_row.decode() in text(), "Ctrl+C cleared the draft"
-        wait(child, lambda: native.exists() and native.read_bytes() == part, "the native copy of Ctrl+C")
-        # Ctrl+V pastes it from there.
-        child.send(b"\x05\x16")
-        wait(child, lambda: text().count(part.decode()) == 2, "Ctrl+V pasted the text")
         child.sendcontrol("c")
         wait(child, lambda: "Type a message" in text(), "exact-width draft cleared")
 

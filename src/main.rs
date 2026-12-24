@@ -828,6 +828,9 @@ fn run(
             app.catalog_status(result);
             redraw = true;
         }
+        if !app.reading_clipboard() {
+            clipboard_job = None;
+        }
         if let Some(result) = clipboard_job
             .as_ref()
             .and_then(clipboard::ClipboardJob::poll)
@@ -1069,7 +1072,7 @@ fn run(
         redraw = true;
         let effect = match effect {
             Some(Effect::PasteClipboard { images }) => {
-                match clipboard::ClipboardJob::start(images, waker.clone()) {
+                match desktop.read(images, waker.clone()) {
                     Ok(job) => clipboard_job = Some(job),
                     Err(error) => app.clipboard_failed(&error.to_string()),
                 }

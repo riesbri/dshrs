@@ -1,7 +1,7 @@
 //! Copy, cut and paste: what a held selection does with the next key, and
 //! where the system clipboard's contents land.
 
-use super::{App, Connection, Effect, Tone};
+use super::{App, Effect, Tone};
 use crate::{
     attachments::Image,
     composer::{Composer, Replaced, chord},
@@ -13,12 +13,15 @@ use std::ops::Range;
 
 /// Ctrl-V, while the system clipboard is read.
 pub(super) struct Pasting {
-    session: String,
-    resuming: bool,
+    /// Another session's prompt has taken the place of the one it was for.
+    left: bool,
     /// The Ctrl-P panel it was asked for in; the text goes nowhere else.
     panel: Option<u64>,
-    /// The selection it replaces, valid while the text has this revision.
-    over: Option<(Range<usize>, u64)>,
+    /// The selection it replaces, unless the text or the caret changed since:
+    /// see `Composer::position`.
+    over: Option<(Range<usize>, (u64, usize))>,
+    /// Enter was pressed meanwhile; Esc then gives the paste up.
+    holds_enter: bool,
 }
 
 impl App {
@@ -38,6 +41,7 @@ impl App {
         let selected = self.selection_text()?;
         self.copy_held = true;
         self.quit_armed = None;
+        self.clear_armed = None;
         if let Some(editor) = &mut self.paste_editor {
             editor.disarm();
         }
@@ -128,22 +132,52 @@ impl App {
 
     /// Ctrl-V: asks for the system clipboard; `over` is the selection to replace.
     pub(super) fn paste_key(&mut self, over: Option<Range<usize>>) -> Option<Effect> {
-        if self.pasting.is_some() {
+        if self.pasting.as_ref().is_some_and(|p| !p.left) {
             return None;
         }
         let panel = self
             .focused_paste_editor()
-            .map(|editor| (editor.serial, editor.revision()));
-        let revision = panel.map_or(self.draft.revision(), |(_, revision)| revision);
+            .map(|editor| (editor.serial, editor.position()));
+        let position = panel.map_or(self.draft.position(), |(_, position)| position);
         self.pasting = Some(Pasting {
             panel: panel.map(|(serial, _)| serial),
-            session: self.info.session.clone(),
-            resuming: self.connection == Connection::Resuming,
-            over: over.map(|range| (range, revision)),
+            left: false,
+            over: over.map(|range| (range, position)),
+            holds_enter: false,
         });
         Some(Effect::PasteClipboard {
             images: panel.is_none() && self.image_slots_left() > 0,
         })
+    }
+
+    /// Whether an answer from the clipboard is still wanted.
+    pub fn reading_clipboard(&self) -> bool {
+        self.pasting.is_some()
+    }
+
+    /// Enter while the prompt still waits for a paste: sending now would leave
+    /// it out, so nothing is sent.
+    pub(super) fn hold_for_paste(&mut self) -> bool {
+        let waiting = |p: &&mut Pasting| p.panel.is_none() && !p.left;
+        let Some(pasting) = self.pasting.as_mut().filter(waiting) else {
+            return false;
+        };
+        pasting.holds_enter = true;
+        self.notify(
+            "Still reading the clipboard · not sent · esc gives up the paste",
+            Tone::Warning,
+        );
+        true
+    }
+
+    /// Esc after a held Enter; false when there was none.
+    pub(super) fn give_up_paste(&mut self) -> bool {
+        if self.pasting.as_ref().is_none_or(|p| !p.holds_enter) {
+            return false;
+        }
+        self.pasting = None;
+        self.notify("Paste given up · enter sends the prompt", Tone::Info);
+        true
     }
 
     /// The clipboard had an image. It joins the message even if a dialog has
@@ -171,7 +205,8 @@ impl App {
             };
             let over = pasting
                 .over
-                .filter(|(_, revision)| *revision == editor.revision())
+                .filter(|(_, position)| *position == editor.position())
+                .filter(|_| editor.selected().is_none())
                 .map(|(range, _)| range);
             editor.paste(text, over);
             return;
@@ -183,11 +218,12 @@ impl App {
             );
             return;
         }
-        self.cancel_selection();
         let over = pasting
             .over
-            .filter(|(_, revision)| *revision == self.draft.revision())
+            .filter(|(_, position)| *position == self.draft.position())
+            .filter(|_| !self.composer_selection.active())
             .map(|(range, _)| range);
+        self.cancel_selection();
         self.paste_draft(text, over);
     }
 
@@ -197,13 +233,19 @@ impl App {
         }
     }
 
+    /// The prompt now belongs to another session: a paste still being read was
+    /// not meant for it.
+    pub(super) fn leave_pasting(&mut self) {
+        if let Some(pasting) = &mut self.pasting {
+            pasting.left = true;
+            pasting.holds_enter = false;
+        }
+    }
+
     /// Ends the wait for the clipboard; `None` if the session changed under it.
     fn take_pasting(&mut self) -> Option<Pasting> {
         let pasting = self.pasting.take()?;
-        // The first session starts under the draft that is already there.
-        // While a switch is under way the draft is already the other session's.
-        let switching = self.connection == Connection::Resuming && !pasting.resuming;
-        if pasting.session.is_empty() || (pasting.session == self.info.session && !switching) {
+        if !pasting.left {
             return Some(pasting);
         }
         self.notify("Not pasted: the session changed", Tone::Warning);
