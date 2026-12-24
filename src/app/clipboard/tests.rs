@@ -404,3 +404,44 @@ fn a_terminal_paste_with_only_carriage_returns_gets_line_feeds() {
     app.clipboard_text("a\rb");
     assert_eq!(app.draft.text(), "a\rb");
 }
+
+#[test]
+fn enter_waits_for_a_paste_that_is_still_being_read() {
+    let mut app = app();
+    app.draft.set("look at ");
+    control(&mut app, 'v');
+    let enter = |app: &mut App| press(app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(enter(&mut app), None);
+    assert!(toast(&app).contains("clipboard"), "{}", toast(&app));
+    app.clipboard_text("this");
+    assert_eq!(enter(&mut app), Some(Effect::Submit("look at this".into())));
+
+    // A read that fails, or that Esc gives up, releases it.
+    for give_up in [true, false] {
+        let mut app = self::app();
+        app.apply(Update::Bridge(true));
+        app.draft.set("look at ");
+        control(&mut app, 'v');
+        enter(&mut app);
+        if give_up {
+            press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+            assert!(!app.reading_clipboard());
+            app.clipboard_text("late");
+            assert_eq!(app.draft.text(), "look at ");
+        } else {
+            app.clipboard_failed("no answer");
+        }
+        assert_eq!(enter(&mut app), Some(Effect::Submit("look at".into())));
+    }
+
+    // Until Enter had to wait, Esc keeps its meaning.
+    let mut app = self::app();
+    app.apply(Update::Bridge(true));
+    app.apply(Update::Running(true));
+    control(&mut app, 'v');
+    assert_eq!(
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE),
+        Some(Effect::Interrupt)
+    );
+    assert!(app.reading_clipboard());
+}

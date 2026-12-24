@@ -9,7 +9,11 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{Receiver, Sender, TryRecvError, channel},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -17,7 +21,8 @@ use std::{
 const POLL: Duration = Duration::from_millis(20);
 /// A clipboard owner that never answers must not leave a job behind.
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// How long quitting waits for a copy that is still being written.
+/// How long quitting waits for a copy that is still being written, or for a
+/// read to end.
 const FLUSH: Duration = Duration::from_secs(1);
 /// Text the composer could not hold is not read to the end.
 const MAX_TEXT: u64 = composer::LIMIT as u64;
@@ -51,6 +56,8 @@ struct Reader {
     timeout: Duration,
     max_text: u64,
     max_image: u64,
+    /// Set when nobody waits for the answer any more: what runs is ended.
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Reader {
@@ -61,7 +68,12 @@ impl Reader {
             timeout: TIMEOUT,
             max_text: MAX_TEXT,
             max_image: MAX_IMAGE,
+            cancelled: Arc::default(),
         }
+    }
+
+    fn wanted(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
     }
 
     /// The image if there is one and `images` allows it, else the text.
@@ -93,7 +105,8 @@ impl Reader {
             // The text reader names the missing tool.
             Err(_) => return Ok(None),
         };
-        if !tool.finish(deadline, || size() <= self.max_image)? || size() > self.max_image {
+        let within = || self.wanted() && size() <= self.max_image;
+        if !tool.finish(deadline, within)? || size() > self.max_image {
             return Err("The clipboard image is too large".into());
         }
         // These tools report "no image" as an error, an empty file or both.
@@ -124,16 +137,19 @@ impl Reader {
             let read = stdout.take(limit + 1).read_to_end(&mut bytes);
             let _ = tx.send(read.map(|_| bytes));
         });
-        let bytes = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(error)) => return Err(format!("Could not read the clipboard: {error}")),
-            Err(_) => return Err(SILENT.into()),
+        let bytes = loop {
+            match rx.recv_timeout(POLL) {
+                Ok(Ok(bytes)) => break bytes,
+                Ok(Err(error)) => return Err(format!("Could not read the clipboard: {error}")),
+                Err(RecvTimeoutError::Timeout) if self.wanted() && Instant::now() < deadline => {}
+                Err(_) => return Err(SILENT.into()),
+            }
         };
         if bytes.len() as u64 > limit {
             return Err("The clipboard text exceeds the composer limit".into());
         }
         // An error here means "no text"; there is then no output either.
-        tool.finish(deadline, || true)?;
+        tool.finish(deadline, || self.wanted())?;
         String::from_utf8(bytes).map_err(|_| "The clipboard text is not UTF-8".into())
     }
 }
@@ -179,27 +195,47 @@ impl Drop for Tool {
 }
 
 /// Reading the clipboard on its own thread: the owner of a selection can be
-/// slow, or gone.
-pub struct ClipboardJob(Receiver<Result<Contents, String>>);
+/// slow, or gone. Dropped before it is done, it ends the tool that runs and
+/// removes what that wrote, so quitting leaves nothing behind.
+pub struct ClipboardJob {
+    contents: Receiver<Result<Contents, String>>,
+    cancelled: Arc<AtomicBool>,
+}
 
 impl ClipboardJob {
     pub fn start(images: bool, waker: Waker) -> io::Result<Self> {
-        let (tx, rx) = channel();
+        Self::read(Reader::system(), images, waker)
+    }
+
+    fn read(reader: Reader, images: bool, waker: Waker) -> io::Result<Self> {
+        let cancelled = reader.cancelled.clone();
+        let (tx, contents) = channel();
         thread::Builder::new()
             .name("clipboard".into())
             .spawn(move || {
-                let _ = tx.send(Reader::system().read(images));
+                let _ = tx.send(reader.read(images));
                 waker.ring();
             })?;
-        Ok(Self(rx))
+        Ok(Self {
+            contents,
+            cancelled,
+        })
     }
 
     pub fn poll(&self) -> Option<Result<Contents, String>> {
-        match self.0.try_recv() {
+        match self.contents.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err("The clipboard reader failed".into())),
         }
+    }
+}
+
+impl Drop for ClipboardJob {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        // The reader answers once its tool is gone, a poll interval from now.
+        let _ = self.contents.recv_timeout(FLUSH);
     }
 }
 

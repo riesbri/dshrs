@@ -19,6 +19,8 @@ pub(super) struct Pasting {
     panel: Option<u64>,
     /// The selection it replaces, valid while the text has this revision.
     over: Option<(Range<usize>, u64)>,
+    /// Enter was pressed meanwhile; Esc then gives the paste up.
+    holds_enter: bool,
 }
 
 impl App {
@@ -140,10 +142,40 @@ impl App {
             session: self.info.session.clone(),
             resuming: self.connection == Connection::Resuming,
             over: over.map(|range| (range, revision)),
+            holds_enter: false,
         });
         Some(Effect::PasteClipboard {
             images: panel.is_none() && self.image_slots_left() > 0,
         })
+    }
+
+    /// Whether an answer from the clipboard is still wanted.
+    pub fn reading_clipboard(&self) -> bool {
+        self.pasting.is_some()
+    }
+
+    /// Enter while the prompt still waits for a paste: sending now would leave
+    /// it out, so nothing is sent.
+    pub(super) fn hold_for_paste(&mut self) -> bool {
+        let Some(pasting) = self.pasting.as_mut().filter(|p| p.panel.is_none()) else {
+            return false;
+        };
+        pasting.holds_enter = true;
+        self.notify(
+            "Still reading the clipboard · not sent · esc gives up the paste",
+            Tone::Warning,
+        );
+        true
+    }
+
+    /// Esc after a held Enter; false when there was none.
+    pub(super) fn give_up_paste(&mut self) -> bool {
+        if self.pasting.as_ref().is_none_or(|p| !p.holds_enter) {
+            return false;
+        }
+        self.pasting = None;
+        self.notify("Paste given up · enter sends the prompt", Tone::Info);
+        true
     }
 
     /// The clipboard had an image. It joins the message even if a dialog has

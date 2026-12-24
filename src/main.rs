@@ -828,6 +828,9 @@ fn run(
             app.catalog_status(result);
             redraw = true;
         }
+        if !app.reading_clipboard() {
+            clipboard_job = None;
+        }
         if let Some(result) = clipboard_job
             .as_ref()
             .and_then(clipboard::ClipboardJob::poll)

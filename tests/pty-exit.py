@@ -14,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-import fake_clipboard  # noqa: F401
+import fake_clipboard
 import pexpect
 import pyte
 
@@ -133,6 +133,36 @@ def case_ctrl_c_twice(child, pump, text, wait, shows, frontend_pid):
     child.sendcontrol("c")
 
 
+def case_reading_clipboard(child, pump, text, wait, shows, frontend_pid):
+    # A clipboard owner that never answers: the tool asking it, and the
+    # directory for its picture, must not outlive the frontend.
+    scratch = Path(tempfile.gettempdir()).glob
+    note = fake_clipboard.TEXT.with_name("reading")
+    tools = {name: (fake_clipboard.BIN / name).read_text() for name in ("osascript", "wl-paste", "xclip")}
+    for name in tools:
+        (fake_clipboard.BIN / name).write_text(f'#!/bin/sh\necho $$ > "{note}"\nexec sleep 60\n')
+    try:
+        child.send("wait for it\x16")
+        wait(lambda _: note.exists() and note.read_text().strip(), "the clipboard tool")
+        tool = int(note.read_text())
+        assert list(scratch(f"dshrs-{frontend_pid}-*")), "no directory for the picture"
+        child.send("\r")
+        shows("Still reading the clipboard")
+        child.send("\x15\x04\x04")
+        started = time.time()
+        try:
+            while time.time() - started < 10:
+                pump()
+        except pexpect.EOF:
+            pass
+        assert time.time() - started < 3, "quitting waited for the clipboard"
+        assert subprocess.run(["ps", "-p", str(tool)], capture_output=True).returncode != 0, "tool left behind"
+        assert not list(scratch(f"dshrs-{frontend_pid}-*")), "directory left behind"
+    finally:
+        for name, script in tools.items():
+            (fake_clipboard.BIN / name).write_text(script)
+
+
 def case_signal(signum):
     def run(child, pump, text, wait, shows, frontend_pid):
         os.kill(child.pid, signum)
@@ -159,12 +189,13 @@ def main():
     run_case(binary, "exit-slash-exit", case_exit)
     run_case(binary, "exit-ctrl-d", case_ctrl_d)
     run_case(binary, "exit-ctrl-c-armed", case_ctrl_c_twice)
+    run_case(binary, "exit-reading-clipboard", case_reading_clipboard)
     run_case(binary, "exit-sigterm", case_signal(signal.SIGTERM))
     run_case(binary, "exit-sigint", case_signal(signal.SIGINT))
     run_case(binary, "exit-sighup", case_signal(signal.SIGHUP))
     run_case(binary, "exit-sdk-death", case_sdk_death)
     standalone_help_and_version(binary)
-    print("PASS: /quit, /exit, Ctrl-D, armed Ctrl-C (with disarm), "
+    print("PASS: /quit, /exit, Ctrl-D, armed Ctrl-C (with disarm), an unanswered Ctrl-V, "
           "SIGTERM/SIGINT/SIGHUP and SDK death all exit cleanly with "
           "terminal restoration, no accidental admission and a reaped SDK child; "
           "standalone --help/--version need no terminal, Harness or state")

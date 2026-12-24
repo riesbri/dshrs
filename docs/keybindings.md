@@ -12,7 +12,7 @@ Press `?` on an empty prompt for a short version.
 | `@` | Complete a file or directory: ↑/↓ choose, Tab or Enter inserts, Esc closes |
 | `/` | Complete a command or skill: Tab completes, Enter runs |
 | Ctrl+G | Edit the prompt in `$VISUAL`, `$EDITOR` or `vi` |
-| Ctrl+V | Attach the clipboard image, or paste its text (on Linux with `wl-paste` or `xclip`). Over SSH this is the remote machine's clipboard: paste text with your terminal's own key |
+| Ctrl+V | Attach the clipboard image, or paste its text (on Linux with `wl-paste` or `xclip`). Over SSH this is the remote machine's clipboard: paste text with your terminal's own key. Enter waits while the clipboard is being read; Esc after it gives up the paste |
 | Backspace on an empty prompt | Remove the last attachment |
 | Ctrl+P | [Edit the collapsed paste](#pasted-text) nearest the cursor. Without one, or while stepping through history with it, same as ↑ |
 | Ctrl+N | Same as ↓ |
@@ -47,12 +47,12 @@ Ctrl+P opens a collapsed paste in a panel. The [editing keys](#editing), the mou
 | Key | Action |
 | --- | --- |
 | Esc | Save and close. The paste stays collapsed; one undo in the prompt reverts the edit. An emptied paste is removed |
-| Ctrl+C | With nothing selected, close without saving. After changes it asks for a second press |
+| Ctrl+C | With nothing selected, close without saving. After changes it asks for a second press right after |
 | Enter / Tab | New line / tab |
 | PgUp / PgDn, Ctrl+Home / Ctrl+End | Move by page, or to the start or end |
 | Ctrl+G | Edit only this paste in your editor |
 
-Text with characters the prompt cannot show, such as terminal escapes, and text over 512 KiB is read-only there: use Ctrl+G.
+Text with characters the prompt cannot show, such as terminal escapes, and text over 512 KiB is read-only there: use Ctrl+G. Such text cannot be pasted or put back into the panel either.
 
 ## Session
 

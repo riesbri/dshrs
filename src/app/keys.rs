@@ -858,6 +858,7 @@ impl App {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         self.composer_selection.follow_caret();
         match key.code {
+            KeyCode::Esc if self.give_up_paste() => {}
             KeyCode::Esc
                 if let Some(active) = &self.signing_in
                     && !active.cancelling =>

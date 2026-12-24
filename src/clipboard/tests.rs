@@ -24,6 +24,7 @@ fn reader(image: fn(&Path) -> io::Result<Command>, text: fn() -> Command) -> Rea
         timeout: Duration::from_secs(10),
         max_text: 16,
         max_image: 16,
+        cancelled: Arc::default(),
     }
 }
 
@@ -166,4 +167,52 @@ fn a_terminal_is_copied_to_with_osc_52() {
     let mut out = Vec::new();
     out.copy("hello").unwrap();
     assert_eq!(out, b"\x1b]52;c;aGVsbG8=\x07");
+}
+
+#[test]
+fn a_read_nobody_waits_for_ends_with_its_tool_and_files() {
+    static NOTES: std::sync::OnceLock<Scratch> = std::sync::OnceLock::new();
+    fn note() -> PathBuf {
+        let notes = NOTES.get_or_init(|| Scratch::new().unwrap());
+        notes.path().join("note")
+    }
+    // Each tool says who it is and, for an image, where it writes.
+    const TOOL: &str = "echo $$ $2 > \"$1.part\"; mv \"$1.part\" \"$1\"; sleep 30; true";
+    fn slow_image(path: &Path) -> io::Result<Command> {
+        let mut command = sh(TOOL);
+        command.arg("sh").arg(note()).arg(path);
+        Ok(command)
+    }
+    fn slow_text() -> Command {
+        let mut command = sh(TOOL);
+        command.arg("sh").arg(note());
+        command
+    }
+    for images in [true, false] {
+        let job =
+            ClipboardJob::read(reader(slow_image, slow_text), images, Waker::detached()).unwrap();
+        let started = Instant::now();
+        let said = loop {
+            if let Ok(said) = fs::read_to_string(note()) {
+                break said;
+            }
+            assert!(started.elapsed() < Duration::from_secs(8));
+            thread::sleep(POLL);
+        };
+        fs::remove_file(note()).unwrap();
+        let mut said = said.split_whitespace();
+        let id: libc::pid_t = said.next().unwrap().parse().unwrap();
+        let written = said.next().map(PathBuf::from);
+        assert_eq!(written.is_some(), images);
+
+        let left = Instant::now();
+        drop(job);
+        assert!(left.elapsed() < FLUSH, "quitting stays prompt");
+        // SAFETY: signal 0 only asks whether the process exists.
+        assert_eq!(unsafe { libc::kill(id, 0) }, -1, "the tool is gone");
+        if let Some(written) = written {
+            assert!(!written.parent().unwrap().exists());
+        }
+    }
+    let _ = fs::remove_dir_all(note().parent().unwrap());
 }

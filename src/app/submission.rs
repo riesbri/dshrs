@@ -507,6 +507,9 @@ impl App {
     }
 
     pub(super) fn submit(&mut self) -> Option<Effect> {
+        if self.hold_for_paste() {
+            return None;
+        }
         if self.cwd_pending {
             self.notify("Wait for /cd to finish · draft kept", Tone::Warning);
             return None;
