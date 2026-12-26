@@ -196,6 +196,12 @@ const WORK_CONVERSATION_READ_MS = 12_000
 // in the middle of a step.
 const WORK_ATTEMPT_CHARS = 256 * 1024
 const WORK_OTHER_SUBAGENTS = 50
+// Finished workflows and jobs listed, newest first.
+const WORK_FINISHED = 20
+// A workflow's agents in a snapshot: every active one, and the newest finished.
+const WORK_SETTLED_MEMBERS = 50
+// Of a subagent's task and of its last reply.
+const WORK_RESULT_CHARS = 2048
 const OPENED_SESSION_LIMIT = 1024
 // Naming a finished child's model reads its whole log.
 const MAX_REPLAYED_CHILDREN = 20
@@ -660,11 +666,12 @@ class JobOutputObservation {
       this.dispose()
       return
     }
-    if (view === undefined || view === null
-      || (view.status !== 'running' && view.status !== 'stopping')) {
+    if (view === undefined || view === null) {
       this.dispose()
       return
     }
+    // A finished job still has the end of its output.
+    this.wantFinal = view.status !== 'running' && view.status !== 'stopping'
     this.updateTotal(view)
     this.pull()
     if (this.chunks.length > 0 || this.unattachedGap || this.wantFinal) this.schedule()
@@ -917,6 +924,17 @@ class JobOutputObservation {
   }
 }
 
+/**
+ * A message as its author wrote it: Harness puts who sent it, and how a task's
+ * answer is delivered, in blocks of their own for the model.
+ */
+function writtenContent({ source, content }) {
+  if (source?.kind !== 'agent-message' || !Array.isArray(content)) return content
+  const text = block => block?.type === 'text' ? String(block.text) : ''
+  return content.filter((block, index) => !(index === 0 && /^Agent \S+ sent a message: $/.test(text(block)))
+    && !(index > 0 && index === content.length - 1 && text(block).startsWith('Your final answer is delivered automatically')))
+}
+
 /** What `/work` shows of one conversation event; `undefined` for the rest. */
 function conversationEvent(event) {
   const { type, seq } = event ?? {}
@@ -925,7 +943,7 @@ function conversationEvent(event) {
     case 'user/message':
       // Context Harness injects is not part of what the subagent was told.
       return ['user', 'agent-message'].includes(data.source?.kind) && event.surfaceOp?.op !== 'replace'
-        ? { type, seq, data: { content: data.content } } : undefined
+        ? { type, seq, data: { ...data.id === undefined ? {} : { id: data.id }, content: writtenContent(data) } } : undefined
     case 'assistant/message': {
       const content = Array.isArray(data.message?.content) ? data.message.content : []
       return { type, seq, data: { message: { content: content
@@ -1007,7 +1025,7 @@ function shortConversationEvent(event) {
   // The rest is for ids, names and the notes.
   const budget = WORK_CONVERSATION_EVENT_BYTES - 8 * 1024
   let short = {}
-  if (type === 'user/message') short = { content: endOfContent(data.content, budget) }
+  if (type === 'user/message') short = { ...data, content: endOfContent(data.content, budget) }
   if (type === 'assistant/message') short = { message: { content: endOfContent(data.message.content, budget) } }
   if (type === 'tool/call') short = { ...data, arguments: shortArguments(data.arguments, budget) }
   if (type === 'tool/result') {
@@ -1077,6 +1095,26 @@ const WATCHING_PROMPT = [
 ].join('\n')
 
 const WORK_FLOW_STATES = new Set(['completed', 'cancelled', 'error'])
+/** How a subagent's run ended, by Harness's stop reason; a failure otherwise. */
+const WORK_OUTCOMES = { completed: 'completed', aborted: 'stopped' }
+
+const textBlocks = content => typeof content === 'string' ? content
+  : (Array.isArray(content) ? content : []).filter(block => block?.type === 'text').map(block => String(block.text ?? '')).join('\n')
+
+/** What a live subagent was told first, without what it copied from its parent. */
+function taskOf(child) {
+  const session = child?.session
+  if (typeof session?.eventAt !== 'function' || !Number.isSafeInteger(session.seq)) return undefined
+  const from = Number.isSafeInteger(session.inheritedEventCount) ? session.inheritedEventCount : 0
+  try {
+    for (let seq = from; seq < Math.min(session.seq, from + 64); seq += 1) {
+      const event = session.eventAt(seq)
+      const text = event?.type === 'user/message' ? textBlocks(conversationEvent(event)?.data.content).trim() : ''
+      if (text !== '') return workText(text, '', WORK_RESULT_CHARS)
+    }
+  } catch {}
+  return undefined
+}
 
 /** Folds the watched session's durable workflow records and live enrichment. */
 class WorkTracker {
@@ -1099,6 +1137,12 @@ class WorkTracker {
     this.epochs = new Map()
     this.discovered = new Map()
     this.runs = new Map()
+    /** Workflows that ended here, newest first. */
+    this.endedRuns = []
+    /** How each child's last run here ended, by its session id. */
+    this.outcomes = new Map()
+    /** A workflow whose background job Harness may be about to register. */
+    this.startingRun = undefined
     this.observers = new Map()
     this.jobObservation = undefined
     this.disposers = []
@@ -1150,6 +1194,7 @@ class WorkTracker {
     this.on('subagent/end', info => this.handleEnd(info))
     this.on('session/event', (session, event) => this.handleRootEvent(session, event))
     this.on('session/event', (session, event) => this.handleConversationEvent(session, event))
+    this.on('session/event', (session, event) => this.noteTask(session, event))
     this.on('agent/created', payload => this.handleAgentCreated(payload))
     this.on('agent/disposed', payload => this.handleAgentDisposed(payload))
     const jobs = this.service('jobs')
@@ -1159,6 +1204,9 @@ class WorkTracker {
           if (this.disposed || event === undefined) return
           switch (event.type) {
             case 'registered':
+              this.claimJob(event.job)
+              this.invalidateRoster()
+              break
             case 'stopping':
             case 'settled':
             case 'removed':
@@ -1207,6 +1255,10 @@ class WorkTracker {
           members: new Map(),
           state: 'running',
         })
+        this.startingRun = runId
+        queueMicrotask(() => {
+          if (this.startingRun === runId) this.startingRun = undefined
+        })
         this.invalidateRoster()
         return
       }
@@ -1235,7 +1287,12 @@ class WorkTracker {
       }
       case 'tool-workflow/run-end': {
         const runId = String(data.runId ?? '')
-        if (!this.runs.delete(runId)) return
+        const run = this.runs.get(runId)
+        if (run === undefined) return
+        this.runs.delete(runId)
+        run.state = WORK_FLOW_STATES.has(data.stopReason) ? data.stopReason : 'error'
+        run.endedAt = Number.isFinite(event.time) ? event.time : Date.now()
+        this.endedRuns = [run, ...this.endedRuns].slice(0, WORK_FINISHED)
         this.invalidateRoster()
         return
       }
@@ -1245,6 +1302,17 @@ class WorkTracker {
       default:
         return
     }
+  }
+
+  /**
+   * A background workflow is also a job, which is what can cancel it. Harness
+   * registers that job in the same synchronous step that records the run.
+   */
+  claimJob(job) {
+    const run = this.runs.get(this.startingRun)
+    if (run === undefined || job?.kind !== 'workflow') return
+    run.jobId = String(job.id)
+    this.startingRun = undefined
   }
 
   enrichWorkflow(info, kind, payload) {
@@ -1293,17 +1361,40 @@ class WorkTracker {
     // Overlapping epochs for one durable child are not a supported Harness
     // state; each open epoch keeps its own observer so no row borrows another
     // epoch's activity. Both observers dispose with their epoch.
+    // A finished subagent that goes on still has the task it was given first.
+    epoch.task = this.outcomes.get(epoch.id)?.task
     this.epochs.set(runId, epoch)
+    this.outcomes.delete(epoch.id)
     this.attachObserver(epoch)
     this.refreshDiscovery()
     this.noteChange({ roster: true, activity: this.observers.has(runId) })
+  }
+
+  /** Keeps what a subagent was told first: Harness unloads it when it ends. */
+  noteTask(session, event) {
+    if (event?.type !== 'user/message') return
+    const epoch = this.firstEpochForChild(String(session?.id))
+    if (epoch !== undefined) epoch.task ??= taskOf({ session })
   }
 
   handleEnd(info) {
     if (info === undefined) return
     if (info.parentSessionId !== undefined && String(info.parentSessionId) !== this.sessionId) return
     const runId = String(info.runId ?? '')
-    if (runId === '' || !this.epochs.has(runId)) return
+    const epoch = this.epochs.get(runId)
+    if (epoch === undefined) return
+    const { task } = epoch
+    const result = textBlocks(info.lastAssistantMessage).trim()
+    this.outcomes.delete(epoch.id)
+    this.outcomes.set(epoch.id, {
+      runId,
+      outcome: WORK_OUTCOMES[info.stopReason] ?? 'failed',
+      startedAt: epoch.startedAt,
+      endedAt: Date.now(),
+      ...task === undefined ? {} : { task },
+      ...result === '' ? {} : { result: workText(result, '', WORK_RESULT_CHARS) },
+    })
+    if (this.outcomes.size > WORK_OTHER_SUBAGENTS) this.outcomes.delete(this.outcomes.keys().next().value)
     this.detachObserver(runId)
     this.epochs.delete(runId)
     // Drop any discovery facts for an id that no longer has an open epoch.
@@ -1339,6 +1430,8 @@ class WorkTracker {
     this.others = []
     this.epochs.clear()
     this.runs.clear()
+    this.endedRuns = []
+    this.outcomes.clear()
     this.discovered.clear()
     this.discoveryOwed = false
     this.revision += 1
@@ -1485,6 +1578,8 @@ class WorkTracker {
         return {
           id: entry.id,
           ...label === undefined ? {} : { label: workText(label) },
+          ...typeof entry.parentId === 'string' ? { parentId: entry.parentId } : {},
+          ...entry.mode === undefined ? {} : { mode: entry.mode },
           depth: Number.isSafeInteger(entry.depth) ? entry.depth : 1,
           running: entry.activity === 'running',
         }
@@ -1607,6 +1702,7 @@ class WorkTracker {
       workflows: this.service('workflowEngine') !== undefined,
       interrupt: subagents,
       jobStop: jobs,
+      message: typeof this.service('subagents')?.prompt === 'function',
       conversations: subagents && this.service('sessionQuery') !== undefined,
       schedules: this.service('schedule') !== undefined,
     }
@@ -1672,7 +1768,7 @@ class WorkTracker {
     }
   }
 
-  activeJobViews() {
+  jobViews() {
     const jobs = this.service('jobs')
     if (jobs === undefined || typeof jobs.list !== 'function') return []
     let views
@@ -1682,8 +1778,19 @@ class WorkTracker {
       return []
     }
     if (!Array.isArray(views)) return []
-    return views.filter(view => view !== undefined && view !== null
-      && (view.status === 'running' || view.status === 'stopping'))
+    // A workflow's own job is shown as that workflow.
+    const claimed = new Set([...this.runs.values(), ...this.endedRuns].map(run => run.jobId))
+    return views.filter(view => view !== undefined && view !== null && !claimed.has(String(view.id)))
+  }
+
+  activeJobViews() {
+    return this.jobViews().filter(view => view.status === 'running' || view.status === 'stopping')
+  }
+
+  finishedJobViews() {
+    return this.jobViews().filter(view => ['completed', 'killed', 'failed'].includes(view.status))
+      .sort((left, right) => (right.finishedAt ?? 0) - (left.finishedAt ?? 0))
+      .slice(0, WORK_FINISHED)
   }
 
   jobView(jobId) {
@@ -1691,8 +1798,7 @@ class WorkTracker {
     if (jobs === undefined || typeof jobs.get !== 'function') return undefined
     try {
       const view = jobs.get(jobId, this.sessionId)
-      if (view === undefined || view === null) return undefined
-      return view.status === 'running' || view.status === 'stopping' ? view : undefined
+      return view ?? undefined
     } catch {
       return undefined
     }
@@ -1814,7 +1920,8 @@ class WorkTracker {
     }
   }
 
-  subagentItem(epoch, detail) {
+  /** `cost` adds tokens and active time, `detail` also what only its own panel shows. */
+  subagentItem(epoch, detail, cost = detail) {
     const discovered = this.discovered.get(epoch.id) ?? {}
     const reading = this.observers.get(epoch.runId)?.reading()
     const item = {
@@ -1823,7 +1930,9 @@ class WorkTracker {
       backend: epoch.provider,
       local: epoch.local,
       startedAt: epoch.startedAt,
-      busy: reading?.busy === true,
+      // Harness publishes nothing of what an external agent does; its open
+      // run is all there is to say that it works.
+      busy: !epoch.local || reading?.busy === true,
       interruptible: discovered.mode === 'continuable' || discovered.mode === 'external',
       ...discovered.label === undefined ? {} : { label: discovered.label },
       ...discovered.mode === undefined ? {} : { mode: discovered.mode },
@@ -1836,17 +1945,19 @@ class WorkTracker {
         },
       },
     }
-    if (!detail) return item
     const child = epoch.local ? this.liveChild(epoch.id) : undefined
-    if (child !== undefined) {
-      const route = routeOf(child)
-      if (route !== undefined) item.route = route
+    if (cost && child !== undefined) {
       const projected = this.projectionSnapshot(child)
       const timing = this.timingOf(projected)
       if (timing !== undefined) item.timing = timing
       const tokens = this.tokensOf(child, projected)
       if (tokens !== undefined) item.tokens = tokens
     }
+    if (!detail) return item
+    const route = child === undefined ? undefined : routeOf(child)
+    if (route !== undefined) item.route = route
+    epoch.task ??= taskOf(child)
+    if (epoch.task !== undefined) item.task = epoch.task
     if (reading?.outputTail !== undefined) item.outputTail = reading.outputTail
     if (reading?.status !== undefined) item.agentStatus = reading.status
     const membership = this.membershipOf(epoch.id, epoch.runId)
@@ -1928,7 +2039,7 @@ class WorkTracker {
       if (member.outcome !== undefined) continue
       active += 1
       const child = this.firstEpochForChild(member.childId)
-      if (child !== undefined && this.observers.get(child.runId)?.reading()?.busy === true) {
+      if (child !== undefined && (!child.local || this.observers.get(child.runId)?.reading()?.busy === true)) {
         executing += 1
       }
     }
@@ -1937,6 +2048,8 @@ class WorkTracker {
       label: run.name,
       startedAt: run.startedAt,
       state: run.state,
+      ...run.endedAt === undefined ? {} : { endedAt: run.endedAt },
+      stoppable: run.state === 'running' && run.jobId !== undefined,
       membersStarted: run.members.size,
       membersActive: active,
       membersExecuting: executing,
@@ -1946,9 +2059,11 @@ class WorkTracker {
     }
   }
 
-  workflowDetail(run) {
-    const members = [...run.members.values()]
-      .sort((left, right) => left.seq - right.seq)
+  /** A workflow with its agents; `detail` adds what each of them costs to read. */
+  workflowDetail(run, detail, cost = detail) {
+    const all = [...run.members.values()].sort((left, right) => left.seq - right.seq)
+    const settled = all.filter(member => member.outcome !== undefined).slice(-WORK_SETTLED_MEMBERS)
+    const members = (detail ? all : all.filter(member => member.outcome === undefined || settled.includes(member)))
       .map(member => {
         const child = member.outcome === undefined ? this.firstEpochForChild(member.childId) : undefined
         return {
@@ -1957,7 +2072,7 @@ class WorkTracker {
           childId: member.childId,
           ...member.phase === undefined ? {} : { phase: member.phase },
           ...member.outcome === undefined ? {} : { outcome: member.outcome },
-          ...child === undefined ? {} : { subagent: this.subagentItem(child, true) },
+          ...child === undefined ? {} : { subagent: this.subagentItem(child, detail, cost) },
         }
       })
     return {
@@ -1974,13 +2089,16 @@ class WorkTracker {
       label: typeof view.label === 'string' && view.label !== '' ? workText(view.label) : 'job',
       state: view.status,
       startedAt: finiteNumber(view.startedAt) ?? 0,
+      ...finiteNumber(view.finishedAt) === undefined ? {} : { endedAt: view.finishedAt },
+      ...finiteNumber(view.exitCode) === undefined ? {} : { exitCode: view.exitCode },
       ...view.progress === undefined ? {} : { progress: workText(view.progress) },
       ...view.detail === undefined ? {} : { detail: workText(view.detail) },
       ownership: view.owner === this.sessionId ? 'this-session' : 'unowned',
     }
   }
 
-  snapshot(since) {
+  /** `costs` adds each running subagent's tokens, which Harness has to fold. */
+  snapshot(since, costs = false) {
     const base = {
       sessionId: this.sessionId,
       revision: this.revision,
@@ -1988,23 +2106,44 @@ class WorkTracker {
       ...this.statusPayload(),
     }
     if (since !== undefined && since === this.revision) return { ...base, unchanged: true }
+    const finishedJobs = this.finishedJobViews()
     return {
       ...base,
-      workflows: [...this.runs.values()].map(run => this.workflowRoster(run)),
-      subagents: this.looseEpochs().map(epoch => this.subagentItem(epoch, false)),
+      ...this.slots(),
+      workflows: [...this.runs.values()].map(run => this.workflowDetail(run, false, costs)),
+      subagents: this.looseEpochs().map(epoch => this.subagentItem(epoch, false, costs)),
       jobs: this.activeJobViews().map(view => this.jobRoster(view)),
+      ...this.endedRuns.length === 0 ? {} : { endedWorkflows: this.endedRuns.map(run => this.workflowDetail(run, false)) },
+      ...finishedJobs.length === 0 ? {} : { finishedJobs: finishedJobs.map(view => this.jobRoster(view)) },
       ...this.schedules.length === 0 ? {} : { schedules: this.schedules },
-      ...this.others.length === 0 ? {} : { others: this.others },
+      ...this.others.length === 0 ? {} : {
+        others: this.others.map(other => {
+          const run = [...this.runs.values(), ...this.endedRuns]
+            .find(run => [...run.members.values()].some(member => member.childId === other.id))
+          return { ...other, ...run === undefined ? {} : { workflowId: run.runId }, ...this.outcomes.get(other.id) }
+        }),
+      },
+    }
+  }
+
+  /** How many subagents of this session run, and how many may at once. */
+  slots() {
+    const root = this.rootAgent()
+    try {
+      const { running, limit } = this.service('subagents').capacityOf(root)
+      return { slots: { running, limit } }
+    } catch {
+      return {}
     }
   }
 
   detail(kind, id) {
     const base = { sessionId: this.sessionId, kind, id }
     if (kind === 'workflow') {
-      const run = this.runs.get(id)
+      const run = this.runs.get(id) ?? this.endedRuns.find(ended => ended.runId === id)
       return run === undefined
         ? { ...base, found: false }
-        : { ...base, found: true, item: this.workflowDetail(run) }
+        : { ...base, found: true, item: this.workflowDetail(run, true) }
     }
     if (kind === 'subagent') {
       const epoch = this.epochs.get(id)
@@ -2047,6 +2186,53 @@ class WorkTracker {
     } catch (error) {
       return result('failed', workText(`Could not stop the subagent: ${String(error?.message ?? error)}`))
     }
+  }
+
+  /**
+   * Sends the user's message to a subagent of this session. A running one
+   * reads it at its next step (`steer`) or in its next turn (`queue`); a
+   * finished one is started again. The signal bounds the wait until Harness
+   * accepts it: after an abort it was not delivered.
+   */
+  async message(childId, text, delivery) {
+    const result = (status, message, more = {}) => ({ sessionId: this.sessionId, childId, status, message, ...more })
+    const subagents = this.service('subagents')
+    if (typeof subagents?.prompt !== 'function' || typeof subagents.listDescendants !== 'function') {
+      return result('unsupported', 'Subagents are not installed in this profile.')
+    }
+    const signal = AbortSignal.timeout(WORK_CONVERSATION_READ_MS)
+    try {
+      const entry = (await subagents.listDescendants(this.sessionId, signal)).find(entry => entry.id === childId)
+      if (entry === undefined || entry.kind === 'diagnostic') {
+        return result('unsupported', 'That subagent does not belong to this session.')
+      }
+      if (entry.mode !== 'continuable') {
+        return result('unsupported', entry.mode === 'external'
+          ? 'This subagent runs outside Harness and takes no messages.' : 'This subagent takes no messages: it does one task.')
+      }
+      const { messageId } = await subagents.prompt({
+        requestId: randomUUID(), childSessionId: childId, delivery, content: [{ type: 'text', text }],
+      }, signal)
+      return result('requested', 'Sent.', { messageId: String(messageId) })
+    } catch (error) {
+      const reason = {
+        'subagent/not-resumable': 'Harness cannot continue this subagent.',
+        'subagent/delivery-unavailable': 'As many subagents run as may at once. Try again when one has finished.',
+      }[error?.code] ?? `Not sent: ${String(error?.message ?? error)}`
+      return result('failed', workText(reason))
+    }
+  }
+
+  /** Cancels a workflow that runs in the background, through its job. */
+  stopWorkflow(runId) {
+    const result = (status, message) => ({ sessionId: this.sessionId, runId, status, message })
+    const run = this.runs.get(runId)
+    if (run === undefined) return result('requested', 'That workflow has already finished.')
+    if (run.jobId === undefined) {
+      return result('unsupported', 'The main agent waits for this workflow. Interrupt the main agent to stop it.')
+    }
+    const { status, message } = this.stopJob(run.jobId)
+    return result(status, message)
   }
 
   stopJob(jobId) {
@@ -4748,7 +4934,7 @@ export function apply(ctx, config) {
       case 'work/snapshot': {
         const work = watchedWork(params)
         if (params.since !== undefined) requireInteger('since', params.since, 0)
-        return work.snapshot(params.since)
+        return work.snapshot(params.since, params.costs === true)
       }
       case 'work/detail': {
         const work = watchedWork(params)
@@ -4772,6 +4958,15 @@ export function apply(ctx, config) {
       case 'work/interrupt': {
         const work = watchedWork(params)
         return work.interrupt(requireString('runId', params.runId))
+      }
+      case 'work/message': {
+        const work = watchedWork(params)
+        if (!['steer', 'queue'].includes(params.delivery)) throw new Error("delivery must be 'steer' or 'queue'")
+        return work.message(requireString('childId', params.childId), requireString('text', params.text), params.delivery)
+      }
+      case 'work/stop-workflow': {
+        const work = watchedWork(params)
+        return work.stopWorkflow(requireString('runId', params.runId))
       }
       case 'work/stop-job': {
         const work = watchedWork(params)
