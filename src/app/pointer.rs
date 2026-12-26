@@ -36,6 +36,10 @@ impl WordClick {
 impl App {
     /// Handles one mouse report. `None` when nothing on screen can change.
     pub fn mouse_event(&mut self, mouse: MouseEvent, at: Instant) -> Option<Option<Effect>> {
+        self.on_page(|app| app.page_mouse_event(mouse, at))
+    }
+
+    fn page_mouse_event(&mut self, mouse: MouseEvent, at: Instant) -> Option<Option<Effect>> {
         let (x, y) = (mouse.column, mouse.row);
         let wheel = match mouse.kind {
             MouseEventKind::ScrollUp => Some(false),
@@ -155,6 +159,12 @@ impl App {
                     return self.interaction_step(step);
                 }
                 let confirm = match &mut self.modal {
+                    Some(Modal::Work(ui)) => {
+                        let again = ui.select_row(index, &self.work, now);
+                        let calls = ui.take_calls();
+                        self.queue_work_calls(calls);
+                        again
+                    }
                     Some(modal) => modal.select_row(index),
                     None => {
                         self.popup = index;
@@ -217,7 +227,10 @@ impl App {
     /// Wheel scrolling while the Work dashboard owns the screen.
     pub fn work_wheel(&mut self, down: bool) -> bool {
         if let Some(Modal::Work(ui)) = &mut self.modal {
-            ui.wheel(down)
+            let scrolled = ui.wheel(down, &self.work, Instant::now());
+            let calls = ui.take_calls();
+            self.queue_work_calls(calls);
+            scrolled
         } else {
             false
         }
@@ -322,13 +335,17 @@ impl App {
         self.paste_editor
             .as_ref()
             .and_then(|editor| editor.deadline())
-            .or(self.composer_selection.deadline())
-            .or(self.selection.deadline())
+            .or(self.shown_selections().0.deadline())
+            .or(self.shown_selections().1.deadline())
     }
 
     /// Advance an auto-scroll at the pointer's edge. Returns true when the
     /// viewport moved and the next frame must be drawn.
     pub fn selection_tick(&mut self, now: Instant) -> bool {
+        self.on_page(|app| app.page_selection_tick(now))
+    }
+
+    fn page_selection_tick(&mut self, now: Instant) -> bool {
         if let Some(selection) = self.panel_drag() {
             return selection.tick(now);
         }

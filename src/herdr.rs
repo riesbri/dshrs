@@ -118,7 +118,7 @@ pub(crate) fn status(app: &App) -> Status {
     if app.connection != Connection::Ready
         || app.busy()
         || app.live.is_some()
-        || app.work_summary.counts.is_running()
+        || app.work.summary.counts.is_running()
     {
         return Status::working();
     }

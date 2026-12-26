@@ -1,5 +1,5 @@
 use crate::{
-    app::{Accept, App, Connection, PendingSteerState, Suggestion, Tone, Verb},
+    app::{Accept, AgentView, App, Connection, PendingSteerState, Suggestion, Tone, Verb},
     chrome_selection::{Chrome, Target},
     display::{self, safe_text},
     mouse::Chip,
@@ -10,7 +10,7 @@ use crate::{
     transcript::truncate,
     transport::ModelChange,
     viewport::Geometry,
-    work::model::WorkCounts,
+    work::{conversation::Status, model::WorkCounts},
 };
 use ratatui::{
     Frame,
@@ -100,22 +100,26 @@ fn pulse_phase(app: &App, now: Instant) -> Option<(bool, Instant)> {
     let step_ms = theme::get().pulse_ms()?;
     if app.modal.is_some()
         || app.connection != Connection::Ready
-        || !app.running
         || !app.interactions.is_empty()
         || app.replaying()
         || app.sign_in_status().is_some()
-        || app.working_verb().is_none()
     {
         return None;
     }
-    let (step, next) = phase_step(app.started?, now, step_ms);
+    let started = match app.agent_view() {
+        Some(view) => (*view.status() == Status::Running).then_some(view.since),
+        None => app
+            .started
+            .filter(|_| app.running && app.working_verb().is_some()),
+    };
+    let (step, next) = phase_step(started?, now, step_ms);
     Some((step.is_multiple_of(2), next?))
 }
 
 /// Draws the screen and samples its animations at the same monotonic `now`.
 pub(crate) fn render_at(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFrames {
     crate::mouse::begin();
-    let activity = render_screen(app, frame, now);
+    let activity = app.on_page(|app| render_screen(app, frame, now));
     app.mouse.present(crate::mouse::take(), frame.buffer_mut());
     activity
 }
@@ -289,6 +293,7 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
     // Decoration only: never a row in scroll, search, selection or copy.
     if app.whale_enabled
         && app.fresh_session()
+        && !app.viewing()
         && app.modal.is_none()
         && app.find.is_none()
         && suggestions.is_empty()
@@ -310,7 +315,7 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
         prompt_state,
         suggestions.is_empty(),
     );
-    if let Some(next) = app.agent_list.render(frame, agents_area, now)
+    if let Some(next) = app.agent_list.render(frame, agents_area, &app.work, now)
         && app.modal.is_none()
     {
         activity_frames.at(next);
@@ -393,8 +398,10 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
             if let Some(editor) = &mut app.paste_editor {
                 editor.render(frame);
             }
+        } else if let crate::modal::Modal::Work(work) = modal {
+            work.render(frame, &app.work, now);
         } else if !matches!(modal, crate::modal::Modal::Inspection(_)) {
-            modal.render_at(frame, history, &app.history, now);
+            modal.render_at(frame, history, &app.history);
         }
         if matches!(modal, crate::modal::Modal::Work(_)) {
             return ActivityFrames::default();
@@ -802,6 +809,11 @@ fn stop_key(app: &App) -> &'static str {
 fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Option<ActivityFrames> {
     let t = theme::get();
     let area = area.rows().next_back().filter(|area| area.width > 0)?;
+    if app.connection == Connection::Ready
+        && let Some(view) = app.agent_view()
+    {
+        return Some(agent_activity(app, view, frame, area, now));
+    }
     let elapsed = app
         .started
         .map(|at| now.saturating_duration_since(at))
@@ -951,6 +963,85 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
     Some(frames)
+}
+
+/// The status line with a subagent on screen: what it is doing, and the way
+/// back. The main agent keeps its row in the list below.
+fn agent_activity(
+    app: &App,
+    view: &AgentView,
+    frame: &mut Frame,
+    area: Rect,
+    now: Instant,
+) -> ActivityFrames {
+    let t = theme::get();
+    let mut frames = ActivityFrames::default();
+    let mut spans = vec![Span::raw(" ")];
+    let mut parts = Vec::new();
+    match view.status() {
+        Status::Reading => spans.push(Span::styled("Reading the conversation…", t.muted())),
+        Status::Failed(reason) => spans.push(Span::styled(
+            format!(
+                "Could not show the conversation: {}",
+                display::single_line(reason)
+            ),
+            t.fg(t.bad),
+        )),
+        Status::Idle => spans.push(Span::styled("Finished", t.subdued())),
+        Status::Running => {
+            let run = app.work.run_of(&view.target().child_id);
+            let doing = run
+                .and_then(|run| run.activity.as_ref())
+                .map_or("Working".into(), |activity| activity.line());
+            let animated = now.saturating_duration_since(view.since).as_millis();
+            if let Some(step) = t.shimmer_step_ms() {
+                frames.next = phase_step(view.since, now, step).1;
+            }
+            // The way back stays in view beside a long title.
+            let room = usize::from(area.width).saturating_sub(24);
+            spans.extend(t.shimmer(&truncate(&doing, room.max(8)), animated));
+            if let Some(run) = run {
+                let elapsed = app.work.ms_at(now).saturating_sub(run.started_at_ms);
+                parts.push(format_duration(elapsed));
+                let step = activity_clock_step_ms(Duration::from_millis(elapsed));
+                if let Some(next) = now.checked_add(Duration::from_millis(step - elapsed % step)) {
+                    frames.at(next);
+                }
+            }
+        }
+    }
+    let back = activity_nav(app);
+    let latest = back.is_some() && !app.selection.dragging();
+    let focused = app.agent_list.focused();
+    parts.insert(
+        0,
+        back.unwrap_or_else(|| {
+            if focused {
+                "Esc prompt"
+            } else {
+                "Esc main agent"
+            }
+            .into()
+        }),
+    );
+    for (index, part) in parts.into_iter().enumerate() {
+        spans.push(Span::styled(ACTIVITY_DETAIL_SEPARATOR, t.chrome()));
+        if index == 0 && latest {
+            let used = spans.iter().map(Span::width).sum::<usize>();
+            let cue = Rect {
+                x: area.x + used.min(usize::from(area.width)) as u16,
+                width: part.width() as u16,
+                ..area
+            };
+            crate::mouse::target(
+                cue.intersection(area),
+                crate::mouse::Target::Open(Chip::Latest),
+            );
+        }
+        spans.push(Span::styled(part, t.muted()));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    frames
 }
 
 fn voice_row(app: &App, frame: &mut Frame, area: Rect) {
@@ -1187,6 +1278,8 @@ enum PromptState {
     Idle,
     Queue,
     Steer,
+    /// A subagent is on screen: Enter sends it a message.
+    Agent,
 }
 
 impl From<&App> for PromptState {
@@ -1196,6 +1289,7 @@ impl From<&App> for PromptState {
             Connection::Resuming => Self::Resuming,
             Connection::Unattached => Self::Unattached,
             Connection::Lost => Self::Disconnected,
+            Connection::Ready if app.viewing() => Self::Agent,
             Connection::Ready if app.model_change == ModelChange::Pending && !app.effort_change => {
                 Self::SwitchingModel
             }
@@ -1224,13 +1318,13 @@ impl PromptState {
             Self::Idle => ("Type a message", " · / menu"),
             // The footer says whether Enter queues or steers; the empty
             // prompt stays neutral, leaving room for the queued-edit hint.
-            Self::Queue | Self::Steer => ("Type a message", ""),
+            Self::Queue | Self::Steer | Self::Agent => ("Type a message", ""),
         }
     }
 
     fn enter_action(self) -> Option<&'static str> {
         match self {
-            Self::Idle => Some("send"),
+            Self::Idle | Self::Agent => Some("send"),
             Self::Queue => Some("queue"),
             Self::Steer => Some("steer"),
             Self::Connecting
@@ -1336,17 +1430,23 @@ fn find_bar(app: &App, frame: &mut Frame, area: Rect) {
     }
 }
 
-/// What is special about the next prompt, for the composer's top left: shell
-/// or plan mode. What Enter does stays in the footer alone. `None` when both
-/// are off, or when the box is too narrow to say so beside the model.
-fn composer_label(app: &App, width: u16) -> Option<&'static str> {
+/// What is special about the next prompt, for the composer's top left: the
+/// subagent it goes to, or shell or plan mode. What Enter does stays in the
+/// footer alone. `None` when there is nothing, or when the box is too narrow
+/// to say so beside the model.
+fn composer_label(app: &App, width: u16) -> Option<String> {
     const MODEL_ROOM: usize = 12;
+    if let Some(view) = app.agent_view() {
+        let label = format!("Message {}", display::single_line(&view.target().name));
+        let room = usize::from(width).saturating_sub(4);
+        return (room > 0).then(|| truncate(&label, room));
+    }
     let label = if app.shell_draft() {
         "Shell"
     } else {
         app.plan_mode.then_some("Plan")?
     };
-    (label.width() + 3 + MODEL_ROOM + 4 <= usize::from(width)).then_some(label)
+    (label.width() + 3 + MODEL_ROOM + 4 <= usize::from(width)).then(|| label.to_owned())
 }
 
 fn composer_box(
@@ -1376,11 +1476,13 @@ fn composer_box(
     let label = composer_label(app, area.width);
     let shell = app.shell_draft();
     let route_title = match &app.effort {
+        // The main agent's model says nothing about a subagent's.
+        _ if app.viewing() => String::new(),
         Some(effort) => format!("{} · {effort}", app.info.model),
         None => app.info.model.clone(),
     };
     // Half the box, or less where the Plan label needs the room.
-    let label_width = label.map_or(0, |text| text.width() + 3);
+    let label_width = label.as_ref().map_or(0, |text| text.width() + 3);
     let title = truncate(
         &display::single_line(&route_title),
         (usize::from(area.width) / 2).min(usize::from(area.width).saturating_sub(label_width + 4)),
@@ -1388,17 +1490,18 @@ fn composer_box(
     // The right-aligned title's own cells: not the corner, the border or the
     // padding space on either side. A title the border clips is not offered.
     let drawn = title.width() as u16;
-    let selectable = (area.height > 0 && drawn + 2 <= area.width.saturating_sub(2)).then(|| {
-        let end = area.right() - 2;
-        Target {
-            kind: Chrome::Title,
-            area: Rect { height: 1, ..area },
-            runs: vec![std::ops::Range {
-                start: end - drawn,
-                end,
-            }],
-        }
-    });
+    let selectable = (area.height > 0 && drawn > 0 && drawn + 2 <= area.width.saturating_sub(2))
+        .then(|| {
+            let end = area.right() - 2;
+            Target {
+                kind: Chrome::Title,
+                area: Rect { height: 1, ..area },
+                runs: vec![std::ops::Range {
+                    start: end - drawn,
+                    end,
+                }],
+            }
+        });
     // The effort stands apart from the model it applies to. A title cut
     // short of its effort is all model.
     let effort = app
@@ -1440,12 +1543,13 @@ fn composer_box(
         } else if shell {
             // Red: Enter runs this on the user's machine.
             t.fg(t.bad)
-        } else if app.plan_mode {
+        } else if app.plan_mode && !app.viewing() {
             t.fg(t.warn)
         } else {
             t.focus_border()
-        }))
-        .title_top(
+        }));
+    if !title.is_empty() {
+        block = block.title_top(
             Line::from(vec![
                 Span::raw(" "),
                 Span::styled(route.to_owned(), route_style),
@@ -1454,10 +1558,18 @@ fn composer_box(
             ])
             .right_aligned(),
         );
+    }
     if let Some(label) = label {
+        let style = if app.viewing() {
+            t.accent()
+        } else if shell {
+            t.fg(t.bad)
+        } else {
+            t.fg(t.warn)
+        };
         block = block.title_top(Line::styled(
             format!(" {label} "),
-            recede(if shell { t.fg(t.bad) } else { t.fg(t.warn) }.add_modifier(Modifier::BOLD)),
+            recede(style.add_modifier(Modifier::BOLD)),
         ));
     }
     let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 0));
@@ -1498,7 +1610,7 @@ fn composer_box(
     let mut lines = Vec::new();
     if app.draft.is_empty() {
         let (primary, mut extra) = state.placeholder(!app.staged.is_empty());
-        if extra.is_empty() && app.waiting().next().is_some() {
+        if extra.is_empty() && !app.viewing() && app.waiting().next().is_some() {
             extra = " · ↑ to edit queued";
         }
         let room = usize::from(inner.width.saturating_sub(2));
@@ -1584,7 +1696,7 @@ fn footer_line(
             left.push(Span::styled("model not confirmed", t.fg(t.warn)))
         }
         // The activity row is the only running-turn indicator.
-        PromptState::Queue | PromptState::Steer => {}
+        PromptState::Queue | PromptState::Steer | PromptState::Agent => {}
         PromptState::Idle => {
             left.push(Span::styled("● ", t.fg(t.good)));
             left.push(Span::styled("ready", t.subdued()));
@@ -1592,7 +1704,11 @@ fn footer_line(
     }
     // The composer names plan mode; the footer does only where that box is
     // too narrow for its label.
-    if app.plan_mode && !app.shell_draft() && composer_label(app, area.width).is_none() {
+    if app.plan_mode
+        && !app.viewing()
+        && !app.shell_draft()
+        && composer_label(app, area.width).is_none()
+    {
         if !left.is_empty() {
             left.push(Span::styled(" • ", t.chrome()));
         }
@@ -1609,7 +1725,7 @@ fn footer_line(
     let work_style = t.accent().add_modifier(Modifier::BOLD);
     let mut compact_work = None;
     // What the list below shows is named once, by the hint that enters it.
-    let mut counts = app.work_summary.counts;
+    let mut counts = app.work.summary.counts;
     let mut listed = None;
     if app.agent_list.visible() {
         let unlisted = WorkCounts {
@@ -1700,10 +1816,12 @@ fn footer_line(
             let mut used = prefix;
             let mut gap = separator;
             let focused = app.agent_list.focused() && !completing;
+            let stops = focused && app.agent_list.selected_stop().is_some();
             let listed = listed.as_deref().filter(|_| !focused && !completing);
             for (key, action) in [
                 ("↑↓", focused.then_some("select")),
                 ("Enter", if focused { Some("open") } else { enter }),
+                ("x", stops.then_some("stop")),
                 ("Esc", focused.then_some("prompt")),
                 ("↓", listed),
                 ("?", (!focused).then_some("shortcuts")),

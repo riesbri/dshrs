@@ -7500,11 +7500,11 @@ fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
         work::WorkCall::Snapshot {
             request_id: 11,
             since: None,
+            costs: false,
         },
         work::WorkCall::Detail {
             request_id: 12,
-            kind: work::WorkKind::Job,
-            id: "job-1".into(),
+            run_id: "run-1".into(),
         },
         work::WorkCall::JobOutput {
             job_id: "job-1".into(),
@@ -7554,11 +7554,9 @@ fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
             update,
             Update::Work(work::WorkEvent::Detail {
                 request_id: 12,
-                kind: work::WorkKind::Job,
-                id,
                 result: Err(message),
                 ..
-            }) if id.as_str() == "job-1" && message.contains("Timed out")
+            }) if message.contains("Timed out")
         )),
         "{updates:?}"
     );
@@ -7670,6 +7668,7 @@ fn rejected_bridge_protocol_is_retired_and_unavailable() {
         sdk.control(Operation::Work(work::WorkCall::Snapshot {
             request_id: 22,
             since: None,
+            costs: false,
         }))
         .unwrap();
         let updates = drain_poll(&mut sdk);
@@ -9456,6 +9455,7 @@ fn unconfirmed_work_controls_may_already_have_applied() {
             call: work::WorkCall::Snapshot {
                 request_id: 3,
                 since: None,
+                costs: false,
             },
         }),
     );

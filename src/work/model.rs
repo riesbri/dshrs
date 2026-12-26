@@ -196,6 +196,8 @@ pub struct WorkCapabilities {
     pub workflows: bool,
     pub interrupt: bool,
     pub job_stop: bool,
+    /// Subagents take messages from the user.
+    pub message: bool,
     pub conversations: bool,
     pub schedules: bool,
 }
@@ -258,6 +260,17 @@ pub struct Activity {
     pub title: Option<String>,
 }
 
+impl Activity {
+    /// `Reading src/auth.rs`.
+    pub fn line(&self) -> String {
+        let word = self.word.label();
+        match self.title.as_deref().map(super::flat) {
+            Some(title) if !title.is_empty() => format!("{word} {title}"),
+            _ => word.to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Route {
     pub provider: String,
@@ -292,90 +305,12 @@ impl Timing {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubagentMode {
-    OneShot,
-    Continuable,
-    External,
-}
-
-impl SubagentMode {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "one-shot" => Some(Self::OneShot),
-            "continuable" => Some(Self::Continuable),
-            "external" => Some(Self::External),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::OneShot => "one-shot",
-            Self::Continuable => "continuable",
-            Self::External => "external",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Residency {
-    Resident,
-    Stored,
-}
-
-impl Residency {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "resident" => Some(Self::Resident),
-            "stored" => Some(Self::Stored),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Resident => "live session",
-            Self::Stored => "stored session",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AgentStatus {
-    Idle,
-    Running,
-}
-
-impl AgentStatus {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "idle" => Some(Self::Idle),
-            "running" => Some(Self::Running),
-            _ => None,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Running => "running",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Membership {
-    pub workflow_id: String,
-    pub workflow_label: String,
-    pub phase: Option<String>,
-    pub member_label: String,
-    pub seq: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobState {
     Running,
     Stopping,
+    Completed,
+    Killed,
+    Failed,
 }
 
 impl JobState {
@@ -383,6 +318,9 @@ impl JobState {
         match value {
             "running" => Some(Self::Running),
             "stopping" => Some(Self::Stopping),
+            "completed" => Some(Self::Completed),
+            "killed" => Some(Self::Killed),
+            "failed" => Some(Self::Failed),
             _ => None,
         }
     }
@@ -391,7 +329,14 @@ impl JobState {
         match self {
             Self::Running => "running",
             Self::Stopping => "stopping",
+            Self::Completed => "completed",
+            Self::Killed => "stopped",
+            Self::Failed => "failed",
         }
+    }
+
+    pub fn settled(self) -> bool {
+        !matches!(self, Self::Running | Self::Stopping)
     }
 }
 
@@ -413,7 +358,7 @@ impl Ownership {
     pub fn label(self) -> &'static str {
         match self {
             Self::ThisSession => "this session",
-            Self::Unowned => "unowned",
+            Self::Unowned => "no session",
         }
     }
 }
@@ -432,16 +377,13 @@ pub struct SubagentItem {
     pub activity: Option<Activity>,
     pub busy: bool,
     pub interruptible: bool,
-    pub mode: Option<SubagentMode>,
-    pub residency: Option<Residency>,
-    pub has_children: Option<bool>,
     // Detail-only facts. Absent is capability absence, never a zero.
     pub route: Option<Route>,
+    /// What it was told first.
+    pub task: Option<String>,
     pub tokens: Option<u64>,
     pub timing: Option<Timing>,
     pub output_tail: Option<String>,
-    pub agent_status: Option<AgentStatus>,
-    pub membership: Option<Membership>,
 }
 
 impl SubagentItem {
@@ -457,6 +399,45 @@ impl SubagentItem {
     }
 }
 
+/// How a subagent's last run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Completed,
+    Stopped,
+    Failed,
+}
+
+impl Outcome {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "completed" => Some(Self::Completed),
+            "stopped" => Some(Self::Stopped),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// A run that ended while this session was watched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub run_id: String,
+    pub outcome: Outcome,
+    pub started_at_ms: u64,
+    pub ended_at_ms: u64,
+    pub task: Option<String>,
+    /// Its last reply.
+    pub result: Option<String>,
+}
+
 /// A subagent whose conversation is stored, but which has no open run in this
 /// session: it finished, or another subagent started it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,6 +447,11 @@ pub struct OtherSubagent {
     /// Edges from the watched session; 1 is a direct child.
     pub depth: u64,
     pub running: bool,
+    /// Who started it: the watched session or another subagent.
+    pub parent_id: Option<String>,
+    /// The workflow it was an agent of.
+    pub workflow_id: Option<String>,
+    pub ended: Option<Ended>,
 }
 
 impl OtherSubagent {
@@ -570,8 +556,11 @@ pub struct WorkflowItem {
     pub members_active: usize,
     pub members_executing: usize,
     pub agents_started: Option<usize>,
-    // Detail-only.
+    pub ended_at_ms: Option<u64>,
+    /// It runs in the background, so it can be cancelled on its own.
+    pub stoppable: bool,
     pub description: Option<String>,
+    /// In a snapshot the active ones and the newest finished ones.
     pub members: Vec<WorkflowMember>,
 }
 
@@ -617,28 +606,13 @@ pub struct JobItem {
     pub progress: Option<String>,
     pub detail: Option<String>,
     pub ownership: Ownership,
+    pub ended_at_ms: Option<u64>,
+    pub exit_code: Option<i64>,
 }
 
 impl JobItem {
     pub fn key(&self) -> WorkKey {
         WorkKey::job(&self.id)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WorkDetail {
-    Workflow(WorkflowItem),
-    Subagent(Box<SubagentItem>),
-    Job(JobItem),
-}
-
-impl WorkDetail {
-    pub fn key(&self) -> WorkKey {
-        match self {
-            Self::Workflow(item) => item.key(),
-            Self::Subagent(item) => item.key(),
-            Self::Job(item) => item.key(),
-        }
     }
 }
 
@@ -659,8 +633,14 @@ pub struct WorkSnapshot {
     /// Every schedule Harness knows that has not ended; `counts` has only this
     /// session's.
     pub schedules: Vec<ScheduleItem>,
-    /// Not counted: `counts` is active work only.
+    /// Not counted, like everything finished: `counts` is active work only.
     pub others: Vec<OtherSubagent>,
+    /// Newest first.
+    pub ended_workflows: Vec<WorkflowItem>,
+    /// Newest first.
+    pub finished_jobs: Vec<JobItem>,
+    /// Subagents running, and how many may run at once.
+    pub slots: Option<(u64, u64)>,
 }
 
 impl WorkSnapshot {
@@ -670,6 +650,8 @@ impl WorkSnapshot {
             && self.jobs.is_empty()
             && self.schedules.is_empty()
             && self.others.is_empty()
+            && self.ended_workflows.is_empty()
+            && self.finished_jobs.is_empty()
     }
 
     pub fn summary(&self) -> WorkSummary {
@@ -678,30 +660,6 @@ impl WorkSnapshot {
             available: self.available,
             capabilities: self.capabilities,
             counts: self.counts,
-        }
-    }
-
-    pub fn find(&self, key: &WorkKey) -> Option<WorkDetail> {
-        match key.kind {
-            WorkKind::Workflow => self
-                .workflows
-                .iter()
-                .find(|item| item.id == key.id)
-                .cloned()
-                .map(WorkDetail::Workflow),
-            WorkKind::Subagent => self
-                .subagents
-                .iter()
-                .find(|item| item.run_id == key.id)
-                .cloned()
-                .map(|item| WorkDetail::Subagent(Box::new(item))),
-            WorkKind::Job => self
-                .jobs
-                .iter()
-                .find(|item| item.id == key.id)
-                .cloned()
-                .map(WorkDetail::Job),
-            WorkKind::OtherSubagent | WorkKind::Schedule => None,
         }
     }
 }
@@ -787,9 +745,7 @@ pub enum WorkEvent {
     Detail {
         request_id: u64,
         session: String,
-        kind: WorkKind,
-        id: String,
-        result: Result<Option<WorkDetail>, String>,
+        result: Result<Option<SubagentItem>, String>,
     },
     JobOutput {
         session: String,
@@ -814,6 +770,8 @@ pub enum WorkEvent {
         session: String,
         status: ActionStatus,
         message: String,
+        /// The message Harness took in, as its conversation will name it.
+        message_id: Option<String>,
     },
     Failed(String),
 }
@@ -877,11 +835,13 @@ pub enum WorkCall {
     Snapshot {
         request_id: u64,
         since: Option<u64>,
+        /// Also what each running subagent has used, which costs Harness more.
+        costs: bool,
     },
+    /// All that is known of one running subagent.
     Detail {
         request_id: u64,
-        kind: WorkKind,
-        id: String,
+        run_id: String,
     },
     JobOutput {
         job_id: String,
@@ -900,6 +860,18 @@ pub enum WorkCall {
         request_id: u64,
         job_id: String,
     },
+    StopWorkflow {
+        request_id: u64,
+        run_id: String,
+    },
+    /// The user's message to a subagent, running or finished.
+    Message {
+        request_id: u64,
+        child_id: String,
+        text: String,
+        /// Read at its next step instead of in its next turn.
+        steer: bool,
+    },
     Schedule {
         request_id: u64,
         id: String,
@@ -917,6 +889,8 @@ impl WorkCall {
             | Self::Detail { request_id, .. }
             | Self::Interrupt { request_id, .. }
             | Self::StopJob { request_id, .. }
+            | Self::StopWorkflow { request_id, .. }
+            | Self::Message { request_id, .. }
             | Self::Schedule { request_id, .. } => Some(*request_id),
         }
     }
@@ -930,16 +904,19 @@ pub fn call_request(call: &WorkCall, session: &str) -> (&'static str, Value) {
             "work/watch",
             json!({"sessionId": session, "active": active}),
         ),
-        WorkCall::Snapshot { since, .. } => {
+        WorkCall::Snapshot { since, costs, .. } => {
             let mut params = json!({"sessionId": session});
+            if *costs {
+                params["costs"] = json!(true);
+            }
             if let Some(since) = since {
                 params["since"] = json!(since);
             }
             ("work/snapshot", params)
         }
-        WorkCall::Detail { kind, id, .. } => (
+        WorkCall::Detail { run_id, .. } => (
             "work/detail",
-            json!({"sessionId": session, "kind": kind.as_str(), "id": id}),
+            json!({"sessionId": session, "kind": "subagent", "id": run_id}),
         ),
         WorkCall::JobOutput { job_id, active } => (
             "work/job-output",
@@ -956,6 +933,24 @@ pub fn call_request(call: &WorkCall, session: &str) -> (&'static str, Value) {
         WorkCall::StopJob { job_id, .. } => (
             "work/stop-job",
             json!({"sessionId": session, "jobId": job_id}),
+        ),
+        WorkCall::StopWorkflow { run_id, .. } => (
+            "work/stop-workflow",
+            json!({"sessionId": session, "runId": run_id}),
+        ),
+        WorkCall::Message {
+            child_id,
+            text,
+            steer,
+            ..
+        } => (
+            "work/message",
+            json!({
+                "sessionId": session,
+                "childId": child_id,
+                "text": text,
+                "delivery": if *steer { "steer" } else { "queue" },
+            }),
         ),
         WorkCall::Schedule {
             id,
@@ -985,7 +980,11 @@ pub fn complete(
         error.is_none() && call.request_id().is_some() && !session_matches(result, session);
     let error = if foreign {
         Some(match call {
-            WorkCall::Interrupt { .. } | WorkCall::StopJob { .. } | WorkCall::Schedule { .. } => {
+            WorkCall::Interrupt { .. }
+            | WorkCall::StopJob { .. }
+            | WorkCall::StopWorkflow { .. }
+            | WorkCall::Message { .. }
+            | WorkCall::Schedule { .. } => {
                 "Harness answered for another session; the control may already have been applied."
             }
             _ => "Harness answered for another session",
@@ -1023,46 +1022,18 @@ pub fn complete(
                 result: Ok(Some(snapshot)),
             })
         }
-        WorkCall::Detail {
-            request_id,
-            kind,
-            id,
-        } => {
-            if let Some(error) = error {
-                return Some(WorkEvent::Detail {
-                    request_id,
-                    session: session.to_owned(),
-                    kind,
-                    id,
-                    result: Err(text(error)),
-                });
-            }
-            if result["found"].as_bool() != Some(true) {
-                return Some(WorkEvent::Detail {
-                    request_id,
-                    session: session.to_owned(),
-                    kind,
-                    id,
-                    result: Ok(None),
-                });
-            }
-            let item = match kind {
-                WorkKind::Workflow => {
-                    parse_workflow_detail(&result["item"]).map(WorkDetail::Workflow)
-                }
-                WorkKind::Subagent => parse_subagent(&result["item"], true)
-                    .map(|item| WorkDetail::Subagent(Box::new(item))),
-                WorkKind::Job => parse_job(&result["item"]).map(WorkDetail::Job),
-                WorkKind::OtherSubagent | WorkKind::Schedule => None,
+        WorkCall::Detail { request_id, .. } => {
+            let result = match error {
+                Some(error) => Err(text(error)),
+                None if result["found"] != true => Ok(None),
+                None => parse_subagent(&result["item"], true)
+                    .map(Some)
+                    .ok_or_else(|| "Malformed item in Harness reply".into()),
             };
             Some(WorkEvent::Detail {
                 request_id,
                 session: session.to_owned(),
-                kind,
-                id,
-                result: item
-                    .map(Some)
-                    .ok_or_else(|| "Malformed item in Harness reply".into()),
+                result,
             })
         }
         WorkCall::JobOutput { job_id, .. } => {
@@ -1095,6 +1066,8 @@ pub fn complete(
         }
         WorkCall::Interrupt { request_id, .. }
         | WorkCall::StopJob { request_id, .. }
+        | WorkCall::StopWorkflow { request_id, .. }
+        | WorkCall::Message { request_id, .. }
         | WorkCall::Schedule { request_id, .. } => parse_action(request_id, result, error, session),
     }
 }
@@ -1154,6 +1127,16 @@ fn parse_snapshot(value: &Value) -> Option<WorkSnapshot> {
         .filter_map(parse_workflow)
         .take(MAX_ITEMS)
         .collect();
+    let ended_workflows = array(&value["endedWorkflows"])
+        .filter_map(parse_workflow)
+        .take(MAX_ITEMS)
+        .collect();
+    let finished_jobs = array(&value["finishedJobs"])
+        .filter_map(parse_job)
+        .take(MAX_ITEMS)
+        .collect();
+    let slots = &value["slots"];
+    let slots = number(&slots["running"]).zip(number(&slots["limit"]));
     let subagents: Vec<_> = array(&value["subagents"])
         .filter_map(|item| parse_subagent(item, false))
         .take(MAX_ITEMS)
@@ -1173,6 +1156,9 @@ fn parse_snapshot(value: &Value) -> Option<WorkSnapshot> {
                 label: nonempty(&item["label"]),
                 depth: number(&item["depth"]).unwrap_or(1),
                 running: bool_field(&item["running"]),
+                parent_id: id_field(item, "parentId"),
+                workflow_id: id_field(item, "workflowId"),
+                ended: parse_ended(item),
             })
         })
         .take(MAX_ITEMS)
@@ -1200,6 +1186,20 @@ fn parse_snapshot(value: &Value) -> Option<WorkSnapshot> {
         jobs,
         schedules,
         others,
+        ended_workflows,
+        finished_jobs,
+        slots,
+    })
+}
+
+fn parse_ended(value: &Value) -> Option<Ended> {
+    Some(Ended {
+        run_id: id_field(value, "runId")?,
+        outcome: Outcome::parse(value["outcome"].as_str()?)?,
+        started_at_ms: number(&value["startedAt"])?,
+        ended_at_ms: number(&value["endedAt"])?,
+        task: nonempty(&value["task"]),
+        result: nonempty(&value["result"]),
     })
 }
 
@@ -1226,18 +1226,14 @@ fn parse_workflow(value: &Value) -> Option<WorkflowItem> {
             .unwrap_or(0),
         agents_started: number(&value["agentsStarted"])
             .map(|value| value.min(MAX_ITEMS as u64) as usize),
+        ended_at_ms: number(&value["endedAt"]),
+        stoppable: bool_field(&value["stoppable"]),
         description: nonempty(&value["description"]),
-        members: Vec::new(),
+        members: array(&value["members"])
+            .filter_map(parse_member)
+            .take(MAX_ITEMS)
+            .collect(),
     })
-}
-
-fn parse_workflow_detail(value: &Value) -> Option<WorkflowItem> {
-    let mut item = parse_workflow(value)?;
-    item.members = array(&value["members"])
-        .filter_map(parse_member)
-        .take(MAX_ITEMS)
-        .collect();
-    Some(item)
 }
 
 fn parse_member(value: &Value) -> Option<WorkflowMember> {
@@ -1271,39 +1267,23 @@ fn parse_subagent(value: &Value, detail: bool) -> Option<SubagentItem> {
         activity,
         busy: bool_field(&value["busy"]),
         interruptible: bool_field(&value["interruptible"]),
-        mode: value["mode"].as_str().and_then(SubagentMode::parse),
-        residency: value["residency"].as_str().and_then(Residency::parse),
-        has_children: value["hasChildren"].as_bool(),
         route: if detail {
             parse_route(&value["route"])
         } else {
             None
         },
-        tokens: if detail {
-            number(&value["tokens"])
+        task: if detail {
+            nonempty(&value["task"])
         } else {
             None
         },
-        timing: if detail {
-            parse_timing(&value["timing"])
-        } else {
-            None
-        },
+        tokens: number(&value["tokens"]),
+        timing: parse_timing(&value["timing"]),
         output_tail: if detail {
             value["outputTail"]
                 .as_str()
                 .map(|text| tail_chars(text, MAX_OUTPUT_TAIL))
                 .filter(|text| !text.trim().is_empty())
-        } else {
-            None
-        },
-        agent_status: if detail {
-            value["agentStatus"].as_str().and_then(AgentStatus::parse)
-        } else {
-            None
-        },
-        membership: if detail {
-            parse_membership(&value["membership"])
         } else {
             None
         },
@@ -1328,16 +1308,6 @@ fn parse_timing(value: &Value) -> Option<Timing> {
     })
 }
 
-fn parse_membership(value: &Value) -> Option<Membership> {
-    Some(Membership {
-        workflow_id: id_field(value, "workflowId")?,
-        workflow_label: nonempty(&value["workflowLabel"])?,
-        phase: text_field(&value["phase"]),
-        member_label: nonempty(&value["memberLabel"])?,
-        seq: number(&value["seq"])?,
-    })
-}
-
 fn parse_job(value: &Value) -> Option<JobItem> {
     Some(JobItem {
         id: id_field(value, "id")?,
@@ -1347,6 +1317,8 @@ fn parse_job(value: &Value) -> Option<JobItem> {
         started_at_ms: number(&value["startedAt"]).unwrap_or(0),
         progress: nonempty(&value["progress"]),
         detail: nonempty(&value["detail"]),
+        ended_at_ms: number(&value["endedAt"]),
+        exit_code: value["exitCode"].as_i64(),
         ownership: Ownership::parse(value["ownership"].as_str().unwrap_or("unowned"))?,
     })
 }
@@ -1363,6 +1335,7 @@ fn parse_action(
             session: session.to_owned(),
             status: ActionStatus::Failed,
             message: text(error),
+            message_id: None,
         });
     }
     let Some(status) = result["status"].as_str().and_then(ActionStatus::parse) else {
@@ -1371,6 +1344,7 @@ fn parse_action(
             session: session.to_owned(),
             status: ActionStatus::Failed,
             message: "Harness returned an invalid control outcome.".into(),
+            message_id: None,
         });
     };
     let message = nonempty(&result["message"]).unwrap_or_else(|| match status {
@@ -1383,6 +1357,7 @@ fn parse_action(
         session: session.to_owned(),
         status,
         message,
+        message_id: id_field(result, "messageId"),
     })
 }
 
@@ -1426,6 +1401,7 @@ fn capabilities(value: &Value) -> WorkCapabilities {
         workflows: bool_field(&value["workflows"]),
         interrupt: bool_field(&value["interrupt"]),
         job_stop: bool_field(&value["jobStop"]),
+        message: bool_field(&value["message"]),
         conversations: bool_field(&value["conversations"]),
         schedules: bool_field(&value["schedules"]),
     }

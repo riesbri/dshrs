@@ -210,15 +210,6 @@ impl App {
                     self.open_cache_dashboard()
                 }
             }
-            PickerKind::Work => {
-                self.modal = None;
-                if value == "toggle" {
-                    self.toggle_agent_list();
-                    None
-                } else {
-                    self.open_work(Instant::now())
-                }
-            }
             PickerKind::Efforts => {
                 self.modal = None;
                 self.set_effort(&value)
@@ -272,9 +263,9 @@ impl App {
     /// as if typed; text with CR and no LF came from one of those.
     pub fn terminal_paste(&mut self, text: &str) {
         if text.contains('\r') && !text.contains('\n') {
-            self.paste(&text.replace('\r', "\n"));
+            self.on_page(|app| app.paste(&text.replace('\r', "\n")));
         } else {
-            self.paste(text);
+            self.on_page(|app| app.paste(text));
         }
     }
 
@@ -343,11 +334,11 @@ impl App {
         self.handle_key_with_voice(key, Instant::now())
     }
 
-    pub(super) fn handle_key_with_voice(
-        &mut self,
-        mut key: KeyEvent,
-        now: Instant,
-    ) -> Option<Effect> {
+    pub(super) fn handle_key_with_voice(&mut self, key: KeyEvent, now: Instant) -> Option<Effect> {
+        self.on_page(|app| app.page_key(key, now))
+    }
+
+    fn page_key(&mut self, mut key: KeyEvent, now: Instant) -> Option<Effect> {
         // The Kitty protocol reports Ctrl, Alt or Shift itself being pressed.
         if matches!(key.code, KeyCode::Modifier(_)) {
             return None;
@@ -370,7 +361,6 @@ impl App {
         }
         let revision = self.transcript.revision();
         let effect = self.handle_key(key, now);
-        self.restore_conversation(now);
         self.restore_paste_editor();
         // Keys that leave the transcript unchanged (navigation, filtering,
         // unrelated shortcuts) never touch the inspector; a key that mutated
@@ -409,7 +399,7 @@ impl App {
 
     fn work_modal_key(&mut self, key: KeyEvent, now: Instant) -> Option<Effect> {
         let action = if let Some(Modal::Work(ui)) = &mut self.modal {
-            let action = ui.key(key, now);
+            let action = ui.key(key, &self.work, now);
             let calls = ui.take_calls();
             (Some(action), calls)
         } else {
@@ -418,6 +408,11 @@ impl App {
         self.queue_work_calls(action.1);
         match action.0 {
             Some(WorkAction::Close) => return self.close_work(now),
+            Some(WorkAction::Open(target)) => {
+                self.close_work(now);
+                self.open_agent_view(target, now);
+                return None;
+            }
             Some(WorkAction::Call(call)) => {
                 // The key's action call is sent ahead of any calls
                 // queued alongside it, as its returned effect.
@@ -430,10 +425,17 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent, now: Instant) -> Option<Effect> {
-        // Only Escape's release has meaning outside the composer.
+        // Only these releases have meaning outside the composer.
         if key.kind == KeyEventKind::Release {
-            if key.code == KeyCode::Esc {
-                self.viewport.escape_released();
+            match key.code {
+                KeyCode::Esc => self.viewport.escape_released(),
+                KeyCode::Char('x') => {
+                    self.stop_confirm.released();
+                    if let Some(Modal::Work(ui)) = &mut self.modal {
+                        ui.key_released();
+                    }
+                }
+                _ => {}
             }
             return None;
         }
@@ -485,9 +487,9 @@ impl App {
         if self.agent_list.focused()
             && self.modal.is_none()
             && self.interactions.is_empty()
-            && self.agent_list_key(key, now)
+            && let Some(effect) = self.agent_list_key(key, now)
         {
-            return None;
+            return effect;
         }
         if control && key.code == KeyCode::Char('d') && !discovery_owns_ctrl_d {
             return self.delete_or_quit(key, now);
@@ -665,6 +667,10 @@ impl App {
             if key.kind != KeyEventKind::Press {
                 return None;
             }
+            if self.viewing() {
+                self.notify("That applies to the main agent · esc returns", Tone::Info);
+                return None;
+            }
             if key.code == KeyCode::BackTab || (key.code == KeyCode::Tab && shift) {
                 return self.cycle_reasoning();
             }
@@ -732,6 +738,7 @@ impl App {
 
     /// Ctrl+C: closes what is open, else interrupts the turn, else stops the
     /// shell command, else clears the draft, else quits on the second press.
+    /// With a subagent on screen it stops nothing: that would be out of sight.
     fn interrupt_key(&mut self, now: Instant) -> Option<Effect> {
         if matches!(self.modal, Some(Modal::Work(_))) {
             self.quit_armed = None;
@@ -739,6 +746,14 @@ impl App {
         }
         if self.dismiss_modal().is_some() {
             self.quit_armed = None;
+            return None;
+        }
+        if self.viewing() {
+            if self.draft.is_empty() {
+                self.close_agent_view(now);
+            } else {
+                self.clear_draft();
+            }
             return None;
         }
         if self.running && self.bridge && !self.stopping {
@@ -888,7 +903,10 @@ impl App {
             Edited::Done | Edited::Ignored => {}
             Edited::Refused(reason) => self.notify(reason, Tone::Warning),
             Edited::Above => {
-                if self.browsing.is_some() || !(self.recall_shell() || self.recall_queue()) {
+                if self.browsing.is_some()
+                    || self.viewing()
+                    || !(self.recall_shell() || self.recall_queue())
+                {
                     self.recall(-1);
                 }
                 return;
@@ -930,6 +948,11 @@ impl App {
             KeyCode::Esc if self.draft.text() == "!" => self.close_command(),
             // Esc closes the slash menu together with the command that opened it.
             KeyCode::Esc if !self.suggestions().is_empty() => self.close_command(),
+            KeyCode::Esc if self.viewing() => {
+                if key.kind == KeyEventKind::Press {
+                    self.close_agent_view(now);
+                }
+            }
             KeyCode::Tab if self.shell_draft() => self.complete_shell(),
             KeyCode::Esc
                 if self.running && self.bridge && !(self.stopping && self.shell_running()) =>

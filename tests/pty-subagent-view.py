@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end check of a subagent's conversation in /work, on the pinned Harness.
+"""End-to-end check of subagents in the chat and in /work, on the pinned Harness.
 
 Requires DSHRS_PINNED_RUNTIME (an isolated install of the pinned
 @deepseek-ai/dsh), pexpect and pyte. A loopback model streams reasoning and is
@@ -19,7 +19,7 @@ import fake_clipboard  # noqa: F401
 import pexpect
 import pyte
 
-ENTER, ESC, DOWN = "\r", "\x1b", "\x1b[B"
+ENTER, ESC, DOWN, UP = "\r", "\x1b", "\x1b[B", "\x1b[A"
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -59,6 +59,8 @@ class Model(http.server.BaseHTTPRequestHandler):
         elif role == "scout" and not answered:
             send({"reasoning_content": "The callers may be in the middleware."})
             call(0, "bash", {"command": "echo found-in-middleware", "description": "Search"})
+        elif role == "again":
+            send({"content": "The lexer is fine too."})
         elif role in self.release:
             send({"reasoning_content": f"{role} weighs the first half"})
             self.release[role].wait(30)
@@ -91,8 +93,33 @@ class Terminal:
                 pass
         raise AssertionError(f"waiting for {wanted} without {absent}:\n{self.text()}")
 
+    def settle(self, seconds=0.3):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                self.stream.feed(self.child.read_nonblocking(65536, timeout=0.05))
+            except pexpect.TIMEOUT:
+                pass
+
     def send(self, keys):
         self.child.send(keys)
+
+
+def select(tui, name):
+    """Moves the cursor of the list on screen to `name`."""
+    selected = re.compile(rf"› (. )?{name}")
+    for key in [None] + [UP] * 4 + [DOWN] * 4:
+        if key:
+            tui.send(key)
+            tui.settle()
+        if selected.search(tui.text()):
+            return
+    raise AssertionError(f"{name} cannot be selected:\n{tui.text()}")
+
+
+def open_listed(tui, name):
+    select(tui, name)
+    tui.send(ENTER)
 
 
 def snap(tui, name):
@@ -138,61 +165,60 @@ def run(binary):
             tui.send("ROLE:root go" + ENTER)
             tui.shows("Subagent", "scout", "critic")
             # The list under the prompt: Down enters it, Enter opens one.
-            listed = tui.shows("  scout   ", "  critic  ", "↓ 2 subagents").splitlines()
+            listed = tui.shows("• main", "  scout   ", "  critic  ", "↓ 2 subagents").splitlines()
             prompt = next(i for i, line in enumerate(listed) if "╰" in line)
             assert any("  scout " in line for line in listed[prompt + 1:]), "\n".join(listed)
-            footer = next(i for i, line in enumerate(listed) if "● ready" in line or "↓ 2 subagents" in line)
+            footer = next(i for i, line in enumerate(listed) if "↓ 2 subagents" in line)
             assert footer == prompt + 1, "\n".join(listed)
             snap(tui, "list")
-            tui.send(DOWN)
-            tui.shows("Enter open", "Esc prompt")
-            assert re.search("› (scout|critic)", tui.text()), tui.text()
-            snap(tui, "list-focused")
-            tui.send(ENTER)
-            tui.shows("of 2 · ", "● running", "esc back")
-            tui.send(ESC)
-            tui.shows("↑↓ select", absent=("SUBAGENTS",))
-            tui.send(ESC)
-            tui.shows("↓ 2 subagents", absent=("› scout", "› critic"))
-            tui.send("/work" + ENTER)
-            tui.shows("Toggle subagents", "Dashboard")
-            tui.send(DOWN + ENTER)
-            tui.shows("SUBAGENTS", "scout", "critic")
-            tui.send(ENTER)
-            if "· critic" in tui.shows("of 2 · "):
-                tui.send("n")
-            tui.shows("of 2 · scout", "● running", "Find every caller.",
-                      "The callers may be in the middleware.", "found-in-middleware",
-                      "scout weighs the first half", absent=("second half",))
+            tui.send("main draft" + DOWN)
+            tui.shows("Enter open", "x stop", "Esc prompt")
+            open_listed(tui, "scout")
+            tui.shows("Message scout", "• scout", "Esc main agent", "Find every caller.",
+                      "The callers may be in the middleware.", "Ran 1 shell command",
+                      "scout weighs the first half", absent=("second half", "main draft", "ROLE:root"))
             snap(tui, "live")
-            tui.send("n")
-            tui.shows("of 2 · critic", "critic weighs the first half", absent=("scout weighs",))
-            tui.send("p")
-            tui.shows("scout weighs the first half")
-            Model.release["scout"].set()
-            tui.shows("scout weighs the first half and then the second half.", "scout is done.", "finished")
-            snap(tui, "finished")
-            assert tui.text().count("second half") == 1, tui.text()
+            # Another one from the list, and back to the main agent.
+            tui.send(DOWN)
+            open_listed(tui, "critic")
+            tui.shows("Message critic", "critic weighs the first half", absent=("scout weighs",))
             tui.send(ESC)
-            tui.shows("OTHER SUBAGENTS", "scout · finished", "critic")
-            snap(tui, "overview")
-            # Esc interrupted neither the other subagent nor the session.
-            tui.send(ESC)
-            Model.release["critic"].set()
-            tui.shows("● ready", "All right.")
-            tui.send("/work" + ENTER)
-            tui.shows("Toggle subagents", "Dashboard")
-            tui.send(DOWN + ENTER)
-            tui.shows("OTHER SUBAGENTS", "critic · finished")
+            tui.shows("main draft", "ROLE:root go", "• main", absent=("Message critic",))
+            # /work has the same two, and opens them in the chat.
+            tui.send("\x15/work" + ENTER)
+            tui.shows("RUNNING", "2 running", "scout", "critic", "x stop")
+            snap(tui, "work")
+            select(tui, "scout")
             tui.send(ENTER)
-            tui.shows("of 2 · ", "is done.")
-            if "critic is done." not in tui.text():  # parallel spawns register in either order
-                tui.send("n")
-            tui.shows("critic weighs the first half and then the second half.", "critic is done.")
+            tui.shows("Message scout", "scout weighs the first half", absent=("RUNNING",))
+            Model.release["scout"].set()
+            # Finished steps fold as they do in the main conversation.
+            tui.shows("● scout is done.", "Finished", "Message scout", absent=("Thinking",))
+            # A message goes to it, and it answers in the same conversation.
+            tui.send("ROLE:again And the lexer?" + ENTER)
+            tui.shows("› ROLE:again And the lexer?", "The lexer is fine too.", "Message scout")
+            assert tui.text().count("And the lexer?") == 1, tui.text()
+            snap(tui, "messaged")
             tui.send(ESC)
-            tui.shows("OTHER SUBAGENTS")
+            tui.shows("• main", absent=("The lexer is fine", "Message scout"))
+            # x twice stops only the selected one, and it stays listed a while.
+            tui.send(DOWN)
+            select(tui, "critic")
+            tui.send("x")
+            tui.shows("Press x again to stop critic")
+            time.sleep(1.1)
+            tui.send("x")
+            tui.shows("critic", "Stopped")
+            snap(tui, "stopped")
             tui.send(ESC)
-            tui.shows("Type a message")
+            tui.shows("? shortcuts")
+            tui.send("/work" + ENTER)
+            tui.shows("FINISHED", "✓ scout", "⊘ critic", "stopped", absent=("RUNNING",))
+            select(tui, "scout")
+            tui.shows("Task", "Result", "The lexer is fine too.")
+            snap(tui, "work-finished")
+            tui.send(ESC)
+            tui.shows("Type a message", absent=("FINISHED",))
         finally:
             for gate in Model.release.values():
                 gate.set()

@@ -12,9 +12,15 @@ use crate::{
     transport::{Control, ModelChange},
     voice,
 };
+use std::time::Instant;
 
 impl App {
     pub(super) fn run(&mut self, command: Command) -> Option<Effect> {
+        if self.viewing() && !command.works_beside_agents() {
+            let text = format!("{} applies to the main agent · esc returns", command.name());
+            self.notify(text, Tone::Warning);
+            return None;
+        }
         if command.native() && (!command.needs_argument() || command == Command::Permission) {
             // A partial popup selection is completed as before. An exact
             // spelling stays in the draft; only the wire text needs folding.
@@ -206,7 +212,7 @@ impl App {
             }
             Command::Turns => return self.open_review(Review::turns()),
             Command::Older => return self.open_review(Review::older(self.older_anchor)),
-            Command::Work => self.open_work_picker(),
+            Command::Work => return self.open_work(Instant::now()),
             Command::Sessions if !argument.is_empty() => {
                 return self.open_review(Review::search(argument));
             }

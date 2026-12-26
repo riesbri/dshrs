@@ -145,7 +145,7 @@ impl App {
             return text;
         }
         self.editing_paste = None;
-        self.draft.text().to_owned()
+        self.shown_draft().text().to_owned()
     }
 
     /// Takes the external editor's result for the panel. Updates are applied

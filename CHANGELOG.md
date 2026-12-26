@@ -12,7 +12,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Edit a pasted block:** Ctrl+P opens it in a panel with the prompt's editing keys. Ctrl+P and Ctrl+N also step through prompt history.
 - **Prompt history across sessions:** ↑ and Ctrl+R also bring back prompts and commands sent from the same directory before. They are saved as plain text in files only you can read; the [guide](docs/guide.md#prompts) says how to forget them.
 - **Shell mode:** start a prompt with `!` to run a shell command. The output appears in the transcript, and the model sees it with your next prompt.
-- **Running subagents under the prompt:** press ↓ to enter the list and Enter, or click, to open a conversation. `/work` now opens a menu to turn the list on or off or open the dashboard.
+- **Running subagents under the prompt:** press ↓ to enter the list and Enter, or click, to open a conversation in place of the main one. Esc returns. `/settings` → **Interface** turns the list off.
+- **Message a subagent:** with its conversation open, the prompt goes to it, whether it is running or has finished.
 - **Subagent limit:** `/settings` → **Subagents** → **Active at once** sets how many subagents a session may run at the same time.
 
 ### Changed
@@ -22,7 +23,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Pastes** of at most three lines and 800 characters stay inline. Tabs and line endings are sent exactly as pasted, and Ctrl+G leaves blocks you do not touch collapsed.
 - Commands that cannot run yet, such as `/new` during a turn, stay in the prompt.
 - **Ctrl+C** stops a running turn first and keeps the draft, then clears it, then quits. Esc closes the slash menu before it stops a turn, and quitting warns while a turn runs.
-- Interrupting the main agent says how many subagents keep running, and `k` on a subagent now reads **stop**, which is what Harness does.
+- **`/work`** shows running, finished and scheduled work in one list, with nested subagents under the one that started them and the selected item beside it. It keeps results and job exit codes, stops background workflows, and opens a subagent in the chat.
+- `x` twice, instead of `k`, stops a subagent or job and deletes a schedule.
+- Interrupting the main agent says how many subagents keep running.
 - Supports DeepSeek Harness 0.3.0-rc.5, up from 0.3.0-rc.4.
 
 ### Fixed

@@ -9,6 +9,7 @@ Some settings have their own commands: `/theme`, `/view`, `/thinking`, `/diffs`,
 | Setting | Values |
 | --- | --- |
 | Mouse | **On** (default): click, hover, drag to copy, scroll. **Scroll only**: just the wheel. **Off**: the terminal keeps the mouse |
+| Subagent list | **On** (default): running subagents and workflows are listed under the prompt. **Off**: only `/work` shows them |
 | Scroll speed | 1 (default), 2 or 3 rows per wheel report. Most terminals send several reports per notch |
 
 dshrs saves these in its own `config.json`.

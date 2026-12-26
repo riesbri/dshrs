@@ -15,7 +15,6 @@ use crate::{
         AppliedDiffs, Approval, Compaction, CompactionOutcome, ProviderReadError, Questions,
         SessionCatalog, Todo, Update,
     },
-    work::model::WorkEvent,
 };
 use std::time::Instant;
 
@@ -40,9 +39,8 @@ impl App {
         // transcript (including through early-returning branches); unrelated
         // updates reuse its cached rows.
         if self.transcript.revision() != revision {
-            self.sync_tool_inspector();
+            self.on_page(Self::sync_tool_inspector);
         }
-        self.restore_conversation(now);
         self.restore_paste_editor();
         self.advance_launch();
         self.advance_shell();
@@ -217,7 +215,9 @@ impl App {
             Update::SessionInfo { request_id, result } => self.session_info(request_id, result),
             Update::Sessions(catalog) => self.sessions_listed(catalog),
             Update::SkillMatches(result) => self.skills_matched(result),
-            Update::FileMatches { request_id, result } => self.file_matches(request_id, result),
+            Update::FileMatches { request_id, result } => {
+                self.on_page(|app| app.file_matches(request_id, result));
+            }
             Update::QueueRecalled(result) => self.queue_recalled(result),
             Update::Skills(skills) => self.skills_listed(skills),
             Update::Notice(text) => self.push(Cell::Notice(safe_text_owned(text))),
@@ -347,7 +347,7 @@ impl App {
             Update::Compaction(Compaction::Ended { id, outcome }) => {
                 self.compaction_ended(&id, outcome)
             }
-            Update::Work(event) => self.work_changed(event),
+            Update::Work(event) => self.work_changed(event, now),
         }
         self.voice_sync_focus();
         self.reconcile_composer_selection();
@@ -773,31 +773,6 @@ impl App {
             // Even a failed attempt may have changed history before
             // its error.
             self.refresh_context();
-        }
-    }
-
-    pub(super) fn work_changed(&mut self, event: WorkEvent) {
-        let now = Instant::now();
-        if event
-            .session()
-            .is_none_or(|session| session == self.info.session)
-            && let Some(summary) = event.summary()
-            && summary.revision >= self.work_summary.revision
-        {
-            self.work_summary = summary;
-            self.sync_work_watch(now);
-        }
-        if self.agents_listed
-            && event
-                .session()
-                .is_none_or(|session| session == self.info.session)
-        {
-            self.agent_list.apply(&event, now);
-        }
-        if let Some(Modal::Work(ui)) = &mut self.modal {
-            ui.apply(event, now);
-            let calls = ui.take_calls();
-            self.queue_work_calls(calls);
         }
     }
 }

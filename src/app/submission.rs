@@ -33,7 +33,7 @@ pub(super) struct UncertainSubmission {
 
 /// The text a draft submits, and whether it holds a paste, whose bytes are
 /// sent exactly.
-fn prompt_text(draft: &Composer) -> (String, bool) {
+pub(super) fn prompt_text(draft: &Composer) -> (String, bool) {
     let text = draft.text();
     if draft.has_paste() {
         (text.to_owned(), true)
@@ -271,6 +271,10 @@ impl App {
         if let Some(serial) = self.editing_paste.take() {
             return self.paste_edited(serial, result);
         }
+        self.on_page(|app| app.draft_edited(result));
+    }
+
+    fn draft_edited(&mut self, result: Result<String, String>) {
         self.popup = 0;
         match result {
             Ok(text) if text == self.draft.text() => {}
@@ -583,6 +587,9 @@ impl App {
     }
 
     pub(super) fn submit(&mut self) -> Option<Effect> {
+        if self.viewing() {
+            return self.message_agent();
+        }
         if self.hold_for_paste() {
             return None;
         }

@@ -110,19 +110,21 @@ Two features need an optional Harness plugin, which you load with `--patch FILE`
 
 ## Subagents and jobs
 
-While subagents or workflows run, they are listed under the prompt. Press ↓ to enter the list and Enter to open one, or click it; Esc returns to the prompt. `/work` → **Toggle subagents** turns the list off or on.
+While subagents or workflows run, they are listed under the prompt. Press ↓ to enter the list and Enter to open one, or click it. Its conversation takes the place of the main one and is followed live, while the prompt and the list stay. Esc, or `main` in the list, returns to the main agent. Enter on a workflow lists its agents.
 
-`/work` → **Dashboard**, or a click on the count in the footer, shows the subagents, workflows and background jobs of this session. Enter on a subagent opens its conversation, read-only and followed live: what it was told, its reasoning, replies and tool calls. Finished subagents are listed under **Other subagents** and can be read too. Enter on a job follows its output.
+With a subagent open, the prompt goes to it. If it is running, it reads the message at its next step; if it has finished, it continues. Each subagent keeps its own draft. Harness still reports its result to the agent that started it, so the main agent may start a turn when it ends.
 
-`k` stops the subagent shown, and Harness tells the main agent; Esc only goes back. To stop a job, open it and press `k` twice, between one and three seconds apart.
+To stop a subagent, select it in the list and press `x` twice. Subagents it started itself keep running. Esc in the main conversation stops only the main agent: its subagents go on, and each one that ends starts a new turn with its result.
 
-Esc in the chat stops only the main agent. Its subagents keep running, and each one that ends starts a new turn with its result. To stop a subagent, open it and press `k`. Subagents it started itself keep running.
+`/work`, or a click on the count in the footer, shows everything Harness does beside the main agent: what is running, what has finished and what is scheduled. The selected item's task, activity, result or output is beside the list; in a narrow terminal, press `i` for it. Enter, or `m`, opens a subagent in the chat. `x` twice stops a subagent, a background job or a background workflow.
+
+[`/settings` → **Interface** → **Subagent list**](settings.md) turns the list under the prompt off.
 
 [`/settings` → **Subagents**](settings.md#subagents) chooses the models subagents may run on.
 
 ### Schedules and watching
 
-The `/work` dashboard lists schedules that have not ended, with this session's first. Enter shows the next run and the prompt. From a session the schedule belongs to, press `p` to pause or resume it, or `k` twice, one to three seconds apart, to delete it. The transcript shows when a schedule is created and when it starts a turn.
+`/work` lists schedules that have not ended, with this session's first, and shows the next run and the prompt of the selected one. From a session the schedule belongs to, press `p` to pause or resume it, or `x` twice to delete it. The transcript shows when a schedule is created and when it starts a turn.
 
 Schedules run only while Harness is open. Separate windows do not see each other's changes, so manage a schedule from one window. For a watch without a set interval, the agent is encouraged to use a background job that wakes it only when something changes. The job ends with the session. See [ADR 0022](adr/0022-schedules-and-watching.md).
 
