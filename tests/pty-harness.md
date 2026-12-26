@@ -57,7 +57,7 @@ Every case also checks that the terminal is restored and that Harness is gone.
 | `y-todos` | `/todos` follows Harness's list |
 | `cwd-transition` | `/cd` accepts valid directories and rejects others without a change |
 | `skills-scope` | Skills follow the session's directory |
-| `work` | `/work` shows a job, follows its output and stops it on the second `k` |
+| `work` | `/work` shows a job, follows its output and stops it on the second `x` |
 | `custom-provider` | The [provider editor](../docs/custom-providers.md) end to end. The key never reaches the screen or a log |
 | `session-state` | `/status` and `/clear` keep the session and what is staged |
 | `early-local` | Typing and local commands work while connecting; Enter waits |
