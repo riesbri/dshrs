@@ -17988,7 +17988,7 @@ fn the_selected_subagent_stays_selected_when_the_roster_is_read_again() {
     }
     let rows = screen_rows(&mut app, 100, 24);
     assert!(
-        rows[22].contains("› ├ ● agent 5") && rows[23].contains("↑ 1  ↓ 1 more"),
+        rows[22].contains("› ├ ● agent 5") && rows[23].contains("↓ 1 more"),
         "{rows:#?}"
     );
     run_agents(&mut app, 2, 6, 0);
@@ -18013,11 +18013,11 @@ fn a_listed_subagent_opens_by_click_and_the_wheel_scrolls_the_list() {
     app.mouse_event(at(MouseEventKind::ScrollDown, 21), now);
     let rows = screen_rows(&mut app, 100, 24);
     assert!(
-        rows[18].contains("agent 1") && rows[22].contains("agent 5"),
+        rows[17].contains("agent 1") && rows[22].contains("agent 6"),
         "{rows:#?}"
     );
-    app.mouse_event(at(MouseEventKind::Down(MouseButton::Left), 20), now);
-    app.mouse_event(at(MouseEventKind::Up(MouseButton::Left), 20), now);
+    app.mouse_event(at(MouseEventKind::Down(MouseButton::Left), 19), now);
+    app.mouse_event(at(MouseEventKind::Up(MouseButton::Left), 19), now);
     assert!(work_calls(&mut app).iter().any(|call| matches!(
         call, WorkCall::Conversation { child_id, active: true } if child_id == "child-3"
     )));
@@ -18095,7 +18095,10 @@ fn listed_names_never_break_the_screen_at_any_size() {
     }
     let rows = screen_rows(&mut app, 60, 24);
     // What each does and for how long share columns, wide glyphs too.
-    let list = &rows[18..23];
+    let list: Vec<_> = rows
+        .iter()
+        .filter(|row| row.contains('├') || row.contains('└'))
+        .collect();
     assert!(
         list.iter()
             .all(|row| row.contains("  Running") && row.ends_with("  2h 30m  ")),

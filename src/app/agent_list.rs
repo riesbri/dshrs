@@ -90,7 +90,7 @@ impl App {
             } => {
                 if self.stop_requested == Some(request_id) {
                     self.stop_requested = None;
-                    return self.stop_answered(status, message);
+                    return self.stop_answered(status, message, now);
                 }
                 if self.agent_message_answered(request_id, status, message, message_id.as_deref()) {
                     return;
@@ -199,18 +199,27 @@ impl App {
     /// `x` on a listed subagent or workflow: the second one stops it.
     fn stop_listed(&mut self, now: Instant) -> Option<Effect> {
         let (key, name, stop) = self.agent_list.selected_stop()?;
-        let (name, stop) = match stop {
-            Ok(stop) => (name.to_owned(), stop.clone()),
+        let (key, name, stop) = match stop {
+            Ok(stop) => (key.to_owned(), name.to_owned(), stop.clone()),
             Err(reason) => {
                 self.notify(*reason, Tone::Info);
                 return None;
             }
         };
+        let request_id = next_request_id();
+        let call = match stop {
+            Stop::Dismiss => {
+                self.dismiss_listed(&key, now);
+                return None;
+            }
+            Stop::Subagent(run_id) => WorkCall::Interrupt { request_id, run_id },
+            Stop::Workflow(run_id) => WorkCall::StopWorkflow { request_id, run_id },
+        };
         if self.stop_requested.is_some() {
             self.notify("Still waiting for Harness to answer", Tone::Info);
             return None;
         }
-        match self.stop_confirm.press(key, None, now) {
+        match self.stop_confirm.press(&key, None, now) {
             Press::Confirmed => {}
             Press::Armed { .. } => {
                 self.notify(format!("Press x again to stop {name}"), Tone::Warning);
@@ -221,18 +230,33 @@ impl App {
                 return None;
             }
         }
-        let request_id = next_request_id();
+        if let WorkCall::Interrupt { run_id, .. } = &call {
+            self.note_stepped_in(run_id);
+        }
         self.stop_requested = Some(request_id);
-        Some(Effect::Control(Control::Work(match stop {
-            Stop::Subagent(run_id) => {
-                self.note_stepped_in(&run_id);
-                WorkCall::Interrupt { request_id, run_id }
-            }
-            Stop::Workflow(run_id) => WorkCall::StopWorkflow { request_id, run_id },
-        })))
+        self.agent_list.stopping(&key);
+        self.sync_work(now);
+        Some(Effect::Control(Control::Work(call)))
     }
 
-    fn stop_answered(&mut self, status: ActionStatus, message: &str) {
+    /// Removes the row of one that ended. If it is on screen, the main agent
+    /// takes its place.
+    fn dismiss_listed(&mut self, key: &str, now: Instant) {
+        self.agent_list.dismiss(key);
+        let open = self.agent_list.open(key);
+        if let (Some(Open::Agent(target)), Some(view)) = (open, &self.view)
+            && view.target().child_id == target.child_id
+        {
+            self.close_agent_view(now);
+        }
+        self.sync_work(now);
+    }
+
+    fn stop_answered(&mut self, status: ActionStatus, message: &str, now: Instant) {
+        if status != ActionStatus::Requested {
+            self.agent_list.not_stopped();
+            self.sync_work(now);
+        }
         match status {
             ActionStatus::Requested => self.notify(
                 "Stop requested · Harness tells the agent that started it",

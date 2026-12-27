@@ -10,7 +10,7 @@ use crate::{
     transcript::truncate,
     transport::ModelChange,
     viewport::Geometry,
-    work::{conversation::Status, model::WorkCounts},
+    work::{conversation::Status, list::Stop, model::WorkCounts},
 };
 use ratatui::{
     Frame,
@@ -1448,8 +1448,14 @@ fn composer_label(app: &App, width: u16) -> Option<String> {
     if let Some(view) = app.agent_view() {
         let room = usize::from(width).saturating_sub(4);
         let name = display::single_line(&view.target().name);
-        let path = app.agent_list.path();
-        let label = path.filter(|path| path.width() <= room).unwrap_or(name);
+        // Too narrow for the whole way there, it says at least that there is one.
+        let label = match app.agent_list.path() {
+            [] => name,
+            path => [path.join(" › "), format!("… › {name}")]
+                .into_iter()
+                .find(|label| label.width() <= room)
+                .unwrap_or(name),
+        };
         return (room > 0).then(|| truncate(&label, room));
     }
     let label = if app.shell_draft() {
@@ -1835,8 +1841,12 @@ fn footer_line(
             let mut used = prefix;
             let mut gap = separator;
             let focused = app.agent_list.focused() && !completing;
-            let stops =
-                focused && (app.agent_list.selected_stop()).is_some_and(|(.., stop)| stop.is_ok());
+            let stop = app.agent_list.selected_stop();
+            let stop = stop.and_then(|(.., stop)| stop.as_ref().ok());
+            let stop = stop.map(|stop| match stop {
+                Stop::Dismiss => "remove",
+                _ => "stop",
+            });
             let back = if app.viewing() {
                 "main agent"
             } else {
@@ -1846,7 +1856,7 @@ fn footer_line(
             for (key, action) in [
                 ("↑↓", focused.then_some("select")),
                 ("Enter", if focused { Some("open") } else { enter }),
-                ("x", stops.then_some("stop")),
+                ("x", stop.filter(|_| focused)),
                 ("Esc", focused.then_some(back)),
                 ("↓", listed),
                 ("?", (!focused).then_some("shortcuts")),

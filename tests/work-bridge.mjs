@@ -717,6 +717,46 @@ test('a subagent started by another subagent keeps its outcome too', { timeout: 
   assert.deepEqual([deep.id, deep.outcome, deep.task, deep.result], ['deep', 'completed', 'Dig here', 'Found it.'])
 })
 
+test('a nested subagent runs until its run ends, not while it is loaded', { timeout: 5000 }, async t => {
+  // Harness lists a session as running for as long as it is in memory.
+  const child = { session: { id: 'child', seq: 0 }, status: 'running', ctx: fakeContext() }
+  const deep = { session: { id: 'deep', seq: 0 }, status: 'running', ctx: fakeContext() }
+  const entry = (id, parentId, depth) => ({ kind: 'child', id, parentId, depth, mode: 'continuable', label: id, activity: 'running' })
+  const ctx = fakeContext({
+    agents: new Map([['s', { session: { id: 's' } }], ['child', child], ['deep', deep]]),
+    services: { subagents: {
+      listDescendants: async () => [entry('child', 's', 1), entry('deep', 'child', 2)],
+      capacityOf: () => ({ running: 1, limit: 8 }),
+    } },
+  })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  ctx.emit('subagent/start', { runId: 'r1', provider: 'spawn', parentSessionId: 's', id: 'child', local: true })
+  await bridge.settle()
+  const nested = { runId: 'r2', provider: 'spawn', parentSessionId: 'child', id: 'deep', local: true }
+  ctx.emit('subagent/start', nested)
+  const state = async () => {
+    await bridge.settle()
+    const { others } = (await bridge.call('work/snapshot', { sessionId: 's' })).result
+    const { running, busy } = others.find(other => other.id === 'deep')
+    return [running, busy]
+  }
+  const word = async () => {
+    await bridge.settle()
+    const { others } = (await bridge.call('work/snapshot', { sessionId: 's' })).result
+    return others.find(other => other.id === 'deep').activity?.word
+  }
+  assert.deepEqual(await state(), [true, true])
+  assert.equal(await word(), 'waiting', 'for the model')
+  deep.ctx.emit('agent/assistant-stream', { agent: deep, frame: { type: 'start', attemptId: 'a' } })
+  deep.ctx.emit('agent/assistant-stream', { agent: deep, frame: { type: 'chunk', attemptId: 'a', chunk: { type: 'reasoning-delta', text: 'hm' } } })
+  assert.equal(await word(), 'thinking')
+  deep.status = 'idle'
+  assert.deepEqual(await state(), [true, undefined], 'its run is open: it waits')
+  ctx.emit('subagent/end', { ...nested, stopReason: 'completed' })
+  assert.deepEqual(await state(), [false, undefined], 'still loaded, but it has ended')
+})
+
 test('a workflow lists every finished agent once it is asked for', { timeout: 5000 }, async t => {
   const session = { id: 's' }
   const ctx = fakeContext({ agents: new Map([['s', { session }]]) })
@@ -1383,7 +1423,7 @@ async function openConversations(t, { listed, reading } = {}) {
     done: { inheritedEventCount: 0, events: [{ type: 'turn/start', seq: 0, data: {} }, { type: 'turn/end', seq: 1, data: { reason: { kind: 'completed' } } }] },
     fork: { inheritedEventCount: 1, events: [{ type: 'turn/start', seq: 0, data: {} }, { type: 'tool/call', seq: 1, data: { callId: 'own', name: 'read', arguments: '{}' } }] },
   }
-  const agent = { session: child }
+  const agent = { status: 'running', session: child }
   const observed = []
   const ctx = fakeContext({
     agents: new Map([['s', { session: { id: 's' } }], ['child', agent]]),
@@ -1478,7 +1518,7 @@ test('finished conversations are read from storage, without the inherited part',
   assert.deepEqual(snapshot.others, [
     { id: 'fork', label: 'forked', mode: 'continuable', depth: 2, running: false },
     { id: 'done', label: 'Done', mode: 'continuable', depth: 1, running: false },
-    { id: 'child', label: 'Live', mode: 'continuable', depth: 1, running: true },
+    { id: 'child', label: 'Live', mode: 'continuable', depth: 1, running: true, busy: true },
   ])
   assert.equal(snapshot.capabilities.conversations, true)
   await bridge.call('work/conversation', { sessionId: 's', childId: 'done', active: true })

@@ -1,13 +1,14 @@
 //! The running subagents under the prompt, as a tree below the main agent.
 //!
-//! It draws the shared `WorkStore` and owns only what is selected. `App`
+//! It draws the shared `WorkStore`. Its own are the selection, the rows the user
+//! removed or is stopping, and the way to the conversation on screen. `App`
 //! decides what opening or stopping a row does.
 
 use super::conversation::Target;
 use super::flat;
 use super::model::{
-    MemberOutcome, OtherSubagent, Outcome, SubagentItem, WorkCounts, WorkKey, WorkflowItem,
-    WorkflowMember,
+    Activity, ActivityWord, MemberOutcome, OtherSubagent, Outcome, SubagentItem, WorkCounts,
+    WorkKey, WorkflowItem, WorkflowMember,
 };
 use super::store::WorkStore;
 use crate::{
@@ -25,14 +26,14 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
-/// Subagents shown at once; the rest scrolls.
-const MAX_ROWS: usize = 5;
+/// Rows shown at once, the main agent's among them; the rest scrolls.
+const MAX_ROWS: usize = 6;
 /// Columns between the parts of a row.
 const GAP: usize = 2;
 /// Columns a name may take.
 const MAX_NAME: usize = 32;
 /// How long a subagent stays listed once it finished, or failed to.
-const DONE_MS: u64 = 10_000;
+const DONE_MS: u64 = 5_000;
 const FAILED_MS: u64 = 30_000;
 const MAIN: &str = "main";
 const ENDED: &str = "It has already ended";
@@ -49,9 +50,11 @@ pub enum Open {
     Workflow(String),
 }
 
-/// What can be stopped by itself.
+/// What `x` does to a row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
+    /// It has ended: only its row goes.
+    Dismiss,
     Subagent(String),
     Workflow(String),
 }
@@ -63,6 +66,8 @@ enum Mark {
     None,
     /// It works: the dot pulses.
     Busy,
+    /// It waits for the model, or is being stopped: the dot rests.
+    Resting,
     /// It waits, for its own agents or for a message.
     Waiting,
     Done,
@@ -71,16 +76,31 @@ enum Mark {
 }
 
 impl Mark {
-    fn working(busy: bool) -> Self {
-        if busy { Self::Busy } else { Self::Waiting }
+    fn of(item: &SubagentItem) -> Self {
+        match &item.activity {
+            // Harness does not say what an external one does.
+            None if item.busy && !item.local => Self::Busy,
+            activity => Self::doing(item.busy, activity.as_ref()),
+        }
+    }
+
+    fn doing(busy: bool, activity: Option<&Activity>) -> Self {
+        match activity.map(|activity| activity.word) {
+            _ if !busy => Self::Waiting,
+            None | Some(ActivityWord::Waiting) => Self::Resting,
+            Some(_) => Self::Busy,
+        }
     }
 }
 
+#[derive(Clone)]
 struct Row {
     key: String,
     name: String,
     /// When it started, and when it ended if it did.
     time: Option<(u64, Option<u64>)>,
+    /// The run that ended.
+    run: Option<String>,
     doing: String,
     mark: Mark,
     /// How far below the main agent, and the lines that lead there.
@@ -98,6 +118,12 @@ pub struct AgentList {
     /// When it got its first row; its dots pulse from there.
     pub since: Option<Instant>,
     rows: Vec<Row>,
+    /// Ended ones whose rows the user removed, by run.
+    dismissed: HashSet<String>,
+    /// Rows the user stopped, until Harness reports the end.
+    stopping: HashSet<String>,
+    /// The names from the main agent to the conversation on screen.
+    path: Vec<String>,
     /// Workflows whose agents are listed under them.
     expanded: HashSet<String>,
     /// The row of the conversation on screen.
@@ -121,6 +147,9 @@ impl Default for AgentList {
             enabled: true,
             since: None,
             rows: Vec::new(),
+            dismissed: HashSet::new(),
+            stopping: HashSet::new(),
+            path: Vec::new(),
             expanded: HashSet::new(),
             shown: 0,
             expires: None,
@@ -153,8 +182,11 @@ impl AgentList {
     pub fn sync(&mut self, work: &WorkStore, viewed: Option<&Target>, now: Instant) {
         self.rows.clear();
         self.expires = None;
-        if self.enabled {
-            self.list(work, viewed, now);
+        self.list(work, viewed, now);
+        self.path = self.path_to(viewed);
+        if !self.enabled {
+            self.rows.clear();
+            self.expires = None;
         }
         self.since = (!self.rows.is_empty()).then(|| self.since.unwrap_or(now));
         let shown = |row: &Row| matches!((&row.open, viewed), (Open::Agent(target), Some(viewed)) if target.child_id == viewed.child_id);
@@ -170,41 +202,48 @@ impl AgentList {
         let now_ms = work.ms_at(now);
         // Those not listed yet; each goes below the one that started it.
         let mut open: Vec<&OtherSubagent> = Vec::new();
+        let mut leaving: Vec<(&String, u64)> = Vec::new();
+        let ended = |run: &String| {
+            let mut ended = snapshot.others.iter().filter_map(|of| of.ended.as_ref());
+            ended.any(|ended| ended.run_id == *run)
+        };
+        self.dismissed.retain(ended);
         for other in &snapshot.others {
             let ended = other.ended.as_ref();
-            let lingers = ended
-                .filter(|_| other.depth <= 1 && other.workflow_id.is_none())
+            let goes_at = ended
+                .filter(|_| other.workflow_id.is_none())
+                .filter(|ended| !self.dismissed.contains(&ended.run_id))
                 .map(|ended| match ended.outcome {
                     Outcome::Completed => ended.ended_at_ms + DONE_MS,
                     _ => ended.ended_at_ms + FAILED_MS,
                 })
                 .filter(|at| now_ms < *at);
-            if let Some(at) = lingers.and_then(|at| work.instant_of(at)) {
-                self.expires = Some(self.expires.map_or(at, |known| known.min(at)));
-            }
+            leaving.extend(goes_at.map(|at| (&other.id, at)));
             let on_screen = viewed.is_some_and(|viewed| viewed.child_id == other.id);
-            if other.running || lingers.is_some() || on_screen {
+            if other.running || goes_at.is_some() || on_screen {
                 open.push(other);
             }
         }
-        let mut rows: Vec<Row> = Vec::new();
+        // What the main agent started, each with what is below it.
+        let mut blocks: Vec<Vec<Row>> = Vec::new();
         for item in &snapshot.subagents {
             open.retain(|other| other.id != item.id);
-            nest(&mut rows, subagent_row(item), &item.id, &mut open, &family);
+            blocks.push(nest(subagent_row(item), &item.id, &mut open, &family));
         }
         for flow in &snapshot.workflows {
-            rows.push(workflow_row(flow));
+            let mut rows = vec![workflow_row(flow)];
             let expanded = self.expanded.contains(&flow.id);
             for member in &flow.members {
                 open.retain(|other| other.id != member.child_id);
                 let row = member_row(flow, member);
                 if expanded && member.outcome.is_none() || family.contains(&member.child_id) {
-                    nest(&mut rows, row, &member.child_id, &mut open, &family);
+                    rows.extend(nest(row, &member.child_id, &mut open, &family));
                 } else {
-                    // The workflow's row stands for them all.
-                    take_below(&member.child_id, &mut open);
+                    // The workflow counts its own agents, not what they started.
+                    rows[0].more += take_below(&member.child_id, &mut open);
                 }
             }
+            blocks.push(rows);
         }
         // What is left goes on after the one that started it finished.
         while !open.is_empty() {
@@ -214,8 +253,19 @@ impl AgentList {
             };
             let root = open.iter().position(started_here).unwrap_or(0);
             let other = open.remove(root);
-            nest(&mut rows, other_row(other), &other.id, &mut open, &family);
+            // One that ended is listed only below the one that started it.
+            if other.running || other.depth <= 1 || family.contains(&other.id) {
+                blocks.push(nest(other_row(other), &other.id, &mut open, &family));
+            }
         }
+        // In the order they started, so that one that ends keeps its place.
+        blocks.sort_by_key(|rows| rows[0].time.map_or(u64::MAX, |(started, _)| started));
+        let mut rows = blocks.concat();
+        // One that is not listed needs no redraw when its time is over.
+        let listed = leaving
+            .iter()
+            .filter(|(id, _)| rows.iter().any(|row| opens(row, id)));
+        self.expires = listed.filter_map(|(_, at)| work.instant_of(*at)).min();
         // One that is no longer known at all is still on screen.
         if let Some(viewed) = viewed
             && rows.iter().all(|row| !opens(row, &viewed.child_id))
@@ -239,21 +289,53 @@ impl AgentList {
             rows.insert(0, main);
             draw_guides(&mut rows);
         }
+        self.stopping
+            .retain(|key| rows.iter().any(|row| row.key == *key && row.running()));
+        for row in &mut rows {
+            if self.stopping.contains(&row.key) {
+                row.mark = Mark::Resting;
+                row.doing = "Stopping".into();
+            }
+        }
         self.rows = rows;
     }
 
-    /// The conversation on screen and those above it, from the main agent.
-    pub fn path(&self) -> Option<String> {
-        let mut depth = self.rows.get(self.shown)?.depth + 1;
-        let mut names: Vec<&str> = Vec::new();
-        for row in self.rows[..=self.shown].iter().rev() {
+    /// The names from the main agent to the conversation on screen.
+    pub fn path(&self) -> &[String] {
+        &self.path
+    }
+
+    fn path_to(&self, viewed: Option<&Target>) -> Vec<String> {
+        let shown = |row: &Row| viewed.is_some_and(|viewed| opens(row, &viewed.child_id));
+        let Some(at) = self.rows.iter().position(shown) else {
+            return Vec::new();
+        };
+        let mut depth = self.rows[at].depth + 1;
+        let mut names = Vec::new();
+        for row in self.rows[..=at].iter().rev() {
             if row.depth < depth {
                 depth = row.depth;
-                names.push(&row.name);
+                names.push(row.name.clone());
             }
         }
         names.reverse();
-        Some(names.join(" › "))
+        names
+    }
+
+    /// Removes the row of a subagent that ended at the next `sync`.
+    pub fn dismiss(&mut self, key: &str) {
+        let row = self.rows.iter().find(|row| row.key == key);
+        self.dismissed.extend(row.and_then(|row| row.run.clone()));
+    }
+
+    /// The row says that it is being stopped from the next `sync` on.
+    pub fn stopping(&mut self, key: &str) {
+        self.stopping.insert(key.to_owned());
+    }
+
+    /// Harness did not stop what the user asked it to.
+    pub fn not_stopped(&mut self) {
+        self.stopping.clear();
     }
 
     /// When a row goes by itself.
@@ -499,6 +581,7 @@ impl Row {
             key,
             name: flat(name),
             time: None,
+            run: None,
             doing: String::new(),
             mark: Mark::None,
             depth: 1,
@@ -507,6 +590,10 @@ impl Row {
             open: Open::Main,
             stop: Err("Only subagents and workflows are stopped from this list"),
         }
+    }
+
+    fn running(&self) -> bool {
+        matches!(self.mark, Mark::Busy | Mark::Resting | Mark::Waiting)
     }
 
     /// What comes before the name: its place in the tree, then its mark.
@@ -526,9 +613,9 @@ impl Row {
         let workflow = matches!(self.open, Open::Workflow(_));
         let mark = match self.mark {
             Mark::None => return String::new(),
-            Mark::Busy if workflow => "◆",
+            Mark::Busy | Mark::Resting if workflow => "◆",
             Mark::Waiting if workflow => "◇",
-            Mark::Busy => "●",
+            Mark::Busy | Mark::Resting => "●",
             Mark::Waiting => "○",
             Mark::Done => "✓",
             Mark::Stopped => "⊘",
@@ -554,6 +641,7 @@ impl Row {
         let t = theme::get();
         let mark = match self.mark {
             Mark::Busy => bright.map_or(t.accent(), |bright| t.pulse(bright)),
+            Mark::Resting => t.accent(),
             Mark::None | Mark::Waiting => t.muted(),
             Mark::Done => t.fg(t.good),
             Mark::Stopped => t.fg(t.warn),
@@ -626,20 +714,14 @@ fn family(others: &[OtherSubagent], viewed: Option<&Target>) -> HashSet<String> 
     family
 }
 
-/// Adds `row` and, out of `open`, what the subagent `id` started: as rows if it
-/// is in `family`, else as a number.
-fn nest(
-    rows: &mut Vec<Row>,
-    row: Row,
-    id: &str,
-    open: &mut Vec<&OtherSubagent>,
-    family: &HashSet<String>,
-) {
-    let (at, depth) = (rows.len(), row.depth + 1);
-    rows.push(row);
+/// `row` and, out of `open`, what the subagent `id` started: as rows if it is
+/// in `family`, else as a number.
+fn nest(row: Row, id: &str, open: &mut Vec<&OtherSubagent>, family: &HashSet<String>) -> Vec<Row> {
+    let depth = row.depth + 1;
+    let mut rows = vec![row];
     if !family.contains(id) {
-        rows[at].more = take_below(id, open);
-        return;
+        rows[0].more = take_below(id, open);
+        return rows;
     }
     while let Some(index) = started_by(id, open) {
         let other = open.remove(index);
@@ -647,8 +729,9 @@ fn nest(
             depth,
             ..other_row(other)
         };
-        nest(rows, row, &other.id, open, family);
+        rows.extend(nest(row, &other.id, open, family));
     }
+    rows
 }
 
 /// Takes all that `id` started out of `open`, and says how many run.
@@ -671,8 +754,8 @@ fn draw_guides(rows: &mut [Row]) {
     let mut follows: Vec<bool> = Vec::new();
     for row in rows.iter_mut().rev() {
         follows.resize(row.depth + 1, false);
-        for follows in follows.iter().take(row.depth).skip(1) {
-            row.guide.push_str(if *follows { "│ " } else { "  " });
+        for more in follows.iter().take(row.depth).skip(1) {
+            row.guide.push_str(if *more { "│ " } else { "  " });
         }
         if row.depth > 0 {
             row.guide
@@ -693,7 +776,7 @@ fn subagent_row(item: &SubagentItem) -> Row {
             .activity
             .as_ref()
             .map_or_else(String::new, |activity| activity.line()),
-        mark: Mark::working(item.busy),
+        mark: Mark::of(item),
         open: if item.local {
             Open::Agent(Target::run(item))
         } else {
@@ -710,10 +793,16 @@ fn subagent_row(item: &SubagentItem) -> Row {
 fn workflow_row(flow: &WorkflowItem) -> Row {
     let mut doing = flow.phase.as_deref().map(flat).unwrap_or("Workflow".into());
     doing.push_str(&format!(" · {} active", flow.members_active));
+    let mut agents = flow.members.iter().filter_map(|of| of.subagent.as_ref());
+    let works = agents.any(|item| Mark::of(item) == Mark::Busy);
     Row {
         time: Some((flow.started_at_ms, None)),
         doing,
-        mark: Mark::working(flow.members_executing > 0),
+        mark: match flow.members_executing {
+            0 => Mark::Waiting,
+            _ if works => Mark::Busy,
+            _ => Mark::Resting,
+        },
         open: Open::Workflow(flow.id.clone()),
         stop: flow
             .stoppable
@@ -758,23 +847,30 @@ fn other_row(other: &OtherSubagent) -> Row {
     let result = ended.and_then(|ended| ended.result.as_deref()).map(flat);
     let result = result.filter(|result| !result.is_empty());
     let (mark, doing) = match ended.map(|ended| ended.outcome) {
-        Some(Outcome::Failed) => (Mark::Failed, "Failed"),
-        Some(Outcome::Stopped) => (Mark::Stopped, "Stopped"),
-        _ if other.running => (Mark::Busy, "Running"),
-        _ => (Mark::Done, "Finished"),
+        Some(Outcome::Failed) => (Mark::Failed, "Failed".into()),
+        Some(Outcome::Stopped) => (Mark::Stopped, "Stopped".into()),
+        None if other.running => {
+            let activity = other.activity.as_ref();
+            let doing = activity.map_or_else(|| "Running".into(), Activity::line);
+            (Mark::doing(other.busy, activity), doing)
+        }
+        _ => (Mark::Done, "Finished".to_owned()),
     };
     Row {
         time: ended.map(|ended| (ended.started_at_ms, Some(ended.ended_at_ms))),
+        run: ended.map(|ended| ended.run_id.clone()),
         doing: match result.filter(|_| mark == Mark::Done) {
             Some(result) => format!("{doing} · {result}"),
-            None => doing.into(),
+            None => doing,
         },
         mark,
-        stop: Err(if other.running {
-            "Another subagent started this one: stop that one, or message it"
+        stop: if other.running {
+            Err("Another subagent started this one: stop that one, or message it")
+        } else if ended.is_some() {
+            Ok(Stop::Dismiss)
         } else {
-            ENDED
-        }),
+            Err(ENDED)
+        },
         open: Open::Agent(Target::other(other)),
         ..Row::new(other.key().as_wire(), other.name())
     }

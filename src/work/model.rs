@@ -261,6 +261,13 @@ pub struct Activity {
 }
 
 impl Activity {
+    fn parse(value: &Value) -> Option<Self> {
+        Some(Self {
+            word: ActivityWord::parse(value["word"].as_str()?)?,
+            title: nonempty(&value["title"]),
+        })
+    }
+
     /// `Reading src/auth.rs`.
     pub fn line(&self) -> String {
         let word = self.word.label();
@@ -455,6 +462,9 @@ pub struct OtherSubagent {
     /// Edges from the watched session; 1 is a direct child.
     pub depth: u64,
     pub running: bool,
+    /// It works now, rather than waits for what it started.
+    pub busy: bool,
+    pub activity: Option<Activity>,
     /// Who started it: the watched session or another subagent.
     pub parent_id: Option<String>,
     /// The workflow it was an agent of.
@@ -1181,6 +1191,8 @@ fn parse_snapshot(value: &Value) -> Option<WorkSnapshot> {
                 label: nonempty(&item["label"]),
                 depth: number(&item["depth"]).unwrap_or(1),
                 running: bool_field(&item["running"]),
+                busy: bool_field(&item["busy"]),
+                activity: Activity::parse(&item["activity"]),
                 parent_id: id_field(item, "parentId"),
                 workflow_id: id_field(item, "workflowId"),
                 ended: parse_ended(item),
@@ -1275,13 +1287,6 @@ fn parse_member(value: &Value) -> Option<WorkflowMember> {
 fn parse_subagent(value: &Value, detail: bool) -> Option<SubagentItem> {
     let run_id = id_field(value, "runId")?;
     let id = id_field(value, "id")?;
-    let activity = value["activity"].as_object().and_then(|_| {
-        let word = ActivityWord::parse(value["activity"]["word"].as_str()?)?;
-        Some(Activity {
-            word,
-            title: nonempty(&value["activity"]["title"]),
-        })
-    });
     Some(SubagentItem {
         id,
         run_id,
@@ -1289,7 +1294,7 @@ fn parse_subagent(value: &Value, detail: bool) -> Option<SubagentItem> {
         label: nonempty(&value["label"]),
         local: bool_field(&value["local"]),
         started_at_ms: number(&value["startedAt"]).unwrap_or(0),
-        activity,
+        activity: Activity::parse(&value["activity"]),
         busy: bool_field(&value["busy"]),
         interruptible: bool_field(&value["interruptible"]),
         route: if detail {

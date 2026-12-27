@@ -12,8 +12,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Edit a pasted block:** Ctrl+P opens it in a panel with the prompt's editing keys. Ctrl+P and Ctrl+N also step through prompt history.
 - **Prompt history across sessions:** ↑ and Ctrl+R also bring back prompts and commands sent from the same directory before. They are saved as plain text in files only you can read; the [guide](docs/guide.md#prompts) says how to forget them.
 - **Shell mode:** start a prompt with `!` to run a shell command. The output appears in the transcript, and the model sees it with your next prompt.
-- **Running subagents under the prompt:** a dot pulses beside each one that works. Press ↓ to enter the list and Enter, or click, to open a conversation in place of the main one. Esc returns. `/settings` → **Interface** turns the list off.
-- **Message a subagent:** with its conversation open, the prompt goes to it, whether it is running or has finished.
+- **Running subagents under the prompt:** they form a tree below the main agent, and a dot pulses beside each one that is doing something. Finished ones leave after a few seconds. Press ↓ to enter the list and Enter, or click, to open a conversation in place of the main one. Esc returns. `/settings` → **Interface** turns the list off.
+- **Message a subagent:** with its conversation open, the prompt goes to it, whether it is running or has finished. What the main agent told it is shown under **From main**.
 - **Subagent limit:** `/settings` → **Subagents** → **Active at once** sets how many subagents a session may run at the same time.
 
 ### Changed

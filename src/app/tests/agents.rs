@@ -612,16 +612,16 @@ fn a_subagent_stays_listed_a_while_after_it_ended() {
         "capabilities": {}, "counts": {}, "others": [ended("broke", "failed"),
         ended("halted", "stopped"), ended("done", "completed"),
         {"id": "new", "label": "new", "depth": 1, "running": false, "runId": "new",
-            "outcome": "completed", "result": "42 passed", "startedAt": 0, "endedAt": 65_000}]});
+            "outcome": "completed", "result": "42 passed", "startedAt": 0, "endedAt": 67_000}]});
     let call = work.tick(now).unwrap();
     work.apply(&complete(call, &value, None, "s").unwrap(), now);
     let mut list = AgentList::default();
     list.sync(&work, None, now);
-    assert_eq!(list.deadline(), Some(now + Duration::from_secs(5)));
+    assert_eq!(list.deadline(), Some(now + Duration::from_secs(2)));
     let open = |list: &AgentList, id: &str| list.open(&format!("other-subagent:{id}")).is_some();
     assert!(open(&list, "broke") && open(&list, "halted") && open(&list, "new"));
     assert!(!open(&list, "done"), "one that finished goes sooner");
-    list.sync(&work, None, now + Duration::from_secs(5));
+    list.sync(&work, None, now + Duration::from_secs(2));
     assert!(!open(&list, "new"));
     let goes = now + Duration::from_secs(20);
     assert_eq!(list.deadline(), Some(goes));
@@ -738,66 +738,263 @@ fn what_another_agent_wrote_settles_none_of_the_users_messages() {
     assert_eq!(app.waiting().count(), 1);
 }
 
-#[test]
-fn the_list_is_a_tree_and_counts_what_it_leaves_out() {
-    use crate::work::{conversation::Target, list::AgentList, model::complete, store::WorkStore};
-    let now = Instant::now();
-    let mut work = WorkStore::default();
-    work.refresh(now);
-    let run = |id: &str| {
-        json!({"id": id, "runId": id, "backend": "spawn", "label": id, "local": true,
-            "startedAt": 0, "busy": true, "interruptible": true})
-    };
-    let below = |id: &str, parent: &str, depth: u64| json!({"id": id, "label": id, "depth": depth, "running": true, "parentId": parent});
-    let value = json!({"sessionId": "s", "revision": 1, "now": 70_000, "available": true,
-        "capabilities": {}, "counts": {}, "subagents": [run("scout"), run("critic")],
-        "others": [below("deep", "helper", 3), below("helper", "scout", 2),
-            below("orphan", "gone", 2)]});
-    let call = work.tick(now).unwrap();
-    work.apply(&complete(call, &value, None, "s").unwrap(), now);
-    let mut list = AgentList::default();
-    let mut rows = |viewed: Option<&str>| {
-        let viewed = viewed.map(|id| Target {
+/// What the list under the prompt shows of a snapshot, 60 columns wide.
+struct Listed {
+    work: crate::work::store::WorkStore,
+    list: crate::work::list::AgentList,
+    now: Instant,
+}
+
+impl Listed {
+    fn new(mut value: Value) -> Self {
+        let now = Instant::now();
+        let mut work = crate::work::store::WorkStore::default();
+        work.refresh(now);
+        let facts = json!({"sessionId": "s", "revision": 1, "now": 70_000, "available": true,
+            "capabilities": {}, "counts": {}});
+        for (key, fact) in facts.as_object().unwrap() {
+            value[key] = fact.clone();
+        }
+        let call = work.tick(now).unwrap();
+        let read = crate::work::model::complete(call, &value, None, "s");
+        work.apply(&read.unwrap(), now);
+        Self {
+            work,
+            list: Default::default(),
+            now,
+        }
+    }
+
+    /// The rows after `ms`, each without the time at its end.
+    fn rows(&mut self, viewed: Option<&str>, ms: u64) -> Vec<String> {
+        let viewed = viewed.map(|id| crate::work::conversation::Target {
             child_id: id.into(),
             name: id.into(),
         });
-        list.sync(&work, viewed.as_ref(), now);
+        let now = self.now + Duration::from_millis(ms);
+        self.list.sync(&self.work, viewed.as_ref(), now);
+        let height = self.list.height(20);
+        if height == 0 {
+            return Vec::new();
+        }
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 7)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, height)).unwrap();
         terminal
             .draw(|frame| {
-                list.render(frame, frame.area(), &work, false, None, now);
+                let pulse = Some((true, now));
+                self.list
+                    .render(frame, frame.area(), &self.work, false, pulse, now);
             })
             .unwrap();
         let screen = terminal.backend().to_string();
-        let names = screen.lines().map(|line| {
-            let line = line.trim_matches('"').trim().trim_end_matches("1m 10s");
-            line.trim_end()
-                .trim_end_matches("Running")
-                .trim_end()
-                .to_owned()
+        let rows = screen.lines().map(|line| {
+            // The time is in the last columns.
+            let line: String = line.trim_matches('"').chars().take(50).collect();
+            line.trim().to_owned()
         });
-        let names: Vec<String> = names.filter(|line| !line.is_empty()).collect();
-        (names, list.path())
-    };
-    let (names, _) = rows(None);
+        rows.filter(|row| !row.is_empty()).collect()
+    }
+}
+
+fn run(id: &str, started: u64, word: &str) -> Value {
+    json!({"id": id, "runId": id, "backend": "spawn", "label": id, "local": true,
+        "startedAt": started, "busy": true, "interruptible": true, "activity": {"word": word}})
+}
+
+fn below(id: &str, parent: &str, depth: u64) -> Value {
+    json!({"id": id, "label": id, "depth": depth, "running": true, "busy": true,
+        "activity": {"word": "running"}, "parentId": parent})
+}
+
+fn done(id: &str, started: u64, ended: u64) -> Value {
+    json!({"id": id, "label": id, "depth": 1, "running": false, "runId": id,
+        "outcome": "completed", "startedAt": started, "endedAt": ended})
+}
+
+#[test]
+fn the_list_is_a_tree_and_counts_what_it_leaves_out() {
+    let mut listed = Listed::new(json!({
+        "subagents": [run("scout", 1, "thinking"), run("critic", 2, "thinking")],
+        "others": [below("deep", "helper", 3), below("helper", "scout", 2),
+            below("orphan", "gone", 2)],
+        "workflows": [{"id": "w", "label": "audit", "startedAt": 3, "state": "running",
+            "membersStarted": 1, "membersActive": 1, "membersExecuting": 1,
+            "members": [{"seq": 1, "label": "reader", "childId": "reader"}]}]}));
     assert_eq!(
-        names,
-        ["main", "├ ● scout (+2)", "├ ● critic", "└ ● orphan"]
-    );
-    let (names, path) = rows(Some("helper"));
-    assert_eq!(
-        names,
+        listed.rows(None, 0),
         [
             "main",
-            "├ ● scout",
-            "│ └ ● helper",
-            "│   └ ● deep",
-            "├ ● critic",
-            "↓ 1 more"
+            "├ ● scout (+2)  Thinking",
+            "├ ● critic      Thinking",
+            "├ ◆ audit       Workflow · 1 active",
+            "└ ● orphan      Running"
         ]
     );
-    assert_eq!(path.as_deref(), Some("main › scout › helper"));
+    assert!(listed.list.path().is_empty());
+    let rows = listed.rows(Some("helper"), 0);
+    assert_eq!(
+        rows[..4],
+        [
+            "main",
+            "├ ● scout     Thinking",
+            "│ └ ● helper  Running",
+            "│   └ ● deep  Running"
+        ]
+    );
+    assert_eq!(listed.list.path(), ["main", "scout", "helper"]);
+    // The list may be off: the prompt's border still says where one is.
+    listed.list.enabled = false;
+    assert!(listed.rows(Some("helper"), 0).is_empty());
+    assert_eq!(listed.list.path(), ["main", "scout", "helper"]);
+}
+
+#[test]
+fn a_folded_workflow_counts_what_its_agents_started() {
+    let mut listed = Listed::new(json!({
+        "others": [below("helper", "reader", 2)],
+        "workflows": [{"id": "w", "label": "audit", "startedAt": 3, "state": "running",
+            "membersStarted": 1, "membersActive": 1, "membersExecuting": 1,
+            "members": [{"seq": 1, "label": "reader", "childId": "reader"}]}]}));
+    assert!(listed.rows(None, 0)[1].contains("audit (+1)"));
+}
+
+#[test]
+fn five_subagents_fit_and_one_that_ends_keeps_its_place_until_it_goes() {
+    let mut listed = Listed::new(json!({
+        "subagents": [run("one", 1, "waiting"), run("three", 3, "waiting"),
+            run("four", 4, "waiting"), run("five", 5, "waiting")],
+        "others": [done("two", 2, 69_000)]}));
+    let rows = listed.rows(None, 0);
+    assert_eq!(rows.len(), 6, "{rows:#?}");
+    assert!(rows[2].starts_with("├ ✓ two"), "{rows:#?}");
+    assert!(listed.rows(None, 3_900)[2].contains("two"));
+    assert!(listed.rows(None, 4_000)[2].contains("three"));
+}
+
+#[test]
+fn only_a_subagent_that_does_something_pulses() {
+    crate::theme::with_test_palette("tide", || {
+        let mut idle = run("idle", 3, "waiting");
+        idle["busy"] = json!(false);
+        let mut listed = Listed::new(json!({
+            "subagents": [run("starts", 1, "waiting"), run("thinks", 2, "thinking"), idle]}));
+        listed.rows(None, 0);
+        let (list, work, now) = (&mut listed.list, &listed.work, listed.now);
+        let mut dots = |bright: bool| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 5)).unwrap();
+            terminal
+                .draw(|frame| {
+                    list.render(frame, frame.area(), work, false, Some((bright, now)), now);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            [2, 3, 4].map(|row| (buffer[(4, row)].symbol().to_owned(), buffer[(4, row)].fg))
+        };
+        let (bright, dim) = (dots(true), dots(false));
+        assert_eq!(bright[0], dim[0], "it waits for the model");
+        assert_ne!(bright[1].1, dim[1].1, "it thinks");
+        assert_eq!(bright[2], dim[2]);
+        assert_eq!([&bright[0].0, &bright[1].0, &bright[2].0], ["●", "●", "○"]);
+    });
+}
+
+#[test]
+fn a_nested_one_that_ended_lingers_only_beside_its_parent() {
+    let mut nested = done("helper", 2, 69_000);
+    nested["depth"] = json!(2);
+    nested["parentId"] = json!("scout");
+    let mut listed = Listed::new(json!({
+        "subagents": [run("scout", 1, "thinking")], "others": [nested]}));
+    let rows = listed.rows(None, 0);
+    assert_eq!(rows, ["main", "└ ● scout  Thinking"], "nor is it counted");
+    let rows = listed.rows(Some("scout"), 0);
+    assert!(rows[2].starts_with("  └ ✓ helper") || rows[2].starts_with("└ ✓ helper"));
+    assert_eq!(listed.rows(Some("scout"), 4_000).len(), 2);
+}
+
+#[test]
+fn a_nested_one_rests_while_it_waits_for_the_model() {
+    crate::theme::with_test_palette("tide", || {
+        let mut waits = below("waits", "gone", 2);
+        waits["activity"]["word"] = json!("waiting");
+        let mut listed = Listed::new(json!({"others": [waits, below("works", "gone", 2)]}));
+        assert_eq!(
+            listed.rows(None, 0),
+            ["main", "├ ● waits  Waiting", "└ ● works  Running"]
+        );
+        let (list, work, now) = (&mut listed.list, &listed.work, listed.now);
+        let mut dots = |bright: bool| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 4)).unwrap();
+            terminal
+                .draw(|frame| {
+                    list.render(frame, frame.area(), work, false, Some((bright, now)), now);
+                })
+                .unwrap();
+            [2, 3].map(|row| terminal.backend().buffer()[(4, row)].fg)
+        };
+        let (bright, dim) = (dots(true), dots(false));
+        assert_eq!(bright[0], dim[0]);
+        assert_ne!(bright[1], dim[1]);
+    });
+}
+
+/// `agent 1` has ended, and is on screen if `open`.
+fn ended(open: bool) -> App {
+    let mut app = if open {
+        viewing(1, 1)
+    } else {
+        agents_app(1, 0)
+    };
+    let mut agent = done("child-1", 0, 71_000);
+    agent["label"] = json!("agent 1");
+    let counts = json!({"workflows": 0, "subagents": 0, "jobs": 0});
+    let facts = json!({"sessionId": "s1", "revision": 2, "now": 72_000, "available": true,
+        "capabilities": {"subagents": true, "conversations": true, "message": true},
+        "counts": counts, "activity": true, "others": [agent]});
+    let changed = crate::work::model::notification("work/changed", &facts, "s1");
+    app.apply(Update::Work(changed.unwrap()));
+    app.tick(Instant::now() + Duration::from_secs(10));
+    let call = work_calls(&mut app).pop().expect("a read");
+    let read = crate::work::model::complete(call, &facts, None, "s1");
+    app.apply(Update::Work(read.unwrap()));
+    screen_rows(&mut app, 100, 24);
+    app
+}
+
+#[test]
+fn x_once_removes_one_that_ended_and_leaves_its_conversation() {
+    for open in [false, true] {
+        let mut app = ended(open);
+        assert!(
+            screen_rows(&mut app, 100, 24)
+                .concat()
+                .contains("✓ agent 1")
+        );
+        press(&mut app, KeyCode::Down);
+        let footer = screen_rows(&mut app, 100, 24).concat();
+        assert!(footer.contains("x remove"), "{footer}");
+        assert_eq!(press(&mut app, KeyCode::Char('x')), None);
+        assert!(!app.viewing());
+        let all = screen_rows(&mut app, 100, 24).concat();
+        assert!(!all.contains("agent 1"), "{all}");
+        type_text(&mut app, "next");
+        assert_eq!(app.draft.text(), "next", "the prompt has the keyboard");
+    }
+}
+
+#[test]
+fn one_that_is_not_listed_wakes_nothing_when_its_time_is_over() {
+    let mut nested = done("helper", 2, 69_000);
+    nested["depth"] = json!(2);
+    nested["parentId"] = json!("scout");
+    let mut listed = Listed::new(json!({
+        "subagents": [run("scout", 1, "thinking")], "others": [nested]}));
+    listed.rows(None, 0);
+    assert_eq!(listed.list.deadline(), None);
+    listed.rows(Some("scout"), 0);
+    assert!(listed.list.deadline().is_some());
 }
 
 #[test]
@@ -815,6 +1012,37 @@ fn another_session_takes_the_file_lookup_away() {
     let files = &app.files;
     assert!(files.pending.is_none() && files.dismissed.is_none() && !files.completing);
     assert_eq!(files.last_id, asked);
+}
+
+#[test]
+fn the_prompts_border_invents_no_way_to_a_subagent_it_does_not_know() {
+    let mut app = viewing(1, 0);
+    let border = |app: &mut App, width: u16| {
+        let rows = screen_rows(app, width, 24);
+        rows.into_iter().find(|row| row.starts_with('╭')).unwrap()
+    };
+    assert!(border(&mut app, 100).contains("╭ main › agent 1 "));
+    assert!(border(&mut app, 17).contains("… › agent 1"));
+    app.agent_list.clear();
+    let border = border(&mut app, 100);
+    assert!(border.contains("╭ agent 1 "), "{border}");
+}
+
+#[test]
+fn a_subagent_being_stopped_says_so_unless_harness_refuses() {
+    let mut app = agents_app(1, 0);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char('x'));
+    release(&mut app, 'x');
+    let Some(Effect::Control(Control::Work(WorkCall::Interrupt { request_id, .. }))) =
+        press(&mut app, KeyCode::Char('x'))
+    else {
+        panic!("not stopped");
+    };
+    let row = |app: &mut App| screen_rows(app, 100, 24)[23].clone();
+    assert!(row(&mut app).contains("● agent 1  Stopping"));
+    answer(&mut app, request_id, ActionStatus::Failed, None);
+    assert!(row(&mut app).contains("Reading"), "{}", row(&mut app));
 }
 
 #[test]

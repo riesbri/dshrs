@@ -1108,6 +1108,10 @@ const WORK_OUTCOMES = { completed: 'completed', aborted: 'stopped' }
 const textBlocks = content => typeof content === 'string' ? content
   : (Array.isArray(content) ? content : []).filter(block => block?.type === 'text').map(block => String(block.text ?? '')).join('\n')
 
+/** What an observer reads, as a snapshot has it. */
+const activityOf = reading => reading?.word === undefined ? {}
+  : { activity: { word: reading.word, ...reading.title === undefined ? {} : { title: reading.title } } }
+
 /** What a live subagent was told first, without what it copied from its parent. */
 function taskOf(child) {
   const session = child?.session
@@ -1383,14 +1387,16 @@ class WorkTracker {
   }
 
   /**
-   * A run that another subagent of this session started. Only its outcome is
-   * kept: discovery lists it, and its own parent is the one that controls it.
+   * A run that another subagent of this session started. Its activity and its
+   * outcome are kept: discovery lists it, and its own parent controls it.
    */
   handleNestedStart(runId, info) {
     if (!this.isDescendant(String(info.parentSessionId))) return
     const id = String(info.id ?? '')
-    this.nested.set(runId, { runId, id, startedAt: Date.now(), task: this.outcomes.get(id)?.task })
+    const epoch = { runId, id, local: info.local === true, startedAt: Date.now(), task: this.outcomes.get(id)?.task }
+    this.nested.set(runId, epoch)
     this.outcomes.delete(id)
+    this.attachObserver(epoch)
     this.refreshDiscovery()
   }
 
@@ -1447,7 +1453,7 @@ class WorkTracker {
         this.rootSession = agent.session
       }
     }
-    for (const epoch of this.epochs.values()) {
+    for (const epoch of this.openRuns()) {
       if (epoch.local && epoch.id === id && !this.observers.has(epoch.runId)) this.attachObserver(epoch)
     }
   }
@@ -1473,9 +1479,9 @@ class WorkTracker {
   handleAgentDisposed(payload) {
     const agent = payload?.agent ?? payload
     if (agent === undefined) return
-    for (const [runId, epoch] of this.epochs) {
+    for (const epoch of this.openRuns()) {
       if (epoch.child === agent) {
-        this.detachObserver(runId)
+        this.detachObserver(epoch.runId)
         epoch.child = undefined
       }
     }
@@ -1519,7 +1525,7 @@ class WorkTracker {
     if (observer === undefined) return
     this.observers.delete(runId)
     observer.dispose()
-    const epoch = this.epochs.get(runId)
+    const epoch = this.openRun(runId)
     if (epoch?.child === child) epoch.child = undefined
     this.noteChange({ roster: true, activity: true })
   }
@@ -1529,12 +1535,21 @@ class WorkTracker {
     if (observer === undefined) return
     this.observers.delete(runId)
     observer.dispose()
-    const epoch = this.epochs.get(runId)
+    const epoch = this.openRun(runId)
     if (epoch !== undefined) epoch.child = undefined
   }
 
+  /** A run that has not ended, whoever started it. */
+  openRun(runId) {
+    return this.epochs.get(runId) ?? this.nested.get(runId)
+  }
+
+  openRuns() {
+    return [...this.epochs.values(), ...this.nested.values()]
+  }
+
   attachEligibleObservers() {
-    for (const epoch of this.epochs.values()) {
+    for (const epoch of this.openRuns()) {
       if (epoch.local && !this.observers.has(epoch.runId)) this.attachObserver(epoch)
     }
   }
@@ -1970,12 +1985,7 @@ class WorkTracker {
       ...discovered.mode === undefined ? {} : { mode: discovered.mode },
       ...discovered.residency === undefined ? {} : { residency: discovered.residency },
       ...discovered.hasChildren === undefined ? {} : { hasChildren: discovered.hasChildren },
-      ...reading?.word === undefined ? {} : {
-        activity: {
-          word: reading.word,
-          ...reading.title === undefined ? {} : { title: reading.title },
-        },
-      },
+      ...activityOf(reading),
     }
     const child = epoch.local ? this.liveChild(epoch.id) : undefined
     if (cost && child !== undefined) {
@@ -2155,7 +2165,18 @@ class WorkTracker {
         others: this.others.map(other => {
           const run = [...this.runs.values(), ...this.endedRuns]
             .find(run => [...run.members.values()].some(member => member.childId === other.id))
-          return { ...other, ...run === undefined ? {} : { workflowId: run.runId }, ...this.outcomes.get(other.id) }
+          const outcome = this.outcomes.get(other.id)
+          const nested = [...this.nested.values()].find(nested => nested.id === other.id)
+          // Harness lists one as running while it is loaded, also after its run.
+          const works = outcome === undefined && this.liveChild(other.id)?.status === 'running'
+          return {
+            ...other,
+            running: other.running && (works || nested !== undefined),
+            ...works ? { busy: true } : {},
+            ...activityOf(this.observers.get(nested?.runId)?.reading()),
+            ...run === undefined ? {} : { workflowId: run.runId },
+            ...outcome,
+          }
         }),
       },
     }
