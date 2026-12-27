@@ -461,7 +461,7 @@ impl Row {
             mark: Mark::Waiting,
             nested: false,
             open: Open::Main,
-            stop: Err("Esc in its conversation stops the main agent"),
+            stop: Err("Only subagents and workflows are stopped from this list"),
         }
     }
 

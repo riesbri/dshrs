@@ -474,7 +474,10 @@ fn x_let_go_reaches_the_second_press_through_the_input_filter() {
 #[test]
 fn x_on_a_row_that_cannot_be_stopped_says_why_and_types_nothing() {
     let mut app = agents_app(1, 1);
-    for (steps, why) in [(1, "stop the main agent instead"), (0, "main agent")] {
+    for (steps, why) in [
+        (1, "stop the main agent instead"),
+        (0, "Only subagents and workflows"),
+    ] {
         press(&mut app, KeyCode::Down);
         for _ in 0..steps {
             press(&mut app, KeyCode::Down);
