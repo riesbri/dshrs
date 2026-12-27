@@ -29,8 +29,6 @@ const TINY_HEIGHT: u16 = 9;
 /// From here on the panel fits beside the roster.
 const WIDE: u16 = 96;
 const MAX_WIDTH: u16 = 160;
-/// Fewer rows than this look cut off.
-const MIN_HEIGHT: u16 = 12;
 /// Width of the dialog shown when there is nothing to list.
 const MESSAGE_WIDTH: u16 = 84;
 
@@ -171,7 +169,7 @@ impl WorkUi {
         // moving the selection does not move the dialog.
         self.tallest = self.tallest.max(lines.len()).max(details.len());
         let height = u16::try_from(self.tallest + 3).unwrap_or(u16::MAX);
-        let rect = crate::dialog::place(area, width, height.max(MIN_HEIGHT));
+        let rect = crate::dialog::place(area, width, height);
         crate::dialog::backdrop(frame);
         frame.render_widget(Clear, rect);
         let hint = self.hint(selected.as_ref());

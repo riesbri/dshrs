@@ -23,7 +23,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Pastes** of at most three lines and 800 characters stay inline. Tabs and line endings are sent exactly as pasted, and Ctrl+G leaves blocks you do not touch collapsed.
 - Commands that cannot run yet, such as `/new` during a turn, stay in the prompt.
 - **Ctrl+C** stops a running turn first and keeps the draft, then clears it, then quits. Esc closes the slash menu before it stops a turn, and quitting warns while a turn runs.
-- **`/work`** shows running, finished and scheduled work in one list, with nested subagents under the one that started them and the selected item beside it. It keeps results and job exit codes, stops background workflows, and opens a subagent in the chat.
+- **`/work`** shows running, finished and scheduled work in one list, with nested subagents under the one that started them and the selected item beside it. It keeps results and job exit codes, stops background workflows, and opens a subagent in the chat. It is only as tall as what it shows.
 - `x` twice, instead of `k`, stops a subagent or job and deletes a schedule.
 - Interrupting the main agent says how many subagents keep running.
 - Supports DeepSeek Harness 0.3.0-rc.5, up from 0.3.0-rc.4.

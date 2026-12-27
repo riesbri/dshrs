@@ -616,3 +616,25 @@ fn an_expanded_ended_workflow_keeps_what_its_agents_started() {
     let member = desk.work.snapshot().unwrap().ended_workflows[0].members[0].key("w9");
     assert_eq!(desk.ui.order, ["workflow:w9".to_owned(), member, digger]);
 }
+
+#[test]
+fn the_dashboard_is_as_tall_as_its_content_and_never_shrinks_while_open() {
+    let tall = |desk: &mut Desk| {
+        let screen = desk.screen(80, 40);
+        let at = |corner: &str| screen.lines().position(|line| line.contains(corner));
+        at("╰").unwrap() - at("╭").unwrap() + 1
+    };
+    let job = |n: usize| {
+        json!({"id": format!("j{n}"), "kind": "bash", "label": format!("job {n}"),
+            "state": "running", "startedAt": 0, "ownership": "this-session"})
+    };
+    let jobs = |count: usize| json!({"jobs": (0..count).map(job).collect::<Vec<_>>()});
+    let mut desk = Desk::new(jobs(1));
+    desk.ui.tallest = 0;
+    // The frame, the row for a notice, a heading and the job.
+    assert_eq!(tall(&mut desk), 5);
+    desk.read(jobs(6));
+    assert_eq!(tall(&mut desk), 10);
+    desk.read(jobs(2));
+    assert_eq!(tall(&mut desk), 10);
+}
