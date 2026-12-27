@@ -34,6 +34,7 @@ fn snapshot_parses_roster_and_authoritative_counts() {
             request_id: 4,
             since: None,
             costs: false,
+            whole_workflows: Vec::new(),
         },
         &snapshot(),
         None,
@@ -114,6 +115,7 @@ fn foreign_sessions_and_stale_responses_are_rejected() {
             request_id: 1,
             since: None,
             costs: false,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -134,7 +136,7 @@ fn foreign_sessions_and_stale_responses_are_rejected() {
         "s",
     );
     assert!(
-        matches!(&stop, Some(WorkEvent::Action { request_id: 2, status: ActionStatus::Failed, message, .. })
+        matches!(&stop, Some(WorkEvent::Action { request_id: 2, status: ActionStatus::Uncertain, message, .. })
                 if message.ends_with("may already have been applied.")),
         "{stop:?}"
     );
@@ -169,6 +171,7 @@ fn malformed_rows_are_skipped_without_rejecting_the_snapshot() {
             request_id: 1,
             since: None,
             costs: false,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -288,7 +291,7 @@ fn malformed_action_and_ownership_degrade_explicitly() {
     assert!(matches!(
         event,
         WorkEvent::Action {
-            status: ActionStatus::Failed,
+            status: ActionStatus::Uncertain,
             ..
         }
     ));
@@ -311,6 +314,7 @@ fn overlong_identities_are_rejected_not_collapsed() {
             request_id: 1,
             since: None,
             costs: false,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -331,6 +335,7 @@ fn snapshot_availability_is_the_bridge_field_not_derived_capabilities() {
             request_id: 1,
             since: None,
             costs: false,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -402,6 +407,7 @@ fn a_snapshot_says_how_finished_work_ended() {
         request_id: 1,
         since: None,
         costs: false,
+        whole_workflows: Vec::new(),
     };
     let Some(WorkEvent::Snapshot { result, .. }) = complete(call, &value, None, "s") else {
         panic!("a snapshot")
@@ -421,12 +427,12 @@ fn a_message_goes_to_its_subagent_and_an_unconfirmed_one_may_have_arrived() {
         request_id: 4,
         child_id: "child".into(),
         text: "look again".into(),
-        steer: true,
     };
     let (method, params) = call_request(&call, "s");
     assert_eq!(method, "work/message");
     assert_eq!(params["childId"], "child");
     assert_eq!(params["text"], "look again");
+    assert_eq!(params["delivery"], "steer");
     let answered = |result: Value| match complete(call.clone(), &result, None, "s") {
         Some(WorkEvent::Action {
             status, message_id, ..
@@ -441,6 +447,6 @@ fn a_message_goes_to_its_subagent_and_an_unconfirmed_one_may_have_arrived() {
     );
     assert_eq!(
         answered(json!({"sessionId": "other", "status": "requested"})).0,
-        ActionStatus::Failed
+        ActionStatus::Uncertain
     );
 }

@@ -161,8 +161,11 @@ impl App {
                 // Holding it must not go on to interrupt the turn.
                 self.viewport.claim_escape(now);
                 self.agent_list.unfocus();
+                // With a subagent on screen it leads back to the main agent,
+                // as it does from that subagent's prompt.
+                self.close_agent_view(now);
             }
-            KeyCode::Char('x') if self.agent_list.selected_stop().is_some() => {
+            KeyCode::Char('x') => {
                 return Some(press.then(|| self.stop_listed(now)).flatten());
             }
             _ => {
@@ -196,7 +199,13 @@ impl App {
     /// `x` on a listed subagent or workflow: the second one stops it.
     fn stop_listed(&mut self, now: Instant) -> Option<Effect> {
         let (key, name, stop) = self.agent_list.selected_stop()?;
-        let (name, stop) = (name.to_owned(), stop.clone());
+        let (name, stop) = match stop {
+            Ok(stop) => (name.to_owned(), stop.clone()),
+            Err(reason) => {
+                self.notify(*reason, Tone::Info);
+                return None;
+            }
+        };
         if self.stop_requested.is_some() {
             self.notify("Still waiting for Harness to answer", Tone::Info);
             return None;
@@ -229,7 +238,9 @@ impl App {
                 "Stop requested · Harness tells the agent that started it",
                 Tone::Info,
             ),
-            ActionStatus::Unsupported => self.notify(safe_text(message), Tone::Warning),
+            ActionStatus::Unsupported | ActionStatus::Uncertain => {
+                self.notify(safe_text(message), Tone::Warning)
+            }
             ActionStatus::Failed => self.notify(safe_text(message), Tone::Error),
         }
     }

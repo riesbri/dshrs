@@ -2345,7 +2345,7 @@ def work_dashboard(gate):
         # Agent, so the footer's cheap summary observes it before /work opens.
         tui.wait(lambda: "1 job" in tui.text(), "footer work summary")
         tui.line("/work")
-        tui.shows("RUNNING")
+        tui.shows("Running")
         tui.shows("cargo test --work-fixture")
         tui.shows("Output")
         tui.wait(lambda: "fixture step" in tui.text(), "streamed job output")
@@ -2357,14 +2357,14 @@ def work_dashboard(gate):
         time.sleep(1.05)
         tui.send("x")
         tui.shows("Stop requested")
-        tui.wait(lambda: "FINISHED" in tui.text() and "RUNNING" not in tui.text(),
+        tui.wait(lambda: "Finished" in tui.text() and "Running" not in tui.text(),
                  "stopped job moves to what finished")
         tui.send("\x1b")
         tui.ready()
         # Work is transient: reopening observes a fresh snapshot, and Ctrl-C
         # closes it rather than interrupting any parent activity.
         tui.line("/work")
-        tui.shows("FINISHED")
+        tui.shows("Finished")
         tui.send("\x03")
         tui.ready()
 

@@ -279,6 +279,14 @@ pub struct Route {
 }
 
 impl Route {
+    /// The model as named in the panel and above the prompt.
+    pub fn described(&self) -> String {
+        match &self.reasoning_effort {
+            Some(effort) => format!("{} · {effort}", self.label()),
+            None => self.label(),
+        }
+    }
+
     pub fn label(&self) -> String {
         format!("{}/{}", self.provider, self.model)
     }
@@ -669,6 +677,8 @@ pub enum ActionStatus {
     Requested,
     Unsupported,
     Failed,
+    /// It was sent, but nothing confirms that Harness did it or refused.
+    Uncertain,
 }
 
 impl ActionStatus {
@@ -777,6 +787,14 @@ pub enum WorkEvent {
 }
 
 impl WorkEvent {
+    /// A control that failed after it was sent: Harness may have done it.
+    pub fn uncertain(mut self) -> Self {
+        if let Self::Action { status, .. } = &mut self {
+            *status = ActionStatus::Uncertain;
+        }
+        self
+    }
+
     /// The attached session this event belongs to, when it names one. Bridge
     /// errors are session-agnostic and only reach an open dashboard.
     pub fn session(&self) -> Option<&str> {
@@ -837,6 +855,8 @@ pub enum WorkCall {
         since: Option<u64>,
         /// Also what each running subagent has used, which costs Harness more.
         costs: bool,
+        /// Workflows whose finished agents are all wanted, not only the last.
+        whole_workflows: Vec<String>,
     },
     /// All that is known of one running subagent.
     Detail {
@@ -869,8 +889,6 @@ pub enum WorkCall {
         request_id: u64,
         child_id: String,
         text: String,
-        /// Read at its next step instead of in its next turn.
-        steer: bool,
     },
     Schedule {
         request_id: u64,
@@ -904,10 +922,18 @@ pub fn call_request(call: &WorkCall, session: &str) -> (&'static str, Value) {
             "work/watch",
             json!({"sessionId": session, "active": active}),
         ),
-        WorkCall::Snapshot { since, costs, .. } => {
+        WorkCall::Snapshot {
+            since,
+            costs,
+            whole_workflows,
+            ..
+        } => {
             let mut params = json!({"sessionId": session});
             if *costs {
                 params["costs"] = json!(true);
+            }
+            if !whole_workflows.is_empty() {
+                params["wholeWorkflows"] = json!(whole_workflows);
             }
             if let Some(since) = since {
                 params["since"] = json!(since);
@@ -938,18 +964,14 @@ pub fn call_request(call: &WorkCall, session: &str) -> (&'static str, Value) {
             "work/stop-workflow",
             json!({"sessionId": session, "runId": run_id}),
         ),
-        WorkCall::Message {
-            child_id,
-            text,
-            steer,
-            ..
-        } => (
+        WorkCall::Message { child_id, text, .. } => (
             "work/message",
             json!({
                 "sessionId": session,
                 "childId": child_id,
                 "text": text,
-                "delivery": if *steer { "steer" } else { "queue" },
+                // Read at its next step instead of in its next turn.
+                "delivery": "steer",
             }),
         ),
         WorkCall::Schedule {
@@ -1068,7 +1090,10 @@ pub fn complete(
         | WorkCall::StopJob { request_id, .. }
         | WorkCall::StopWorkflow { request_id, .. }
         | WorkCall::Message { request_id, .. }
-        | WorkCall::Schedule { request_id, .. } => parse_action(request_id, result, error, session),
+        | WorkCall::Schedule { request_id, .. } => {
+            let event = parse_action(request_id, result, error, session)?;
+            Some(if foreign { event.uncertain() } else { event })
+        }
     }
 }
 
@@ -1290,7 +1315,7 @@ fn parse_subagent(value: &Value, detail: bool) -> Option<SubagentItem> {
     })
 }
 
-fn parse_route(value: &Value) -> Option<Route> {
+pub(super) fn parse_route(value: &Value) -> Option<Route> {
     Some(Route {
         provider: nonempty(&value["provider"])?,
         model: nonempty(&value["model"])?,
@@ -1342,15 +1367,17 @@ fn parse_action(
         return Some(WorkEvent::Action {
             request_id,
             session: session.to_owned(),
-            status: ActionStatus::Failed,
-            message: "Harness returned an invalid control outcome.".into(),
+            status: ActionStatus::Uncertain,
+            message:
+                "Harness returned an invalid control outcome; it may already have been applied."
+                    .into(),
             message_id: None,
         });
     };
     let message = nonempty(&result["message"]).unwrap_or_else(|| match status {
         ActionStatus::Requested => "Requested.".into(),
         ActionStatus::Unsupported => "That action is not available here.".into(),
-        ActionStatus::Failed => "Harness refused the request.".into(),
+        _ => "Harness refused the request.".into(),
     });
     Some(WorkEvent::Action {
         request_id,

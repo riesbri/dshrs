@@ -93,7 +93,7 @@ fn a_subagent_opens_above_the_prompt_and_the_main_page_comes_back_as_it_was() {
         "{rows:#?}"
     );
     assert!(all.contains("Message agent 1"), "{rows:#?}");
-    assert!(rows[22].contains("• agent 1"), "{rows:#?}");
+    assert!(rows[22].contains("● agent 1"), "{rows:#?}");
     assert!(all.contains("Esc main agent"), "{rows:#?}");
     // What the main agent does meanwhile goes to its own page.
     app.push(Cell::Assistant("more from main".into()));
@@ -278,7 +278,7 @@ fn an_open_conversation_stays_when_its_subagent_ends_or_the_list_is_off() {
     run_agents(&mut app, 2, 0, 0);
     let rows = screen_rows(&mut app, 100, 24);
     assert!(rows.concat().contains("finding 0"), "{rows:#?}");
-    assert!(rows.concat().contains("• agent 1"), "{rows:#?}");
+    assert!(rows.concat().contains("✓ agent 1"), "{rows:#?}");
     press(&mut app, KeyCode::Esc);
     let calls = work_calls(&mut app);
     assert!(
@@ -292,7 +292,7 @@ fn an_open_conversation_stays_when_its_subagent_ends_or_the_list_is_off() {
     let mut app = viewing(1, 1);
     app.show_agent_list(false);
     let all = screen_rows(&mut app, 100, 24).concat();
-    assert!(all.contains("finding 0") && !all.contains("• main"));
+    assert!(all.contains("finding 0") && !all.contains("○ main"));
     assert!(work_calls(&mut app).is_empty(), "still followed");
 }
 
@@ -358,4 +358,313 @@ fn the_view_fits_every_terminal_size() {
             .concat()
             .contains("a message")
     );
+}
+
+#[test]
+fn a_refused_message_returns_only_to_the_subagent_it_was_for() {
+    let mut app = viewing(2, 0);
+    type_text(&mut app, "for one");
+    let (request, ..) = sent(press(&mut app, KeyCode::Enter));
+    app.open_agent("subagent:run-2", Instant::now());
+    type_text(&mut app, "for two");
+    answer(&mut app, request, ActionStatus::Failed, None);
+    assert_eq!(app.shown_draft().text(), "for two");
+    assert!(
+        toast(&app).contains("that subagent's prompt"),
+        "{}",
+        toast(&app)
+    );
+    app.open_agent("subagent:run-1", Instant::now());
+    assert_eq!(app.shown_draft().text(), "for one");
+    assert_eq!(app.waiting().count(), 0);
+}
+
+#[test]
+fn a_message_nobody_confirmed_stays_until_the_log_is_read_again() {
+    let mut app = viewing(1, 0);
+    type_text(&mut app, "maybe");
+    let (request, ..) = sent(press(&mut app, KeyCode::Enter));
+    answer(&mut app, request, ActionStatus::Uncertain, None);
+    assert!(app.shown_draft().is_empty(), "sending it twice is worse");
+    assert_eq!(app.waiting().collect::<Vec<_>>(), ["unconfirmed: maybe"]);
+    let log = json!({"events": [told("m0", "Map the parser")["event"]], "running": true});
+    conversation(&mut app, "child-1", "work/conversation", log);
+    assert_eq!(app.waiting().count(), 0);
+}
+
+#[test]
+fn an_earlier_prompt_with_the_same_text_is_not_the_message_on_its_way() {
+    let mut app = viewing(1, 0);
+    type_text(&mut app, "go on");
+    let (request, ..) = sent(press(&mut app, KeyCode::Enter));
+    let log = |ids: &[&str]| {
+        let events: Vec<_> = ids
+            .iter()
+            .map(|id| told(id, "go on")["event"].clone())
+            .collect();
+        json!({"events": events, "running": true})
+    };
+    conversation(&mut app, "child-1", "work/conversation", log(&["old"]));
+    assert_eq!(app.waiting().count(), 1);
+    // Read before Harness's answer named it: the answer settles it.
+    conversation(
+        &mut app,
+        "child-1",
+        "work/conversation",
+        log(&["old", "m1"]),
+    );
+    assert_eq!(app.waiting().count(), 1);
+    answer(&mut app, request, ActionStatus::Requested, Some("m1"));
+    assert_eq!(app.waiting().count(), 0);
+}
+
+#[test]
+fn a_command_hidden_in_a_paste_or_a_second_line_is_not_run_beside_a_subagent() {
+    let mut app = viewing(1, 0);
+    app.on_page(|app| app.draft.set("/work\n"));
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert!(app.modal.is_none(), "a second line hides it");
+    assert!(
+        toast(&app).contains("visible, single-line"),
+        "{}",
+        toast(&app)
+    );
+    assert_eq!(app.shown_draft().text(), "/work\n");
+}
+
+#[test]
+fn sending_a_recalled_prompt_keeps_the_draft_it_covered_in_history() {
+    let mut app = viewing(1, 0);
+    app.history = vec!["older".into()];
+    type_text(&mut app, "half written");
+    press(&mut app, KeyCode::Home);
+    press(&mut app, KeyCode::Up);
+    assert_eq!(app.shown_draft().text(), "older");
+    let (_, _, text) = sent(press(&mut app, KeyCode::Enter));
+    assert_eq!(text, "older");
+    let kept = app
+        .history
+        .iter()
+        .any(|entry| entry.text() == "half written");
+    assert!(kept, "the covered draft is gone");
+}
+
+#[test]
+fn x_let_go_reaches_the_second_press_through_the_input_filter() {
+    let mut app = agents_app(1, 0);
+    press(&mut app, KeyCode::Down);
+    let mut stopped = None;
+    for kind in [
+        KeyEventKind::Press,
+        KeyEventKind::Release,
+        KeyEventKind::Press,
+    ] {
+        let mut key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        key.kind = kind;
+        if takes_key(key) {
+            stopped = app.key(key);
+        }
+    }
+    assert!(stopped.is_some(), "{}", toast(&app));
+    let mut other = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+    other.kind = KeyEventKind::Release;
+    assert!(!takes_key(other));
+}
+
+#[test]
+fn x_on_a_row_that_cannot_be_stopped_says_why_and_types_nothing() {
+    let mut app = agents_app(1, 1);
+    for (steps, why) in [(1, "stop the main agent instead"), (0, "main agent")] {
+        press(&mut app, KeyCode::Down);
+        for _ in 0..steps {
+            press(&mut app, KeyCode::Down);
+        }
+        if steps == 0 {
+            press(&mut app, KeyCode::Up);
+        }
+        assert_eq!(press(&mut app, KeyCode::Char('x')), None);
+        assert!(toast(&app).contains(why), "{}", toast(&app));
+        assert!(app.agent_list.focused() && app.draft.is_empty());
+        let all = screen_rows(&mut app, 100, 24).concat();
+        assert!(!all.contains("x stop"), "it would not");
+        press(&mut app, KeyCode::Esc);
+    }
+}
+
+#[test]
+fn escape_in_the_list_returns_to_the_main_agents_prompt() {
+    let mut app = viewing(2, 0);
+    press(&mut app, KeyCode::Down);
+    assert!(app.agent_list.focused());
+    let rows = screen_rows(&mut app, 100, 24);
+    assert!(rows[19].contains("x stop  Esc main agent"), "{rows:#?}");
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.viewing() && !app.agent_list.focused());
+    type_text(&mut app, "next");
+    assert_eq!(app.draft.text(), "next");
+}
+
+#[test]
+fn a_subagents_keys_leave_the_main_agents_turn_times_alone() {
+    let mut app = agents_app(1, 0);
+    app.apply(Update::Running(true));
+    let verb = app.verb_since;
+    assert!(verb.is_some());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    conversation(
+        &mut app,
+        "child-1",
+        "work/conversation",
+        json!({"events": [], "running": true, "unfinished": {"reasoning": "hm", "text": ""}}),
+    );
+    type_text(&mut app, "typing here");
+    assert_eq!(app.verb_since, verb);
+}
+
+#[test]
+fn a_file_lookup_does_not_follow_to_another_prompt() {
+    let mut app = viewing(1, 0);
+    type_text(&mut app, "@src");
+    let asked = app.files.last_id;
+    assert!(asked > 0 && app.files.pending.is_some());
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Esc);
+    app.close_agent_view(Instant::now());
+    assert!(app.files.pending.is_none() && !app.files.completing);
+    assert_eq!(app.files.last_id, asked, "its answer matches nothing later");
+}
+
+#[test]
+fn the_models_name_shows_and_its_footer_items_are_the_main_agents() {
+    let mut app = viewing(1, 0);
+    let opened = json!({"events": [], "running": true,
+        "route": {"provider": "deepseek", "model": "v4", "reasoningEffort": "high"}});
+    conversation(&mut app, "child-1", "work/conversation", opened);
+    let rows = screen_rows(&mut app, 100, 24);
+    assert!(
+        rows[0].contains("Subagent agent 1 · deepseek/v4 · high"),
+        "{rows:#?}"
+    );
+    let border = rows.iter().find(|row| row.contains("Message agent 1"));
+    assert!(border.unwrap().contains("deepseek/v4 · high"), "{rows:#?}");
+    use crate::mouse::{Chip, Target};
+    for chip in [
+        Chip::Model,
+        Chip::Reasoning,
+        Chip::Permissions,
+        Chip::Context,
+        Chip::Cache,
+    ] {
+        app.toast = None;
+        app.on_page(|app| app.click(Target::Open(chip), Instant::now()));
+        assert!(app.modal.is_none(), "{chip:?}");
+        assert!(
+            toast(&app).contains("applies to the main agent"),
+            "{chip:?}"
+        );
+    }
+}
+
+#[test]
+fn only_these_commands_work_beside_a_subagent() {
+    // A new one must be checked against the page on screen.
+    let names: Vec<_> = crate::commands::COMMANDS
+        .iter()
+        .filter(|(command, ..)| command.works_beside_agents())
+        .map(|(command, ..)| command.name())
+        .collect();
+    assert_eq!(
+        names.join(" "),
+        "/help /usage /history /find /work /voice /view /thinking /diffs /theme /enter \
+         /settings /quit /quit"
+    );
+}
+
+#[test]
+fn a_skill_is_refused_beside_a_subagent_with_the_draft_kept() {
+    let mut app = viewing(1, 0);
+    app.apply(Update::SkillMatches(Ok(vec![(
+        "review".into(),
+        "Reads a change".into(),
+    )])));
+    type_text(&mut app, "/review the parser");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert!(
+        toast(&app).contains("Skills run in the main agent"),
+        "{}",
+        toast(&app)
+    );
+    assert_eq!(app.shown_draft().text(), "/review the parser");
+}
+
+#[test]
+fn a_failed_or_stopped_subagent_stays_listed_for_half_a_minute() {
+    use crate::work::{list::AgentList, model::complete, store::WorkStore};
+    let now = Instant::now();
+    let mut work = WorkStore::default();
+    work.refresh(now);
+    let ended = |id: &str, outcome: &str| {
+        json!({"id": id, "label": id, "depth": 1, "running": false, "runId": id,
+            "outcome": outcome, "startedAt": 0, "endedAt": 60_000})
+    };
+    let value = json!({"sessionId": "s", "revision": 1, "now": 70_000, "available": true,
+        "capabilities": {}, "counts": {}, "others": [ended("broke", "failed"),
+        ended("halted", "stopped"), ended("done", "completed")]});
+    let call = work.tick(now).unwrap();
+    work.apply(&complete(call, &value, None, "s").unwrap(), now);
+    let mut list = AgentList::default();
+    list.sync(&work, None, now);
+    let goes = now + Duration::from_secs(20);
+    assert_eq!(list.deadline(), Some(goes));
+    let open = |list: &AgentList, id: &str| list.open(&format!("other-subagent:{id}")).is_some();
+    assert!(open(&list, "broke") && open(&list, "halted") && !open(&list, "done"));
+    list.sync(&work, None, goes);
+    assert!(!open(&list, "broke") && !open(&list, "main"));
+    assert_eq!(list.deadline(), None);
+}
+
+#[test]
+fn settings_turns_the_list_under_the_prompt_off() {
+    let mut app = agents_app(1, 0);
+    type_text(&mut app, "/settings");
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.modal, Some(Modal::Settings(_))));
+    type_text(&mut app, "subagent list");
+    press(&mut app, KeyCode::Enter);
+    assert!(!app.agent_list.enabled);
+    assert_eq!(
+        app.take_unsaved_preferences().unwrap()["subagent_list"],
+        false
+    );
+    while app.modal.is_some() {
+        press(&mut app, KeyCode::Esc);
+    }
+    assert!(!screen_rows(&mut app, 100, 24).concat().contains("agent 1"));
+}
+
+#[test]
+fn a_working_subagents_dot_pulses_and_a_waiting_ones_does_not() {
+    crate::theme::with_test_palette("tide", || {
+        let mut app = agents_app(1, 0);
+        let since = app.agent_list.since.expect("it is listed");
+        let dot = |app: &mut App, row: u16, after: u64| {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+            let now = since + Duration::from_millis(after);
+            terminal
+                .draw(|frame| {
+                    crate::view::render_at(app, frame, now);
+                })
+                .unwrap();
+            let cell = &terminal.backend().buffer()[(2, row)];
+            (cell.symbol().to_owned(), cell.fg)
+        };
+        let (bright, dim) = (dot(&mut app, 23, 100), dot(&mut app, 23, 700));
+        assert_eq!((bright.0.as_str(), dim.0.as_str()), ("●", "●"));
+        assert_ne!(bright.1, dim.1);
+        assert_eq!(bright, dot(&mut app, 23, 1_300));
+        assert_eq!(dot(&mut app, 22, 100), dot(&mut app, 22, 700));
+        assert_eq!(dot(&mut app, 22, 100).0, "○", "main rests");
+    });
 }

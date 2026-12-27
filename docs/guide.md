@@ -110,7 +110,7 @@ Two features need an optional Harness plugin, which you load with `--patch FILE`
 
 ## Subagents and jobs
 
-While subagents or workflows run, they are listed under the prompt. Press ↓ to enter the list and Enter to open one, or click it. Its conversation takes the place of the main one and is followed live, while the prompt and the list stay. Esc, or `main` in the list, returns to the main agent. Enter on a workflow lists its agents.
+While subagents or workflows run, they are listed under the prompt. A pulsing dot marks one that is working, and a hollow one marks one that waits. Press ↓ to enter the list and Enter to open one, or click it. Its conversation takes the place of the main one and is followed live, while the prompt and the list stay. Esc, or `main` in the list, returns to the main agent. Enter on a workflow lists its agents.
 
 With a subagent open, the prompt goes to it. If it is running, it reads the message at its next step; if it has finished, it continues. Each subagent keeps its own draft. Harness still reports its result to the agent that started it, so the main agent may start a turn when it ends.
 

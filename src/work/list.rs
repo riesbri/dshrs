@@ -6,7 +6,8 @@
 use super::conversation::Target;
 use super::flat;
 use super::model::{
-    OtherSubagent, Outcome, SubagentItem, WorkCounts, WorkKey, WorkflowItem, WorkflowMember,
+    MemberOutcome, OtherSubagent, Outcome, SubagentItem, WorkCounts, WorkKey, WorkflowItem,
+    WorkflowMember,
 };
 use super::store::WorkStore;
 use crate::{
@@ -24,13 +25,16 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
-/// Rows shown at once; the rest scrolls.
+/// Subagents shown at once; the rest scrolls.
 const MAX_ROWS: usize = 5;
+/// Columns between the parts of a row.
+const GAP: usize = 2;
 /// Columns a name may take.
 const MAX_NAME: usize = 32;
 /// How long a subagent that did not finish its work stays listed.
 const LINGER_MS: u64 = 30_000;
 const MAIN: &str = "main";
+const ENDED: &str = "It has already ended";
 
 /// What Enter or a click on a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,21 +55,41 @@ pub enum Stop {
     Workflow(String),
 }
 
+/// What a row's dot says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    /// It works: the dot pulses.
+    Busy,
+    /// It waits, for its own agents or for a message.
+    Waiting,
+    Done,
+    Stopped,
+    Failed,
+}
+
+impl Mark {
+    fn working(busy: bool) -> Self {
+        if busy { Self::Busy } else { Self::Waiting }
+    }
+}
+
 struct Row {
     key: String,
     name: String,
     /// When it started, and when it ended if it did.
     time: Option<(u64, Option<u64>)>,
     doing: String,
-    busy: bool,
-    failed: bool,
+    mark: Mark,
     nested: bool,
     open: Open,
-    stop: Option<Stop>,
+    /// What stops it, or why it cannot be stopped from here.
+    stop: Result<Stop, &'static str>,
 }
 
 pub struct AgentList {
     pub enabled: bool,
+    /// When it got its first row; its dots pulse from there.
+    pub since: Option<Instant>,
     rows: Vec<Row>,
     /// Workflows whose agents are listed under them.
     expanded: HashSet<String>,
@@ -77,6 +101,8 @@ pub struct AgentList {
     cursor: usize,
     selected: Option<String>,
     top: usize,
+    /// Rows the last frame had place for.
+    page: usize,
     focused: bool,
     /// Where the last frame drew it; empty when it did not.
     area: Rect,
@@ -86,6 +112,7 @@ impl Default for AgentList {
     fn default() -> Self {
         Self {
             enabled: true,
+            since: None,
             rows: Vec::new(),
             expanded: HashSet::new(),
             shown: 0,
@@ -93,6 +120,7 @@ impl Default for AgentList {
             cursor: 0,
             selected: None,
             top: 0,
+            page: 0,
             focused: false,
             area: Rect::default(),
         }
@@ -121,6 +149,7 @@ impl AgentList {
         if self.enabled {
             self.list(work, viewed, now);
         }
+        self.since = (!self.rows.is_empty()).then(|| self.since.unwrap_or(now));
         let shown = |row: &Row| matches!((&row.open, viewed), (Open::Agent(target), Some(viewed)) if target.child_id == viewed.child_id);
         self.shown = self.rows.iter().position(shown).unwrap_or(0);
         self.follow_selection();
@@ -167,7 +196,9 @@ impl AgentList {
             && rows.iter().all(|row| !opens(row, &viewed.child_id))
         {
             rows.push(Row {
+                mark: Mark::Done,
                 doing: "Finished".into(),
+                stop: Err(ENDED),
                 open: Open::Agent(viewed.clone()),
                 ..Row::new(
                     WorkKey::other_subagent(&viewed.child_id).as_wire(),
@@ -238,9 +269,9 @@ impl AgentList {
     }
 
     /// The selected row's key, name and what stops it.
-    pub fn selected_stop(&self) -> Option<(&str, &str, &Stop)> {
+    pub fn selected_stop(&self) -> Option<(&str, &str, &Result<Stop, &'static str>)> {
         let row = self.rows.get(self.cursor).filter(|_| self.focused)?;
-        Some((&row.key, &row.name, row.stop.as_ref()?))
+        Some((&row.key, &row.name, &row.stop))
     }
 
     pub fn selected(&self) -> Option<&str> {
@@ -272,17 +303,14 @@ impl AgentList {
     }
 
     fn show_cursor(&mut self) {
-        let page = usize::from(self.area.height).max(1);
+        let page = self.page.max(1);
         let first = (self.cursor + 1).saturating_sub(page);
         self.top = self.top.clamp(first, self.cursor);
     }
 
     /// Scrolls by a row; false when every row is already on screen.
     pub fn wheel(&mut self, down: bool) -> bool {
-        let last_top = self
-            .rows
-            .len()
-            .saturating_sub(usize::from(self.area.height));
+        let last_top = self.rows.len().saturating_sub(self.page);
         if last_top == 0 {
             return false;
         }
@@ -296,9 +324,14 @@ impl AgentList {
         true
     }
 
-    /// Rows it takes of the `room` left on screen.
+    /// Rows it takes of the `room` left on screen: a blank one first and, with
+    /// more subagents than it shows, one that counts the others.
     pub fn height(&self, room: u16) -> u16 {
-        (self.rows.len().min(MAX_ROWS) as u16).min(room)
+        let rows = match self.rows.len() {
+            0 => 0,
+            count => 1 + count.min(MAX_ROWS) + usize::from(count > MAX_ROWS),
+        };
+        (rows as u16).min(room)
     }
 
     /// The screen has no place for it: it cannot keep the keyboard either.
@@ -307,20 +340,21 @@ impl AgentList {
         self.focused = false;
     }
 
-    /// Name, elapsed time and activity in columns. A `•` marks the
-    /// conversation on screen and a dim name a subagent that waits. Returns
-    /// when a time shown changes next.
+    /// A dot, the name, what it is doing and, at the right, for how long. The
+    /// name of the conversation on screen stands out. `pulse` is the phase of
+    /// the working dots and when it changes. Returns when to draw it again.
     pub fn render(
         &mut self,
         frame: &mut Frame,
         area: Rect,
         work: &WorkStore,
+        main_works: bool,
+        pulse: Option<(bool, Instant)>,
         now: Instant,
     ) -> Option<Instant> {
-        // The marker lines up with the prompt's, the names with its text.
+        // The dots line up with the prompt's marker, the names with its text.
         let body = Rect {
-            x: area.x + 2.min(area.width),
-            width: area.width.saturating_sub(4),
+            width: area.width.saturating_sub(2),
             ..area
         };
         if body.is_empty() {
@@ -328,94 +362,92 @@ impl AgentList {
             return None;
         }
         self.area = area;
-        let t = theme::get();
-        let page = usize::from(area.height);
+        if let Some(main) = self.rows.first_mut() {
+            main.mark = if main_works {
+                Mark::Busy
+            } else {
+                Mark::Waiting
+            };
+        }
+        // Short of the rows it asked for, it does without what is not a row.
+        let roomy = area.height == self.height(u16::MAX);
+        self.page = usize::from(area.height);
+        if roomy {
+            self.page = self.rows.len().min(MAX_ROWS);
+        }
+        let page = self.page;
         self.top = self.top.min(self.rows.len().saturating_sub(page));
         if self.focused {
             // The list may have fewer rows than when the selection moved.
             self.show_cursor();
         }
+        let t = theme::get();
         let width = usize::from(body.width);
         let now_ms = work.ms_at(now);
-        let elapsed: Vec<String> = self
-            .rows
-            .iter()
-            .map(|row| {
-                row.time.map_or_else(String::new, |(from, to)| {
-                    format_duration(to.unwrap_or(now_ms).saturating_sub(from))
-                })
-            })
-            .collect();
-        // Over every row, so that scrolling moves no column.
-        let names = self.rows.iter().map(|row| row.label().width()).max();
-        let names = names.unwrap_or(0).min(MAX_NAME).min(width / 2);
-        let times = elapsed.iter().map(|text| text.width()).max().unwrap_or(0);
-        let visible = self.rows.iter().zip(&elapsed).enumerate();
-        for (line, (index, (row, elapsed))) in visible.skip(self.top).take(page).enumerate() {
+        let at = |line: usize, rect: Rect| Rect {
+            y: area.y + line as u16,
+            height: 1,
+            ..rect
+        };
+        let columns = Columns::of(&self.rows, width, now_ms);
+        let first = usize::from(roomy);
+        let visible = self.rows.iter().enumerate().skip(self.top).take(page);
+        for (line, (index, row)) in visible.enumerate() {
             let selected = self.focused && index == self.cursor;
             let shown = index == self.shown;
-            let mut room = width;
-            let mut cell = |text: String, style| {
-                let text = truncate(&text, room);
-                room -= text.width();
-                Span::styled(text, style)
-            };
-            let marker = match (selected, shown) {
-                (true, _) => "› ",
-                (_, true) => "• ",
-                _ => "  ",
-            };
-            let marker = cell(marker.into(), t.accent());
-            let name = truncate(&row.label(), names);
-            let gap = " ".repeat(names - name.width());
-            let name_style = if shown {
-                t.bold()
-            } else if row.busy {
-                t.text()
-            } else {
-                t.muted()
-            };
-            let name = cell(name + &gap, name_style);
-            let time = cell(format!("  {elapsed:>times$}"), t.muted());
-            let doing_style = if row.failed {
-                t.fg(t.bad)
-            } else if row.busy {
-                t.subdued()
-            } else {
-                t.muted()
-            };
-            let doing = cell(format!("  {}", row.doing), doing_style);
-            let fill = Span::raw(" ".repeat(room));
-            let mut spans = vec![marker, name, time, doing, fill];
-            if selected {
-                for span in &mut spans {
-                    span.style = t.selection_on(span.style);
-                }
-                spans[1].style = t.selection_primary();
-            }
-            let y = area.y + line as u16;
-            let at = |rect: Rect| Rect {
-                y,
-                height: 1,
-                ..rect
-            };
-            frame.render_widget(Line::from(spans), at(body));
-            mouse::target(at(area), mouse::Target::Agent(row.key.clone()));
+            let bright = pulse.map(|(bright, _)| bright);
+            let spans = row.spans(&columns, now_ms, selected, shown, bright);
+            frame.render_widget(Line::from(spans), at(first + line, body));
+            mouse::target(
+                at(first + line, area),
+                mouse::Target::Agent(row.key.clone()),
+            );
         }
-        let changes_in = self
-            .rows
-            .iter()
-            .skip(self.top)
-            .take(page)
+        let above = self.top;
+        let below = self.rows.len().saturating_sub(self.top + page);
+        if roomy && above + below > 0 {
+            let count = |arrow: &str, count: usize| (count > 0).then(|| format!("{arrow} {count}"));
+            let more = [count("↑", above), count("↓", below)];
+            let more: Vec<String> = more.into_iter().flatten().collect();
+            let line = Line::styled(format!("    {} more", more.join("  ")), t.muted());
+            frame.render_widget(line, at(first + page, body));
+        }
+        let visible = || self.rows.iter().skip(self.top).take(page);
+        let timed = visible()
             .filter_map(|row| match row.time {
                 Some((from, None)) => Some(next_change(now_ms.saturating_sub(from))),
                 _ => None,
             })
-            .min()?;
-        // The marker, the names and two gaps come before and between them.
-        (4 + names + times <= width)
-            .then(|| now.checked_add(Duration::from_millis(changes_in)))
-            .flatten()
+            .min()
+            .filter(|_| columns.time > 0)
+            .and_then(|ms| now.checked_add(Duration::from_millis(ms)));
+        let pulsing = pulse
+            .filter(|_| visible().any(|row| row.mark == Mark::Busy))
+            .map(|(_, next)| next);
+        [timed, pulsing].into_iter().flatten().min()
+    }
+}
+
+/// Column widths over every row, so that scrolling moves none.
+struct Columns {
+    width: usize,
+    name: usize,
+    /// None where the row is too narrow for it.
+    time: usize,
+}
+
+impl Columns {
+    fn of(rows: &[Row], width: usize, now_ms: u64) -> Self {
+        let widest = |of: &dyn Fn(&Row) -> usize| rows.iter().map(of).max().unwrap_or(0);
+        let name = widest(&|row| row.lead().width() + row.name.width());
+        let name = name.min(MAX_NAME).min(width / 2);
+        let time = widest(&|row| row.elapsed(now_ms).width());
+        let fits = 2 + name + GAP + time <= width;
+        Self {
+            width,
+            name,
+            time: if fits { time } else { 0 },
+        }
     }
 }
 
@@ -426,16 +458,91 @@ impl Row {
             name: flat(name),
             time: None,
             doing: String::new(),
-            busy: false,
-            failed: false,
+            mark: Mark::Waiting,
             nested: false,
             open: Open::Main,
-            stop: None,
+            stop: Err("Esc in its conversation stops the main agent"),
         }
     }
 
-    fn label(&self) -> String {
-        format!("{}{}", if self.nested { "  " } else { "" }, self.name)
+    /// What comes before the name: the dot, under its workflow's name if it
+    /// is one of its agents.
+    fn lead(&self) -> String {
+        let workflow = matches!(self.open, Open::Workflow(_));
+        let mark = match self.mark {
+            Mark::Busy if workflow => "◆",
+            Mark::Waiting if workflow => "◇",
+            Mark::Busy => "●",
+            Mark::Waiting => "○",
+            Mark::Done => "✓",
+            Mark::Stopped => "⊘",
+            Mark::Failed => "✕",
+        };
+        format!("{}{mark} ", if self.nested { "  " } else { "" })
+    }
+
+    fn elapsed(&self, now_ms: u64) -> String {
+        self.time.map_or_else(String::new, |(from, to)| {
+            format_duration(to.unwrap_or(now_ms).saturating_sub(from))
+        })
+    }
+
+    fn spans(
+        &self,
+        columns: &Columns,
+        now_ms: u64,
+        selected: bool,
+        shown: bool,
+        bright: Option<bool>,
+    ) -> Vec<Span<'static>> {
+        let t = theme::get();
+        let mark = match self.mark {
+            Mark::Busy => bright.map_or(t.accent(), |bright| t.pulse(bright)),
+            Mark::Waiting => t.muted(),
+            Mark::Done => t.fg(t.good),
+            Mark::Stopped => t.fg(t.warn),
+            Mark::Failed => t.fg(t.bad),
+        };
+        let name = if shown {
+            t.accent().patch(t.bold())
+        } else if self.mark == Mark::Waiting {
+            t.subdued()
+        } else {
+            t.text()
+        };
+        let doing = match self.mark {
+            Mark::Failed => t.fg(t.bad),
+            Mark::Busy => t.subdued(),
+            _ => t.muted(),
+        };
+        let mut room = columns.width;
+        let mut cell = |text: &str, columns: usize, style| {
+            let columns = columns.min(room);
+            let text = truncate(text, columns);
+            room -= columns;
+            let fill = " ".repeat(columns - text.width());
+            Span::styled(text + &fill, style)
+        };
+        let lead = self.lead();
+        let pointer = cell(if selected { "› " } else { "" }, 2, t.accent());
+        let dot = cell(&lead, lead.width(), mark);
+        let name = cell(&self.name, columns.name.saturating_sub(lead.width()), name);
+        let time = match columns.time {
+            0 => 0,
+            time => GAP + time,
+        };
+        let taken = 2 + columns.name.max(lead.width()) + time;
+        let doing_room = columns.width.saturating_sub(taken);
+        let doing = cell(&format!("  {}", self.doing), doing_room, doing);
+        let elapsed = format!("{:>time$}", self.elapsed(now_ms));
+        let mut spans = vec![pointer, dot, name, doing, cell(&elapsed, time, t.muted())];
+        if selected {
+            for span in &mut spans {
+                span.style = t.selection_on(span.style);
+            }
+            spans[2].style = t.selection_primary();
+        }
+        spans
     }
 }
 
@@ -450,7 +557,7 @@ fn subagent_row(item: &SubagentItem) -> Row {
             .activity
             .as_ref()
             .map_or_else(String::new, |activity| activity.line()),
-        busy: item.busy,
+        mark: Mark::working(item.busy),
         open: if item.local {
             Open::Agent(Target::run(item))
         } else {
@@ -458,7 +565,8 @@ fn subagent_row(item: &SubagentItem) -> Row {
         },
         stop: item
             .interruptible
-            .then(|| Stop::Subagent(item.run_id.clone())),
+            .then(|| Stop::Subagent(item.run_id.clone()))
+            .ok_or("Harness cannot stop this subagent by itself"),
         ..Row::new(item.key().as_wire(), item.name())
     }
 }
@@ -469,9 +577,12 @@ fn workflow_row(flow: &WorkflowItem) -> Row {
     Row {
         time: Some((flow.started_at_ms, None)),
         doing,
-        busy: flow.members_executing > 0,
+        mark: Mark::working(flow.members_executing > 0),
         open: Open::Workflow(flow.id.clone()),
-        stop: flow.stoppable.then(|| Stop::Workflow(flow.id.clone())),
+        stop: flow
+            .stoppable
+            .then(|| Stop::Workflow(flow.id.clone()))
+            .ok_or("The main agent waits for this workflow: stop the main agent instead"),
         ..Row::new(flow.key().as_wire(), &flow.label)
     }
 }
@@ -487,6 +598,17 @@ fn member_row(flow: &WorkflowItem, member: &WorkflowMember) -> Row {
             (None, None) => String::new(),
         },
         nested: true,
+        mark: match (member.outcome, &base) {
+            (Some(MemberOutcome::Completed), _) => Mark::Done,
+            (Some(MemberOutcome::Failed), _) => Mark::Failed,
+            (Some(MemberOutcome::Cancelled), _) => Mark::Stopped,
+            (None, Some(row)) => row.mark,
+            (None, None) => Mark::Waiting,
+        },
+        stop: match &base {
+            Some(row) => row.stop.clone(),
+            None => Err(ENDED),
+        },
         open: match &member.subagent {
             Some(item) if !item.local => Open::External,
             _ => Open::Agent(Target::member(member)),
@@ -497,17 +619,21 @@ fn member_row(flow: &WorkflowItem, member: &WorkflowMember) -> Row {
 
 fn other_row(other: &OtherSubagent) -> Row {
     let ended = other.ended.as_ref();
-    let doing = match ended.map(|ended| ended.outcome) {
-        Some(Outcome::Failed) => "Failed",
-        Some(Outcome::Stopped) => "Stopped",
-        _ if other.running => "Running",
-        _ => "Finished",
+    let (mark, doing) = match ended.map(|ended| ended.outcome) {
+        Some(Outcome::Failed) => (Mark::Failed, "Failed"),
+        Some(Outcome::Stopped) => (Mark::Stopped, "Stopped"),
+        _ if other.running => (Mark::Busy, "Running"),
+        _ => (Mark::Done, "Finished"),
     };
     Row {
         time: ended.map(|ended| (ended.started_at_ms, Some(ended.ended_at_ms))),
         doing: doing.into(),
-        busy: other.running,
-        failed: ended.is_some_and(|ended| ended.outcome == Outcome::Failed),
+        mark,
+        stop: Err(if other.running {
+            "Another subagent started this one: stop that one, or message it"
+        } else {
+            ENDED
+        }),
         open: Open::Agent(Target::other(other)),
         ..Row::new(other.key().as_wire(), other.name())
     }

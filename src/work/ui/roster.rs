@@ -16,9 +16,9 @@ pub(super) enum Section {
 impl Section {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Running => "RUNNING",
-            Self::Finished => "FINISHED",
-            Self::Scheduled => "SCHEDULED",
+            Self::Running => "Running",
+            Self::Finished => "Finished",
+            Self::Scheduled => "Scheduled",
         }
     }
 }
@@ -78,7 +78,7 @@ pub(super) fn entries<'a>(
         rows.nest(&item.id, 1, true, &mut open);
     }
     for flow in &snapshot.workflows {
-        rows.add_workflow(flow, expanded);
+        rows.add_workflow(flow, expanded, true, &mut open);
     }
     for job in &snapshot.jobs {
         rows.add(0, Subject::Job(job));
@@ -93,9 +93,17 @@ pub(super) fn entries<'a>(
     rows.section = Section::Finished;
     let mut finished: Vec<(Option<u64>, Subject)> = Vec::new();
     let ids: HashSet<&str> = open.iter().map(|other| other.id.as_str()).collect();
+    // Agents of an ended workflow that are listed take theirs below them.
+    let members: HashSet<&str> = (snapshot.ended_workflows.iter())
+        .filter(|flow| expanded.contains(&flow.id))
+        .flat_map(|flow| flow.members.iter().map(|member| member.child_id.as_str()))
+        .collect();
     let roots: Vec<&OtherSubagent> = open
         .iter()
-        .filter(|other| !(other.parent_id.as_deref()).is_some_and(|parent| ids.contains(parent)))
+        .filter(|other| {
+            let parent = other.parent_id.as_deref();
+            !parent.is_some_and(|parent| ids.contains(parent) || members.contains(parent))
+        })
         .copied()
         .collect();
     open.retain(|other| roots.iter().all(|root| root.id != other.id));
@@ -111,7 +119,7 @@ pub(super) fn entries<'a>(
     finished.sort_by_key(|(ended, _)| std::cmp::Reverse(*ended));
     for (_, subject) in finished {
         match subject {
-            Subject::Workflow(flow) => rows.add_workflow(flow, expanded),
+            Subject::Workflow(flow) => rows.add_workflow(flow, expanded, false, &mut open),
             Subject::Other(other) => {
                 rows.add(0, subject);
                 rows.nest(&other.id, 1, false, &mut open);
@@ -141,12 +149,19 @@ impl<'a> Rows<'a> {
         });
     }
 
-    fn add_workflow(&mut self, flow: &'a WorkflowItem, expanded: &HashSet<String>) {
+    fn add_workflow(
+        &mut self,
+        flow: &'a WorkflowItem,
+        expanded: &HashSet<String>,
+        running: bool,
+        open: &mut Vec<&'a OtherSubagent>,
+    ) {
         self.add(0, Subject::Workflow(flow));
         let all = expanded.contains(&flow.id);
         for member in &flow.members {
             if all || member.outcome.is_none() {
                 self.add(1, Subject::Member(flow, member));
+                self.nest(&member.child_id, 2, running, open);
             }
         }
     }

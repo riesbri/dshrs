@@ -7501,6 +7501,7 @@ fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
             request_id: 11,
             since: None,
             costs: false,
+            whole_workflows: Vec::new(),
         },
         work::WorkCall::Detail {
             request_id: 12,
@@ -7575,7 +7576,7 @@ fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
                 update,
                 Update::Work(work::WorkEvent::Action {
                     request_id: id,
-                    status: work::ActionStatus::Failed,
+                    status: work::ActionStatus::Uncertain,
                     message,
                     ..
                 }) if *id == request_id && message.contains("Timed out")
@@ -7669,6 +7670,7 @@ fn rejected_bridge_protocol_is_retired_and_unavailable() {
             request_id: 22,
             since: None,
             costs: false,
+            whole_workflows: Vec::new(),
         }))
         .unwrap();
         let updates = drain_poll(&mut sdk);
@@ -9456,6 +9458,7 @@ fn unconfirmed_work_controls_may_already_have_applied() {
                 request_id: 3,
                 since: None,
                 costs: false,
+                whole_workflows: Vec::new(),
             },
         }),
     );

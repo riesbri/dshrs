@@ -189,6 +189,7 @@ impl WorkUi {
         if let Some(area) = list {
             self.render_list(frame, area, &rows, now_ms);
         }
+        self.panel_area = panel.unwrap_or_default();
         if let (Some(area), Some(entry)) = (panel, selected) {
             let lines = self.panel_lines(&entry, work, usize::from(area.width), now_ms);
             self.panel_rows = lines.len();
@@ -207,6 +208,12 @@ impl WorkUi {
         let t = theme::get();
         let width = usize::from(area.width);
         let mut lines: Vec<(Option<usize>, Line)> = Vec::new();
+        // What each does starts in one column, unless a name is long.
+        let names = rows.iter().map(|entry| {
+            let shown = shown(entry, now_ms);
+            entry.depth.min(4) * 2 + shown.name.width()
+        });
+        let names = names.max().unwrap_or(0).min(width * 2 / 5);
         let mut section = None;
         let mut at = 0;
         for (index, entry) in rows.iter().enumerate() {
@@ -215,14 +222,18 @@ impl WorkUi {
                     lines.push((None, Line::default()));
                 }
                 section = Some(entry.section);
-                let style = t.tool().add_modifier(Modifier::BOLD);
-                lines.push((None, Line::styled(entry.section.label(), style)));
+                let count = rows.iter().filter(|other| other.section == entry.section);
+                let heading = Line::from(vec![
+                    Span::styled(entry.section.label(), t.subdued().patch(t.bold())),
+                    Span::styled(format!(" {}", count.count()), t.muted()),
+                ]);
+                lines.push((None, heading));
             }
             let selected = self.selected.as_ref() == Some(&entry.key());
             if selected {
                 at = lines.len();
             }
-            lines.push((Some(index), row(entry, selected, width, now_ms)));
+            lines.push((Some(index), row(entry, selected, width, names, now_ms)));
         }
         self.list_height = usize::from(area.height).max(1);
         // The first row brings its heading into view.
@@ -397,16 +408,20 @@ struct Shown {
     time: String,
 }
 
-fn row(entry: &Entry, selected: bool, width: usize, now_ms: u64) -> Line<'static> {
-    let t = theme::get();
-    let shown = match entry.subject {
+fn shown(entry: &Entry, now_ms: u64) -> Shown {
+    match entry.subject {
         Subject::Subagent(item) => subagent(item, now_ms),
         Subject::Other(other) => finished(other, now_ms),
         Subject::Workflow(flow) => workflow(flow, now_ms),
         Subject::Member(_, member) => self::member(member, now_ms),
         Subject::Job(job) => self::job(job, now_ms),
         Subject::Schedule(item) => schedule(item, now_ms),
-    };
+    }
+}
+
+fn row(entry: &Entry, selected: bool, width: usize, names: usize, now_ms: u64) -> Line<'static> {
+    let t = theme::get();
+    let shown = shown(entry, now_ms);
     let lead = format!(
         "{}{}",
         if selected { "› " } else { "  " },
@@ -427,9 +442,11 @@ fn row(entry: &Entry, selected: bool, width: usize, now_ms: u64) -> Line<'static
         room.min((room * 3 / 5).max(12))
     };
     let name = truncate(&shown.name, name_room);
-    let rest = room.saturating_sub(name.width() + 2);
+    let indent = names.saturating_sub(entry.depth.min(4) * 2);
+    let gap = 2 + indent.saturating_sub(name.width());
+    let rest = room.saturating_sub(name.width() + gap);
     let doing = if rest >= 6 && !shown.doing.is_empty() {
-        format!("  {}", truncate(&shown.doing, rest))
+        format!("{}{}", " ".repeat(gap), truncate(&shown.doing, rest))
     } else {
         String::new()
     };

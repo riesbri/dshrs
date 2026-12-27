@@ -610,10 +610,7 @@ impl App {
             // Concealed paste blocks and control characters are never command
             // input, so a paste cannot hide or smuggle one.
             if !self.draft.is_visible_single_line() {
-                self.notify(
-                    "Slash commands must be visible, single-line text · draft kept",
-                    Tone::Warning,
-                );
+                self.notify(super::agent_view::HIDDEN_COMMAND, Tone::Warning);
                 return None;
             }
             match input.native_form() {

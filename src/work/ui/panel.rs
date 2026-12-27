@@ -12,7 +12,7 @@ use crate::work::model::{
 };
 use crate::work::store::WorkStore;
 use crate::wrap::wrap;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 /// Output lines laid out in one frame; the tail keeps more than is ever shown.
@@ -108,11 +108,13 @@ impl Panel {
             Span::styled(name, t.bold()),
             Span::styled(format!("  {kind}"), t.muted()),
         ]);
+        self.rows.push(Line::default());
     }
 
     fn heading(&mut self, text: &str) {
         self.rows.push(Line::default());
-        let style = theme::get().tool().add_modifier(Modifier::BOLD);
+        let t = theme::get();
+        let style = t.subdued().patch(t.bold());
         self.rows.push(Line::styled(text.to_owned(), style));
     }
 
@@ -184,9 +186,7 @@ impl Panel {
             self.fact("tokens", &compact(tokens));
         }
         if let Some(route) = &item.route {
-            let effort = route.reasoning_effort.as_ref();
-            let effort = effort.map_or(String::new(), |effort| format!(" · {effort}"));
-            self.fact("model", &format!("{}{effort}", route.label()));
+            self.fact("model", &route.described());
         }
         if !item.local {
             self.fact("runs in", &item.backend);

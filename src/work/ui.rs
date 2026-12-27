@@ -16,6 +16,7 @@ use super::model::{
 };
 use super::store::{WorkStore, next_request_id};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::Rect;
 use roster::{Entry, Subject, entries};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -97,6 +98,7 @@ pub struct WorkUi {
     panel_top: usize,
     panel_rows: usize,
     panel_height: usize,
+    panel_area: Rect,
     /// Keep a job's newest output in view until the reader scrolls away.
     follow: bool,
     detail: Option<SubagentItem>,
@@ -127,6 +129,7 @@ impl WorkUi {
             panel_top: 0,
             panel_rows: 0,
             panel_height: 1,
+            panel_area: Rect::default(),
             follow: true,
             detail: None,
             detail_pending: None,
@@ -142,6 +145,11 @@ impl WorkUi {
 
     pub fn take_calls(&mut self) -> Vec<WorkCall> {
         std::mem::take(&mut self.queued)
+    }
+
+    /// The workflows listed with all their agents.
+    pub fn expanded(&self) -> &HashSet<String> {
+        &self.expanded
     }
 
     pub fn close(&mut self) {
@@ -184,7 +192,11 @@ impl WorkUi {
             State::Ready => work
                 .snapshot()
                 .is_some_and(|snapshot| {
-                    !snapshot.workflows.is_empty()
+                    // What ended says how long ago.
+                    (snapshot.others.iter()).any(|other| other.running || other.ended.is_some())
+                        || !snapshot.ended_workflows.is_empty()
+                        || !snapshot.finished_jobs.is_empty()
+                        || !snapshot.workflows.is_empty()
                         || !snapshot.subagents.is_empty()
                         || !snapshot.jobs.is_empty()
                         || !snapshot.schedules.is_empty()
@@ -264,7 +276,7 @@ impl WorkUi {
                 self.action_pending = None;
                 let tone = match status {
                     ActionStatus::Requested => NoticeTone::Info,
-                    ActionStatus::Unsupported => NoticeTone::Warning,
+                    ActionStatus::Unsupported | ActionStatus::Uncertain => NoticeTone::Warning,
                     ActionStatus::Failed => NoticeTone::Error,
                 };
                 self.notify(message, tone, now);
@@ -427,10 +439,10 @@ impl WorkUi {
     }
 
     /// One wheel report moves one row: the terminal already scales reports to
-    /// the gesture.
-    pub fn wheel(&mut self, down: bool, work: &WorkStore, now: Instant) -> bool {
+    /// the gesture. Over the panel it scrolls that.
+    pub fn wheel(&mut self, at: (u16, u16), down: bool, work: &WorkStore, now: Instant) -> bool {
         let delta = if down { 1 } else { -1 };
-        if self.reading() {
+        if self.reading() || self.panel_area.contains(at.into()) {
             self.scroll_panel(delta);
         } else if self.layout != Layout::Tiny {
             self.step(delta, work, now);

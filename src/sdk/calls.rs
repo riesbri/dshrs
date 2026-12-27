@@ -651,6 +651,7 @@ impl SdkSession {
                     }
                 }
                 match self.settle_work_call(call, &Value::Null, Some(&error)) {
+                    Some(Update::Work(event)) if sent => Update::Work(event.uncertain()),
                     Some(update) => update,
                     None => return,
                 }

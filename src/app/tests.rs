@@ -14577,6 +14577,7 @@ fn close_work_releases_job_output_before_watch_false() {
             request_id,
             since: None,
             costs: true,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -14641,6 +14642,7 @@ fn work_key_action_call_is_returned_not_queued_twice() {
             request_id,
             since: None,
             costs: true,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -14802,6 +14804,7 @@ fn work_snapshot_renders_authoritative_roster_in_the_modal() {
             request_id,
             since: None,
             costs: true,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -14820,7 +14823,7 @@ fn work_snapshot_renders_authoritative_roster_in_the_modal() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(shown.contains("RUNNING"));
+    assert!(shown.contains("Running "));
     assert!(shown.contains("3 running"));
     assert!(shown.contains("Architect"));
     assert!(shown.contains("Reading"));
@@ -17846,19 +17849,21 @@ fn agents_app(count: usize, workflows: usize) -> App {
 fn running_subagents_are_listed_under_the_footer() {
     let mut app = agents_app(2, 1);
     let rows = screen_rows(&mut app, 100, 24);
-    assert!(rows[18].contains('╰'), "{rows:#?}");
+    assert!(rows[17].contains('╰'), "{rows:#?}");
     assert!(
-        rows[19].contains("↓ 1 workflow · 2 subagents") && !rows[19].contains('◆'),
+        rows[18].contains("↓ 1 workflow · 2 subagents") && !rows[18].contains('◆'),
         "{rows:#?}"
     );
-    assert!(rows[20].contains("• main"), "{rows:#?}");
+    assert!(rows[19].trim().is_empty(), "{rows:#?}");
+    assert!(rows[20].starts_with("  ○ main"), "{rows:#?}");
     assert!(
-        rows[21].contains("  agent 1  1m 12s  Reading src/auth.rs"),
+        rows[21].starts_with("  ● agent 1  Reading src/auth.rs"),
         "{rows:#?}"
     );
+    assert!(rows[21].ends_with(" 1m 12s  "), "{rows:#?}");
     assert!(rows[22].contains("agent 2"), "{rows:#?}");
     assert!(
-        rows[23].contains("  audit 1  1m 12s  Workflow · 3 active"),
+        rows[23].starts_with("  ◆ audit 1  Workflow · 3 active"),
         "{rows:#?}"
     );
     // A short terminal keeps its transcript.
@@ -17929,7 +17934,7 @@ fn down_enters_the_subagents_and_escape_from_one_returns_to_the_prompt() {
     press(&mut app, KeyCode::Down);
     assert!(app.agent_list.focused());
     let rows = screen_rows(&mut app, 100, 24);
-    assert!(rows[21].contains("› agent 1"), "{rows:#?}");
+    assert!(rows[21].contains("› ● agent 1"), "{rows:#?}");
     press(&mut app, KeyCode::Down);
     assert_eq!(press(&mut app, KeyCode::Enter), None);
     assert!(work_calls(&mut app).iter().any(|call| matches!(
@@ -17982,7 +17987,7 @@ fn the_selected_subagent_stays_selected_when_the_roster_is_read_again() {
     }
     let rows = screen_rows(&mut app, 100, 24);
     assert!(
-        rows[23].contains("› agent 5") && rows[23].contains("agent 5"),
+        rows[22].contains("› ● agent 5") && rows[23].contains("↑ 1  ↓ 1 more"),
         "{rows:#?}"
     );
     run_agents(&mut app, 2, 6, 0);
@@ -17991,7 +17996,7 @@ fn the_selected_subagent_stays_selected_when_the_roster_is_read_again() {
     run_agents(&mut app, 3, 2, 0);
     assert_eq!(app.agent_list.selected(), Some("subagent:run-2"));
     let rows = screen_rows(&mut app, 100, 24);
-    assert!(rows[23].contains("› agent 2"), "{rows:#?}");
+    assert!(rows[23].contains("› ● agent 2"), "{rows:#?}");
 }
 
 #[test]
@@ -18007,11 +18012,11 @@ fn a_listed_subagent_opens_by_click_and_the_wheel_scrolls_the_list() {
     app.mouse_event(at(MouseEventKind::ScrollDown, 21), now);
     let rows = screen_rows(&mut app, 100, 24);
     assert!(
-        rows[19].contains("agent 1") && rows[23].contains("agent 5"),
+        rows[18].contains("agent 1") && rows[22].contains("agent 5"),
         "{rows:#?}"
     );
-    app.mouse_event(at(MouseEventKind::Down(MouseButton::Left), 21), now);
-    app.mouse_event(at(MouseEventKind::Up(MouseButton::Left), 21), now);
+    app.mouse_event(at(MouseEventKind::Down(MouseButton::Left), 20), now);
+    app.mouse_event(at(MouseEventKind::Up(MouseButton::Left), 20), now);
     assert!(work_calls(&mut app).iter().any(|call| matches!(
         call, WorkCall::Conversation { child_id, active: true } if child_id == "child-3"
     )));
@@ -18088,10 +18093,11 @@ fn listed_names_never_break_the_screen_at_any_size() {
         }
     }
     let rows = screen_rows(&mut app, 60, 24);
-    // Elapsed times share a column after the widest name, wide glyphs too.
-    let list = &rows[19..];
+    // What each does and for how long share columns, wide glyphs too.
+    let list = &rows[18..23];
     assert!(
-        list.iter().all(|row| row.contains("  2h 30m  Running")),
+        list.iter()
+            .all(|row| row.contains("  Running") && row.ends_with("  2h 30m  ")),
         "{rows:#?}"
     );
     // An unnamed subagent goes by what runs it.
@@ -18119,7 +18125,7 @@ fn the_subagent_list_lets_go_of_the_keyboard_when_it_goes_away() {
     let mut app = agents_app(3, 0);
     press(&mut app, KeyCode::Down);
     screen_rows(&mut app, 100, 8);
-    assert!(screen_rows(&mut app, 100, 24)[21].contains("  agent 1"));
+    assert!(screen_rows(&mut app, 100, 24)[21].contains("  ● agent 1"));
     assert!(!app.agent_list.focused());
 }
 
@@ -18217,14 +18223,14 @@ fn ctrl_n_and_ctrl_p_move_in_the_subagent_list_too() {
     control(&mut app, 'n');
     assert_eq!(app.agent_list.selected(), Some("subagent:run-2"));
     // The collapsed paste is the prompt's: Ctrl+P does not open it from here.
-    assert!(!screen_rows(&mut app, 120, 24)[19].contains("edit paste"));
+    assert!(!screen_rows(&mut app, 120, 24)[18].contains("edit paste"));
     control(&mut app, 'p');
     assert_eq!(app.agent_list.selected(), Some("subagent:run-1"));
     control(&mut app, 'p');
     assert_eq!(app.agent_list.selected(), Some("main"));
     control(&mut app, 'p');
     assert!(!app.agent_list.focused() && app.modal.is_none());
-    assert!(screen_rows(&mut app, 120, 24)[19].contains("edit paste"));
+    assert!(screen_rows(&mut app, 120, 24)[18].contains("edit paste"));
 }
 
 #[test]
@@ -18254,7 +18260,7 @@ fn the_selected_subagent_stays_in_view_when_the_list_gets_shorter() {
         press(&mut app, KeyCode::Down);
     }
     let rows = screen_rows(&mut app, 100, 11);
-    assert!(rows[10].contains("› agent 4"), "{rows:#?}");
+    assert!(rows[10].contains("› ● agent 4"), "{rows:#?}");
 }
 
 #[test]
@@ -18272,16 +18278,25 @@ fn the_subagent_list_is_drawn_again_only_when_a_time_it_shows_changes() {
     };
     let mut app = agents_app(2, 0);
     app.whale_enabled = false;
-    let wait = next(&mut app, 100).expect("seconds are shown");
+    // In colour the dots of working subagents pulse, as they do in a turn.
+    crate::theme::with_test_palette("tide", || {
+        let wait = next(&mut app, 100).expect("the dots pulse");
+        assert!(wait <= Duration::from_millis(600), "{wait:?}");
+    });
+    crate::theme::with_test_palette("plain", || without_colour(&mut app, &next));
+}
+
+fn without_colour(app: &mut App, next: &dyn Fn(&mut App, u16) -> Option<Duration>) {
+    let wait = next(app, 100).expect("seconds are shown");
     assert!(wait <= Duration::from_secs(1), "{wait:?}");
     // Hours and minutes: no redraw every second.
-    name_agents(&mut app, &["old", "older"]);
-    let wait = next(&mut app, 100).expect("minutes are shown");
+    name_agents(app, &["old", "older"]);
+    let wait = next(app, 100).expect("minutes are shown");
     assert!(wait > Duration::from_secs(50), "{wait:?}");
     // No room for the time, or a dialog in front.
-    assert_eq!(next(&mut app, 12), None);
+    assert_eq!(next(app, 12), None);
     app.run(Command::Help);
-    assert_eq!(next(&mut app, 100), None);
+    assert_eq!(next(app, 100), None);
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! the prompt and `/work` both read it, so there is one read for both.
 
 use super::model::{SubagentItem, WorkCall, WorkEvent, WorkSnapshot, WorkSummary};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -32,11 +33,14 @@ pub struct WorkStore {
     clock: Clock,
     /// Why the last read failed.
     error: Option<String>,
-    pending: Option<u64>,
+    /// The read that is out, and whether it was for the whole snapshot.
+    pending: Option<(u64, bool)>,
     /// When the next read may go out; `None` while the snapshot is current.
     due: Option<Instant>,
     last_read: Option<Instant>,
     costs: bool,
+    /// Workflows to read with every agent that finished.
+    whole_workflows: Vec<String>,
     /// The next read must answer even at the known revision.
     whole: bool,
 }
@@ -88,6 +92,20 @@ impl WorkStore {
         }
     }
 
+    /// Reads the workflows `ids` with all their agents from now on.
+    pub fn read_members(&mut self, ids: &HashSet<String>, now: Instant) {
+        if ids.len() == self.whole_workflows.len()
+            && self.whole_workflows.iter().all(|id| ids.contains(id))
+        {
+            return;
+        }
+        self.whole_workflows = ids.iter().cloned().collect();
+        if !ids.is_empty() {
+            self.whole = true;
+            self.refresh(now);
+        }
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         self.due.filter(|_| self.pending.is_none())
     }
@@ -95,14 +113,16 @@ impl WorkStore {
     pub fn tick(&mut self, now: Instant) -> Option<WorkCall> {
         self.deadline().filter(|due| now >= *due)?;
         let request_id = next_request_id();
-        self.pending = Some(request_id);
+        let whole = std::mem::take(&mut self.whole);
+        self.pending = Some((request_id, whole));
         self.due = None;
         self.last_read = Some(now);
         let known = self.snapshot.as_ref().map(|snapshot| snapshot.revision);
         Some(WorkCall::Snapshot {
             request_id,
-            since: known.filter(|_| !std::mem::take(&mut self.whole)),
+            since: known.filter(|_| !whole),
             costs: self.costs,
+            whole_workflows: self.whole_workflows.clone(),
         })
     }
 
@@ -136,10 +156,9 @@ impl WorkStore {
             WorkEvent::Snapshot {
                 request_id, result, ..
             } => {
-                if self.pending != Some(*request_id) {
+                let Some((_, whole)) = self.pending.take_if(|(id, _)| id == request_id) else {
                     return;
-                }
-                self.pending = None;
+                };
                 match result {
                     Ok(Some(snapshot)) => {
                         self.error = None;
@@ -151,11 +170,14 @@ impl WorkStore {
                             };
                             self.snapshot = Some(snapshot.clone());
                         } else {
+                            self.whole |= whole;
                             self.due = Some(now + ROSTER_INTERVAL);
                         }
                     }
                     Ok(None) => self.error = None,
                     Err(reason) => {
+                        // Asking only for what is new would leave it out.
+                        self.whole |= whole;
                         self.error = Some(reason.clone());
                         self.due = Some(now + RETRY);
                     }
@@ -262,5 +284,56 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_failed_whole_read_is_asked_for_whole_again() {
+        let now = Instant::now();
+        let mut store = WorkStore::default();
+        store.refresh(now);
+        let call = store.tick(now).unwrap();
+        answer(&mut store, call, 1, now);
+        store.read_members(&HashSet::from(["w1".to_owned()]), now);
+        let call = store.tick(now).unwrap();
+        let failed =
+            crate::work::model::complete(call, &serde_json::Value::Null, Some("late"), "s");
+        store.apply(&failed.unwrap(), now);
+        let later = now + RETRY;
+        let call = store.tick(later).unwrap();
+        let WorkCall::Snapshot {
+            since,
+            whole_workflows,
+            ..
+        } = &call
+        else {
+            panic!("{call:?}")
+        };
+        assert_eq!(
+            (*since, whole_workflows.as_slice()),
+            (None, &["w1".to_owned()][..])
+        );
+        // Answered: from here on only what is new.
+        answer(&mut store, call, 1, later);
+        store.refresh(later);
+        assert!(matches!(
+            store.tick(later),
+            Some(WorkCall::Snapshot { since: Some(1), .. })
+        ));
+    }
+
+    #[test]
+    fn a_late_or_older_answer_replaces_nothing() {
+        let now = Instant::now();
+        let mut store = WorkStore::default();
+        store.refresh(now);
+        let first = store.tick(now).unwrap();
+        answer(&mut store, first.clone(), 5, now);
+        answer(&mut store, first, 9, now);
+        assert_eq!(store.snapshot().unwrap().revision, 5, "answered already");
+        store.refresh(now);
+        let call = store.tick(now).unwrap();
+        answer(&mut store, call, 4, now);
+        assert_eq!(store.snapshot().unwrap().revision, 5);
+        assert_eq!(store.deadline(), Some(now + ROSTER_INTERVAL), "read again");
     }
 }

@@ -116,6 +116,16 @@ fn pulse_phase(app: &App, now: Instant) -> Option<(bool, Instant)> {
     Some((step.is_multiple_of(2), next?))
 }
 
+/// The pulse of the subagents listed while the conversation on screen rests:
+/// they go on beside it. Counted from when the list appeared.
+fn idle_pulse(app: &App, now: Instant) -> Option<(bool, Instant)> {
+    if app.modal.is_some() || app.connection != Connection::Ready {
+        return None;
+    }
+    let (step, next) = phase_step(app.agent_list.since?, now, theme::get().pulse_ms()?);
+    Some((step.is_multiple_of(2), next?))
+}
+
 /// Draws the screen and samples its animations at the same monotonic `now`.
 pub(crate) fn render_at(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFrames {
     crate::mouse::begin();
@@ -315,8 +325,15 @@ fn render_screen(app: &mut App, frame: &mut Frame, now: Instant) -> ActivityFram
         prompt_state,
         suggestions.is_empty(),
     );
-    if let Some(next) = app.agent_list.render(frame, agents_area, &app.work, now)
-        && app.modal.is_none()
+    let agents_pulse = pulse.or_else(|| idle_pulse(app, now));
+    if let Some(next) = app.agent_list.render(
+        frame,
+        agents_area,
+        &app.work,
+        app.running,
+        agents_pulse,
+        now,
+    ) && app.modal.is_none()
     {
         activity_frames.at(next);
     }
@@ -1012,18 +1029,7 @@ fn agent_activity(
     }
     let back = activity_nav(app);
     let latest = back.is_some() && !app.selection.dragging();
-    let focused = app.agent_list.focused();
-    parts.insert(
-        0,
-        back.unwrap_or_else(|| {
-            if focused {
-                "Esc prompt"
-            } else {
-                "Esc main agent"
-            }
-            .into()
-        }),
-    );
+    parts.insert(0, back.unwrap_or_else(|| "Esc main agent".into()));
     for (index, part) in parts.into_iter().enumerate() {
         spans.push(Span::styled(ACTIVITY_DETAIL_SEPARATOR, t.chrome()));
         if index == 0 && latest {
@@ -1477,7 +1483,11 @@ fn composer_box(
     let shell = app.shell_draft();
     let route_title = match &app.effort {
         // The main agent's model says nothing about a subagent's.
-        _ if app.viewing() => String::new(),
+        _ if app.viewing() => app
+            .agent_view()
+            .and_then(|view| view.model())
+            .unwrap_or_default()
+            .to_owned(),
         Some(effort) => format!("{} · {effort}", app.info.model),
         None => app.info.model.clone(),
     };
@@ -1519,7 +1529,9 @@ fn composer_box(
     } else {
         (recede(t.muted()), recede(t.muted()))
     };
-    if let Some(title) = &selectable
+    // A subagent's model cannot be changed.
+    if !app.viewing()
+        && let Some(title) = &selectable
         && let Some(run) = title.runs.first()
     {
         let split = run.end - effort.width() as u16;
@@ -1543,7 +1555,9 @@ fn composer_box(
         } else if shell {
             // Red: Enter runs this on the user's machine.
             t.fg(t.bad)
-        } else if app.plan_mode && !app.viewing() {
+        } else if app.viewing() {
+            t.accent()
+        } else if app.plan_mode {
             t.fg(t.warn)
         } else {
             t.focus_border()
@@ -1816,13 +1830,19 @@ fn footer_line(
             let mut used = prefix;
             let mut gap = separator;
             let focused = app.agent_list.focused() && !completing;
-            let stops = focused && app.agent_list.selected_stop().is_some();
+            let stops =
+                focused && (app.agent_list.selected_stop()).is_some_and(|(.., stop)| stop.is_ok());
+            let back = if app.viewing() {
+                "main agent"
+            } else {
+                "prompt"
+            };
             let listed = listed.as_deref().filter(|_| !focused && !completing);
             for (key, action) in [
                 ("↑↓", focused.then_some("select")),
                 ("Enter", if focused { Some("open") } else { enter }),
                 ("x", stops.then_some("stop")),
-                ("Esc", focused.then_some("prompt")),
+                ("Esc", focused.then_some(back)),
                 ("↓", listed),
                 ("?", (!focused).then_some("shortcuts")),
                 (

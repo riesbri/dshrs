@@ -165,16 +165,16 @@ def run(binary):
             tui.send("ROLE:root go" + ENTER)
             tui.shows("Subagent", "scout", "critic")
             # The list under the prompt: Down enters it, Enter opens one.
-            listed = tui.shows("• main", "  scout   ", "  critic  ", "↓ 2 subagents").splitlines()
+            listed = tui.shows("○ main", "● scout   ", "● critic  ", "↓ 2 subagents").splitlines()
             prompt = next(i for i, line in enumerate(listed) if "╰" in line)
-            assert any("  scout " in line for line in listed[prompt + 1:]), "\n".join(listed)
+            assert any("● scout " in line for line in listed[prompt + 1:]), "\n".join(listed)
             footer = next(i for i, line in enumerate(listed) if "↓ 2 subagents" in line)
             assert footer == prompt + 1, "\n".join(listed)
             snap(tui, "list")
             tui.send("main draft" + DOWN)
             tui.shows("Enter open", "x stop", "Esc prompt")
             open_listed(tui, "scout")
-            tui.shows("Message scout", "• scout", "Esc main agent", "Find every caller.",
+            tui.shows("Message scout", "● scout", "Esc main agent", "Find every caller.",
                       "The callers may be in the middleware.", "Ran 1 shell command",
                       "scout weighs the first half", absent=("second half", "main draft", "ROLE:root"))
             snap(tui, "live")
@@ -182,15 +182,19 @@ def run(binary):
             tui.send(DOWN)
             open_listed(tui, "critic")
             tui.shows("Message critic", "critic weighs the first half", absent=("scout weighs",))
+            tui.shows("Subagent critic · ")
+            # Esc in the list goes back as well, to the main agent's prompt.
+            tui.send(DOWN)
+            tui.shows("x stop", "Esc main agent")
             tui.send(ESC)
-            tui.shows("main draft", "ROLE:root go", "• main", absent=("Message critic",))
+            tui.shows("main draft", "ROLE:root go", "○ main", "Enter send", absent=("Message critic",))
             # /work has the same two, and opens them in the chat.
             tui.send("\x15/work" + ENTER)
-            tui.shows("RUNNING", "2 running", "scout", "critic", "x stop")
+            tui.shows("Running", "2 running", "scout", "critic", "x stop")
             snap(tui, "work")
             select(tui, "scout")
             tui.send(ENTER)
-            tui.shows("Message scout", "scout weighs the first half", absent=("RUNNING",))
+            tui.shows("Message scout", "scout weighs the first half", absent=("Running",))
             Model.release["scout"].set()
             # Finished steps fold as they do in the main conversation.
             tui.shows("● scout is done.", "Finished", "Message scout", absent=("Thinking",))
@@ -200,7 +204,7 @@ def run(binary):
             assert tui.text().count("And the lexer?") == 1, tui.text()
             snap(tui, "messaged")
             tui.send(ESC)
-            tui.shows("• main", absent=("The lexer is fine", "Message scout"))
+            tui.shows("○ main", absent=("The lexer is fine", "Message scout"))
             # x twice stops only the selected one, and it stays listed a while.
             tui.send(DOWN)
             select(tui, "critic")
@@ -213,12 +217,12 @@ def run(binary):
             tui.send(ESC)
             tui.shows("? shortcuts")
             tui.send("/work" + ENTER)
-            tui.shows("FINISHED", "✓ scout", "⊘ critic", "stopped", absent=("RUNNING",))
+            tui.shows("Finished", "✓ scout", "⊘ critic", "stopped", absent=("Running",))
             select(tui, "scout")
             tui.shows("Task", "Result", "The lexer is fine too.")
             snap(tui, "work-finished")
             tui.send(ESC)
-            tui.shows("Type a message", absent=("FINISHED",))
+            tui.shows("Type a message", absent=("Finished",))
         finally:
             for gate in Model.release.values():
                 gate.set()

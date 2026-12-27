@@ -23,6 +23,7 @@ use activity::Finished;
 pub use activity::Verb;
 pub use agent_view::AgentView;
 use agent_view::Desks;
+pub use keys::takes_key;
 use live::{Committing, LiveLayout};
 use permissions::PermissionChange;
 use pointer::WordClick;
@@ -1095,6 +1096,7 @@ impl App {
         let calls = ui.take_calls();
         self.queue_work_calls(calls);
         self.work.read_costs(false, now);
+        self.work.read_members(&Default::default(), now);
         self.sync_work(now);
         None
     }

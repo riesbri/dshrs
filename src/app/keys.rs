@@ -19,6 +19,12 @@ use crate::{
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::time::Instant;
 
+/// Whether a key report is delivered. Of the releases only two mean anything:
+/// Escape's ends its hold on the viewport, and `x`'s lets a second press stop.
+pub fn takes_key(key: KeyEvent) -> bool {
+    key.kind != KeyEventKind::Release || matches!(key.code, KeyCode::Esc | KeyCode::Char('x'))
+}
+
 impl App {
     pub(super) fn picked(&mut self, kind: PickerKind, value: String) -> Option<Effect> {
         match kind {
@@ -369,10 +375,13 @@ impl App {
             self.sync_tool_inspector();
         }
         self.track_completion();
-        self.track_verb(now);
-        // The turn-finished row gives way once you start the next prompt.
-        if !self.draft.is_empty() {
-            self.finished = None;
+        // The activity row's times are the main agent's.
+        if !self.viewing() {
+            self.track_verb(now);
+            // The turn-finished row gives way once you start the next prompt.
+            if !self.draft.is_empty() {
+                self.finished = None;
+            }
         }
         self.voice_sync_focus();
         if matches!(
@@ -401,6 +410,7 @@ impl App {
         let action = if let Some(Modal::Work(ui)) = &mut self.modal {
             let action = ui.key(key, &self.work, now);
             let calls = ui.take_calls();
+            self.work.read_members(ui.expanded(), now);
             (Some(action), calls)
         } else {
             (None, Vec::new())

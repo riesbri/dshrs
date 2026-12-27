@@ -97,7 +97,7 @@ impl App {
         );
         match &mut self.modal {
             Some(Modal::Work(_)) => {
-                self.work_wheel(down);
+                self.work_wheel(x, y, down);
             }
             Some(Modal::Inspection(_)) => {
                 self.inspection_wheel(down);
@@ -138,7 +138,7 @@ impl App {
     }
 
     /// Does what the clicked target stands for, through its key's own path.
-    fn click(&mut self, target: Target, now: Instant) -> Option<Effect> {
+    pub(super) fn click(&mut self, target: Target, now: Instant) -> Option<Effect> {
         match target {
             Target::Link(url) => Some(Effect::OpenLink(url)),
             Target::Open(chip) => self.open_chip(chip, now),
@@ -183,6 +183,18 @@ impl App {
     /// running the slash command would clear it.
     fn open_chip(&mut self, chip: Chip, now: Instant) -> Option<Effect> {
         let command = match chip {
+            Chip::Context => Some(Command::Context),
+            Chip::Cache => Some(Command::Cache),
+            Chip::Permissions => Some(Command::Permission),
+            Chip::Model => Some(Command::Model),
+            Chip::Reasoning => Some(Command::Reasoning),
+            _ => None,
+        };
+        if let Some(command) = command.filter(|_| self.viewing()) {
+            self.refuse_beside_agent(&format!("{} applies to", command.name()));
+            return None;
+        }
+        let command = match chip {
             Chip::Latest => {
                 self.viewport.end(now);
                 return None;
@@ -225,9 +237,9 @@ impl App {
     }
 
     /// Wheel scrolling while the Work dashboard owns the screen.
-    pub fn work_wheel(&mut self, down: bool) -> bool {
+    pub fn work_wheel(&mut self, x: u16, y: u16, down: bool) -> bool {
         if let Some(Modal::Work(ui)) = &mut self.modal {
-            let scrolled = ui.wheel(down, &self.work, Instant::now());
+            let scrolled = ui.wheel((x, y), down, &self.work, Instant::now());
             let calls = ui.take_calls();
             self.queue_work_calls(calls);
             scrolled

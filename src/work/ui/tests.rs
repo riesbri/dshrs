@@ -140,9 +140,9 @@ fn everything_is_listed_by_state_with_nested_agents_under_their_parent() {
     );
     let shown = desk.screen(140, 40);
     for text in [
-        "RUNNING",
-        "FINISHED",
-        "SCHEDULED",
+        "Running",
+        "Finished",
+        "Scheduled",
         "4 running",
         "1 failed",
         "3 of 8 slots",
@@ -202,17 +202,17 @@ fn a_narrow_terminal_shows_one_pane_at_a_time() {
     desk.select("other-subagent:f1");
     let shown = desk.screen(80, 30);
     assert!(
-        shown.contains("RUNNING") && !shown.contains("Review the parser"),
+        shown.contains("Running") && !shown.contains("Review the parser"),
         "{shown}"
     );
     desk.press(KeyCode::Char('i'));
     let shown = desk.screen(80, 30);
     assert!(
-        !shown.contains("RUNNING") && shown.contains("Review the parser"),
+        !shown.contains("Running") && shown.contains("Review the parser"),
         "{shown}"
     );
     assert!(matches!(desk.press(KeyCode::Esc), Action::Stay));
-    assert!(desk.screen(80, 30).contains("RUNNING"));
+    assert!(desk.screen(80, 30).contains("Running"));
     assert!(matches!(desk.press(KeyCode::Esc), Action::Close));
 }
 
@@ -467,4 +467,132 @@ fn benchmark_fifty_subagents() {
         desk.screen(140, 50);
     }
     println!("{:?} per frame", started.elapsed() / 1_000);
+}
+
+#[test]
+fn times_go_on_while_anything_shown_has_one() {
+    let desk = &mut Desk::new(full());
+    assert_eq!(desk.ui.frame_cadence(&desk.work), Some(CLOCK_CADENCE));
+    // Only finished work: each row says how long ago.
+    for kept in ["others", "finishedJobs"] {
+        let mut value = json!({});
+        value[kept] = match kept {
+            "others" => json!([full()["others"][1]]),
+            _ => full()[kept].clone(),
+        };
+        let desk = &mut Desk::new(value);
+        assert_eq!(
+            desk.ui.frame_cadence(&desk.work),
+            Some(CLOCK_CADENCE),
+            "{kept}"
+        );
+        assert!(desk.screen(140, 40).contains(" ago"), "{kept}");
+    }
+    // It finished in an earlier run: nothing on screen changes.
+    let old = json!({"others": [{"id": "o", "label": "Old", "depth": 1, "running": false}]});
+    let desk = &mut Desk::new(old);
+    assert_eq!(desk.ui.frame_cadence(&desk.work), None);
+    desk.screen(30, 5);
+    assert_eq!(desk.ui.frame_cadence(&desk.work), None);
+    let new = WorkUi::new(true, desk.now);
+    assert_eq!(
+        new.frame_cadence(&WorkStore::default()),
+        Some(SPINNER_CADENCE)
+    );
+}
+
+#[test]
+fn the_wheel_scrolls_what_is_under_the_pointer() {
+    let mut value = full();
+    let long: Vec<String> = (0..80).map(|n| format!("line {n}")).collect();
+    value["others"][1]["result"] = json!(long.join("\n"));
+    let desk = &mut Desk::new(value);
+    desk.select("other-subagent:f1");
+    desk.screen(140, 20);
+    let (over_list, over_panel) = ((10, 10), (130, 10));
+    desk.ui.wheel(over_panel, true, &desk.work, desk.now);
+    assert_eq!(desk.ui.selected.as_deref(), Some("other-subagent:f1"));
+    assert_eq!(desk.ui.panel_top, 1);
+    desk.ui.wheel(over_list, false, &desk.work, desk.now);
+    assert_eq!(desk.ui.selected.as_deref(), Some("job:j0"));
+}
+
+#[test]
+fn what_a_workflows_agent_started_is_listed_under_it() {
+    let mut value = full();
+    let nested = json!({"id": "n2", "label": "Digger", "depth": 2, "running": true,
+        "parentId": "m2"});
+    value["others"].as_array_mut().unwrap().push(nested);
+    let desk = &mut Desk::new(value);
+    let at = |key: &str| desk.ui.order.iter().position(|known| known == key);
+    let member = desk.work.snapshot().unwrap().workflows[0].members[1].key("w1");
+    assert_eq!(
+        at("other-subagent:n2"),
+        at(&member).map(|index| index + 1),
+        "{:?}",
+        desk.ui.order
+    );
+}
+
+#[test]
+fn the_details_of_a_run_are_read_again_no_more_often_than_allowed() {
+    let desk = &mut Desk::new(full());
+    let answer = |desk: &mut Desk| {
+        let calls = desk.ui.take_calls();
+        let [call @ WorkCall::Detail { .. }] = &calls[..] else {
+            panic!("{calls:?}")
+        };
+        let reply = json!({"sessionId": "s1", "found": true, "item": full()["subagents"][0]});
+        desk.apply(complete(call.clone(), &reply, None, "s1").unwrap());
+    };
+    answer(desk);
+    desk.read(full());
+    desk.read(full());
+    assert!(desk.ui.take_calls().is_empty(), "too soon");
+    assert_eq!(desk.ui.deadline(desk.now), Some(desk.now + DETAIL_INTERVAL));
+    desk.now += DETAIL_INTERVAL;
+    desk.ui.tick(&desk.work, desk.now);
+    answer(desk);
+    // One that failed is tried again, later.
+    desk.read(full());
+    desk.now += DETAIL_INTERVAL;
+    desk.ui.tick(&desk.work, desk.now);
+    let call = desk.ui.take_calls().pop().unwrap();
+    desk.apply(complete(call, &Value::Null, Some("timed out"), "s1").unwrap());
+    assert_eq!(desk.ui.deadline(desk.now), Some(desk.now + DETAIL_RETRY));
+}
+
+#[test]
+fn a_job_that_began_stopping_or_ended_takes_no_second_x() {
+    for state in ["stopping", "completed"] {
+        let desk = &mut Desk::new(full());
+        desk.select("job:j1");
+        assert!(matches!(desk.press(KeyCode::Char('x')), Action::Stay));
+        let mut value = full();
+        value["jobs"][0]["state"] = json!(state);
+        desk.read(value);
+        desk.ui.key_released();
+        assert!(
+            matches!(desk.press(KeyCode::Char('x')), Action::Stay),
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn an_unanswered_stop_says_that_it_may_have_happened() {
+    let desk = &mut Desk::new(full());
+    let Action::Call(call) = desk.stop() else {
+        panic!("a stop")
+    };
+    let late = complete(
+        call,
+        &Value::Null,
+        Some("It may already have been applied"),
+        "s1",
+    );
+    desk.apply(late.unwrap().uncertain());
+    assert!(desk.notice().contains("may already"), "{}", desk.notice());
+    let tone = desk.ui.notice.as_ref().map(|notice| notice.tone);
+    assert_eq!(tone, Some(NoticeTone::Warning));
 }

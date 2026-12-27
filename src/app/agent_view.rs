@@ -6,7 +6,7 @@
 //! selection, find and editing work on whichever conversation is on screen.
 
 use super::{
-    App, Browsing, Committing, Effect, LiveLayout, SteerPresentation, Tone, WordClick,
+    App, Browsing, Committing, Effect, FileLookup, LiveLayout, SteerPresentation, Tone, WordClick,
     submission::prompt_text,
 };
 use crate::{
@@ -130,6 +130,17 @@ impl Page {
     }
 }
 
+/// Before the text of a message that may not have arrived.
+const UNCERTAIN: &str = "unconfirmed: ";
+pub(super) const HIDDEN_COMMAND: &str =
+    "Slash commands must be visible, single-line text · draft kept";
+
+/// Puts a refused message back before what was typed since.
+fn put_back(draft: &mut Composer, message: &Composer) -> bool {
+    let separator = if draft.is_empty() { "" } else { "\n" };
+    draft.splice_recovered(0..0, message, "", separator)
+}
+
 /// A message on its way: Harness has not said that the subagent read it.
 struct Message {
     request_id: u64,
@@ -137,6 +148,8 @@ struct Message {
     text: String,
     /// As it was typed, to put back when Harness refuses it.
     draft: Composer,
+    /// Harness never answered: it may or may not arrive.
+    uncertain: bool,
 }
 
 /// What a subagent's composer keeps while another conversation is on screen.
@@ -159,6 +172,9 @@ pub struct AgentView {
     page: Page,
     entered: bool,
     messages: Vec<Message>,
+    /// Ids it read before Harness's answer said which message has them.
+    told: Vec<String>,
+    model: Option<String>,
     /// The user stepped in, so the end of its turn is worth a word.
     stepped_in: bool,
 }
@@ -170,6 +186,11 @@ impl AgentView {
 
     pub fn status(&self) -> &Status {
         &self.status
+    }
+
+    /// The model it runs on, once Harness said.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 }
 
@@ -278,6 +299,8 @@ impl App {
             since: now,
             entered: false,
             messages: desk.messages,
+            told: Vec::new(),
+            model: None,
             stepped_in: false,
         }));
         // Harness follows conversations only for a watch that is active.
@@ -324,10 +347,12 @@ impl App {
         self.cancel_selection();
         self.leave_pasting();
         self.voice_cancel();
-        self.files.answered = None;
-        self.files.files.clear();
-        self.files.dismissed = None;
-        self.files.shell = None;
+        // An answer still to come belongs to the other prompt. Ids go on, so
+        // it matches no later lookup.
+        self.files = FileLookup {
+            last_id: self.files.last_id,
+            ..FileLookup::default()
+        };
         self.clear_armed = None;
     }
 
@@ -336,21 +361,23 @@ impl App {
         if self.hold_for_paste() {
             return None;
         }
-        let main_only = |what: &str| format!("{what} the main agent · esc returns · draft kept");
         if self.shell_draft() {
-            self.notify(main_only("Shell commands go to"), Tone::Warning);
+            self.refuse_beside_agent("Shell commands go to");
             return None;
         }
         if let Some(input) = commands::exact(self.draft.text()) {
+            if !self.draft.is_visible_single_line() {
+                self.notify(HIDDEN_COMMAND, Tone::Warning);
+                return None;
+            }
             if !input.command.works_beside_agents() {
-                let name = input.command.name();
-                self.notify(main_only(&format!("{name} applies to")), Tone::Warning);
+                self.refuse_beside_agent(&format!("{} applies to", input.command.name()));
                 return None;
             }
             return self.run_with(input.command, input.argument.to_owned());
         }
         if self.names_skill() {
-            self.notify(main_only("Skills run in"), Tone::Warning);
+            self.refuse_beside_agent("Skills run in");
             return None;
         }
         let (text, _) = prompt_text(&self.draft);
@@ -364,10 +391,8 @@ impl App {
             );
             return None;
         }
-        let steer = self.steer;
+        self.leave_history();
         let view = self.view.as_mut()?;
-        self.browsing = None;
-        self.history_edits.clear();
         let draft = std::mem::take(&mut self.draft);
         let request_id = next_request_id();
         view.stepped_in = true;
@@ -376,6 +401,7 @@ impl App {
             id: None,
             text: text.clone(),
             draft: draft.clone(),
+            uncertain: false,
         });
         let child_id = view.target.child_id.clone();
         self.remember_sent(Prompt::of(&draft));
@@ -385,8 +411,12 @@ impl App {
             request_id,
             child_id,
             text,
-            steer,
         })))
+    }
+
+    pub(super) fn refuse_beside_agent(&mut self, what: &str) {
+        let refusal = format!("{what} the main agent · esc returns · draft kept");
+        self.notify(refusal, Tone::Warning);
     }
 
     /// Harness's answer to a message; false when it answers something else.
@@ -398,52 +428,51 @@ impl App {
         id: Option<&str>,
     ) -> bool {
         let sent = |message: &Message| message.request_id == request_id;
-        let viewed = self.view.as_mut().map(|view| &mut view.messages);
-        let shelved = self.desks.0.iter_mut().map(|(_, desk)| &mut desk.messages);
-        let Some(messages) = viewed
-            .into_iter()
-            .chain(shelved)
-            .find(|messages| messages.iter().any(sent))
-        else {
+        // It may have read the message before this answer named it.
+        let told = |view: &AgentView| id.is_some_and(|id| view.told.iter().any(|t| t == id));
+        let read = self.view.as_deref().is_some_and(told);
+        let desks = &mut self.desks.0;
+        let shelved = desks
+            .iter()
+            .position(|(_, desk)| desk.messages.iter().any(sent));
+        let messages = match (shelved, &mut self.view) {
+            (Some(index), _) => &mut desks[index].1.messages,
+            (None, Some(view)) => &mut view.messages,
+            (None, None) => return false,
+        };
+        let Some(index) = messages.iter().position(sent) else {
             return false;
         };
-        if status == ActionStatus::Requested {
-            for message in messages.iter_mut().filter(|message| sent(message)) {
-                message.id = id.map(str::to_owned);
-            }
-            return true;
-        }
-        let index = messages.iter().position(sent).unwrap_or(0);
-        let message = messages.remove(index);
-        let returned = self.return_message(&message);
-        self.notify(
-            format!(
-                "Not sent: {} · {}",
-                safe_text(reason),
-                if returned {
-                    "text is back in the prompt"
-                } else {
-                    "text kept in history (Ctrl+R)"
+        match status {
+            ActionStatus::Requested => {
+                messages[index].id = id.map(str::to_owned);
+                if read && shelved.is_none() {
+                    messages.remove(index);
                 }
-            ),
-            Tone::Error,
-        );
-        true
-    }
-
-    /// Puts a refused message back before what was typed since, on screen
-    /// only: history has it in any case.
-    fn return_message(&mut self, message: &Message) -> bool {
-        if self.view.is_none() {
-            return false;
+            }
+            ActionStatus::Uncertain => {
+                messages[index].uncertain = true;
+                messages[index].text.insert_str(0, UNCERTAIN);
+                self.notify(safe_text(reason), Tone::Warning);
+            }
+            ActionStatus::Unsupported | ActionStatus::Failed => {
+                let message = messages.remove(index);
+                let place = match shelved {
+                    Some(desk) => put_back(&mut self.desks.0[desk].1.draft, &message.draft)
+                        .then_some("text is back in that subagent's prompt"),
+                    None => self.on_agent_page(|app| {
+                        (app.browsing.is_none() && put_back(&mut app.draft, &message.draft))
+                            .then_some("text is back in the prompt")
+                    }),
+                };
+                let place = place.unwrap_or("text kept in history (Ctrl+R)");
+                self.notify(
+                    format!("Not sent: {} · {place}", safe_text(reason)),
+                    Tone::Error,
+                );
+            }
         }
-        self.on_agent_page(|app| {
-            let separator = if app.draft.is_empty() { "" } else { "\n" };
-            app.browsing.is_none()
-                && app
-                    .draft
-                    .splice_recovered(0..0, &message.draft, "", separator)
-        })
+        true
     }
 
     pub(super) fn note_stepped_in(&mut self, child_run: &str) {
@@ -482,11 +511,24 @@ impl App {
                 truncated,
                 inherited,
                 running,
+                model,
                 unfinished,
             } => {
                 self.cancel_transcript_selection();
                 self.clear_live();
                 self.transcript.clear();
+                if let Some(view) = &mut self.view {
+                    // The log says what arrived, better than a lost answer.
+                    view.messages.retain(|message| !message.uncertain);
+                    view.model = model.map(safe_text_owned);
+                    let heading = Cell::SubagentStarted {
+                        child: view.target.child_id.clone(),
+                        name: safe_text(&view.target.name),
+                        label: None,
+                        model: view.model.clone(),
+                    };
+                    self.push(heading);
+                }
                 if inherited {
                     self.push(Cell::Notice(
                         "This subagent started with a copy of its parent's conversation, which is not repeated here.".into(),
@@ -534,7 +576,9 @@ impl App {
         let mut expanded = false;
         for step in steps {
             match step {
-                Step::Prompt { id, text } => self.agent_was_told(id.as_deref(), text),
+                Step::Prompt { id, text } => {
+                    self.agent_was_told(id.as_deref(), text, now.is_some());
+                }
                 Step::TurnStarted => {
                     self.transcript.begin_turn();
                     self.agent_turn(true);
@@ -587,7 +631,9 @@ impl App {
         }
     }
 
-    fn agent_was_told(&mut self, id: Option<&str>, text: String) {
+    /// It read a prompt. In the log so far (not `live`) only the id tells
+    /// which: an earlier prompt may have had the same text.
+    fn agent_was_told(&mut self, id: Option<&str>, text: String, live: bool) {
         if let Some(view) = &mut self.view {
             let messages = &mut view.messages;
             // It may read a message before the answer that names it arrives.
@@ -597,10 +643,16 @@ impl App {
                 .or_else(|| {
                     messages
                         .iter()
-                        .position(|message| message.id.is_none() && message.text == text)
+                        .position(|message| live && message.id.is_none() && message.text == text)
                 });
-            if let Some(index) = read {
-                messages.remove(index);
+            match (read, id) {
+                (Some(index), _) => {
+                    messages.remove(index);
+                }
+                (None, Some(id)) if messages.iter().any(|message| message.id.is_none()) => {
+                    view.told.push(id.to_owned());
+                }
+                _ => {}
             }
         }
         if !text.trim().is_empty() {
