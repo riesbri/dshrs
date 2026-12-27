@@ -97,7 +97,6 @@ fn phase_step(started: Instant, now: Instant, step_ms: u64) -> (u128, Option<Ins
 /// review or question), during which nothing runs. Like the shimmer, its
 /// phase is measured from the activity clock, so the two stay aligned.
 fn pulse_phase(app: &App, now: Instant) -> Option<(bool, Instant)> {
-    let step_ms = theme::get().pulse_ms()?;
     if app.modal.is_some()
         || app.connection != Connection::Ready
         || !app.interactions.is_empty()
@@ -112,7 +111,12 @@ fn pulse_phase(app: &App, now: Instant) -> Option<(bool, Instant)> {
             .started
             .filter(|_| app.running && app.working_verb().is_some()),
     };
-    let (step, next) = phase_step(started?, now, step_ms);
+    pulse_since(started?, now)
+}
+
+/// Whether a pulse that began at `started` is bright, and until when.
+fn pulse_since(started: Instant, now: Instant) -> Option<(bool, Instant)> {
+    let (step, next) = phase_step(started, now, theme::get().pulse_ms()?);
     Some((step.is_multiple_of(2), next?))
 }
 
@@ -122,8 +126,7 @@ fn idle_pulse(app: &App, now: Instant) -> Option<(bool, Instant)> {
     if app.modal.is_some() || app.connection != Connection::Ready {
         return None;
     }
-    let (step, next) = phase_step(app.agent_list.since?, now, theme::get().pulse_ms()?);
-    Some((step.is_multiple_of(2), next?))
+    pulse_since(app.agent_list.since?, now)
 }
 
 /// Draws the screen and samples its animations at the same monotonic `now`.
