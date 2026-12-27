@@ -59,6 +59,11 @@ pub struct Info {
 pub enum Cell {
     Header(Info),
     User(String),
+    /// What another agent told the subagent on screen.
+    Told {
+        from: String,
+        text: String,
+    },
     Assistant(String),
     Thinking(Thought),
     Tool(Tool),
@@ -827,6 +832,7 @@ impl Transcript {
             // A subagent start or settlement replaced a notice and is at
             // least as worth knowing about, so it counts as a message.
             Cell::User(_)
+            | Cell::Told { .. }
             | Cell::Assistant(_)
             | Cell::Notice(_)
             | Cell::Shell(_)

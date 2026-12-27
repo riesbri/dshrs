@@ -595,8 +595,8 @@ impl App {
         let mut expanded = false;
         for step in steps {
             match step {
-                Step::Prompt { id, text } => {
-                    self.agent_was_told(id.as_deref(), text, now.is_some());
+                Step::Prompt { id, from, text } => {
+                    self.agent_was_told(id.as_deref(), from, text, now.is_some());
                 }
                 Step::TurnStarted => {
                     self.transcript.begin_turn();
@@ -652,8 +652,11 @@ impl App {
 
     /// It read a prompt. In the log so far (not `live`) only the id tells
     /// which: an earlier prompt may have had the same text.
-    fn agent_was_told(&mut self, id: Option<&str>, text: String, live: bool) {
-        if let Some(view) = &mut self.view {
+    fn agent_was_told(&mut self, id: Option<&str>, from: Option<String>, text: String, live: bool) {
+        // What another agent wrote is none of the user's messages.
+        if from.is_none()
+            && let Some(view) = &mut self.view
+        {
             let messages = &mut view.messages;
             // It may read a message before the answer that names it arrives.
             // Only a message that will never get an id goes by its text.
@@ -680,7 +683,14 @@ impl App {
             }
         }
         if !text.trim().is_empty() {
-            self.push(Cell::User(safe_text_owned(text)));
+            let text = safe_text_owned(text);
+            self.push(match from {
+                Some(from) => Cell::Told {
+                    from: crate::display::single_line(&from),
+                    text,
+                },
+                None => Cell::User(text),
+            });
         }
     }
 

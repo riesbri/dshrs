@@ -1457,6 +1457,21 @@ test('a conversation opened mid-step has everything once, in order', { timeout: 
   assert.equal(await bridge.expectNoNotice('work/conversation-event'), undefined)
 })
 
+test('a message in a conversation names the agent that wrote it', { timeout: 5000 }, async t => {
+  const { bridge, commit } = await openConversations(t)
+  await bridge.call('work/conversation', { sessionId: 's', childId: 'child', active: true })
+  const from = async source => {
+    bridge.drain()
+    commit({ type: 'user/message', data: { source, content: 'go on' } })
+    return (await bridge.notice('work/conversation-event')).params.event.data.from
+  }
+  const agent = senderSessionId => ({ kind: 'agent-message', senderSessionId })
+  assert.equal(await from(agent('s')), 'main')
+  assert.equal(await from(agent('done')), 'Done')
+  assert.equal(await from(agent('stranger')), 'another agent')
+  assert.equal(await from({ kind: 'user' }), undefined)
+})
+
 test('finished conversations are read from storage, without the inherited part', { timeout: 5000 }, async t => {
   const { bridge, observed } = await openConversations(t)
   const snapshot = (await bridge.call('work/snapshot', { sessionId: 's' })).result

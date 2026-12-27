@@ -935,15 +935,22 @@ function writtenContent({ source, content }) {
     && !(index > 0 && index === content.length - 1 && text(block).startsWith('Your final answer is delivered automatically')))
 }
 
-/** What `/work` shows of one conversation event; `undefined` for the rest. */
-function conversationEvent(event) {
+/**
+ * What `/work` shows of one conversation event; `undefined` for the rest.
+ * `nameOf` names the agent that wrote a message, from its session id.
+ */
+function conversationEvent(event, nameOf) {
   const { type, seq } = event ?? {}
   const data = event?.data ?? {}
   switch (type) {
     case 'user/message':
       // Context Harness injects is not part of what the subagent was told.
       return ['user', 'agent-message'].includes(data.source?.kind) && event.surfaceOp?.op !== 'replace'
-        ? { type, seq, data: { ...data.id === undefined ? {} : { id: data.id }, content: writtenContent(data) } } : undefined
+        ? { type, seq, data: {
+          ...data.id === undefined ? {} : { id: data.id },
+          ...data.source.kind === 'agent-message' && nameOf !== undefined ? { from: nameOf(data.source.senderSessionId) } : {},
+          content: writtenContent(data),
+        } } : undefined
     case 'assistant/message': {
       const content = Array.isArray(data.message?.content) ? data.message.content : []
       return { type, seq, data: { message: { content: content
@@ -2379,7 +2386,7 @@ class WorkTracker {
       const events = []
       let bytes = jsonBytes({ jsonrpc: '2.0', method: 'work/conversation', params: { sessionId: this.sessionId, ...opening } }) + 1
       for (let index = all.length - 1; index >= 0; index -= 1) {
-        const full = conversationEvent(all[index])
+        const full = conversationEvent(all[index], this.senderName)
         if (full === undefined) continue
         const event = shortConversationEvent(full)
         if (event === undefined) {
@@ -2401,6 +2408,10 @@ class WorkTracker {
       throw error
     }
   }
+
+  /** An agent of this session as the list under the prompt names it. */
+  senderName = id => id === this.sessionId ? 'main'
+    : this.discovered.get(id)?.label ?? this.others.find(other => other.id === id)?.label ?? 'another agent'
 
   /** The newest events of a subagent's own log, running or finished. */
   async readConversation(childId, signal) {
@@ -2432,7 +2443,7 @@ class WorkTracker {
       conversation.held.push(event)
       return
     }
-    const shown = conversationEvent(event)
+    const shown = conversationEvent(event, this.senderName)
     if (shown !== undefined) this.send('work/conversation-event', { childId: conversation.childId, event: shown })
   }
 

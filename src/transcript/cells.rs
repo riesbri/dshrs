@@ -197,9 +197,11 @@ impl Cell {
     /// worth spreading across threads.
     pub(super) fn source_bytes(&self) -> usize {
         match self {
-            Cell::User(text) | Cell::Assistant(text) | Cell::Notice(text) | Cell::Error(text) => {
-                text.len()
-            }
+            Cell::User(text)
+            | Cell::Told { text, .. }
+            | Cell::Assistant(text)
+            | Cell::Notice(text)
+            | Cell::Error(text) => text.len(),
             Cell::Thinking(thought) => thought.text.len(),
             Cell::Tool(tool) => tool.arguments.len() + tool.output.as_ref().map_or(0, String::len),
             Cell::Shell(shell) => match &shell.state {
@@ -244,7 +246,8 @@ impl Cell {
                 }
                 content
             }
-            Cell::User(text) => user_rows(text, width, presentation.reveal),
+            Cell::User(text) => user_rows(text, None, width, presentation.reveal),
+            Cell::Told { from, text } => user_rows(text, Some(from), width, presentation.reveal),
             Cell::Assistant(text) => {
                 let reveal = presentation.reveal.filter(|m| m.field == FindField::Reply);
                 let (lines, copy) = match reveal {
@@ -513,16 +516,41 @@ fn subagent_settled_rows(summary: &str, outcome: SubagentOutcome, width: usize) 
     )
 }
 
-/// One user prompt as transcript rows. Small prompts render in full; a very
+/// One prompt as transcript rows, under the name of the agent that wrote it if
+/// it was not the user. Small prompts render in full; a very
 /// large one shows its first few lines plus a size summary, so a deliberate
 /// paste cannot stall the UI. The full text is still submitted to Harness.
-fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedContent {
+fn user_rows(
+    text: &str,
+    from: Option<&str>,
+    width: usize,
+    reveal: Option<FindMatch>,
+) -> RenderedContent {
     let t = theme::get();
+    let (first_lead, lead) = match from {
+        Some(_) => (
+            Span::styled("│ ", t.chrome()),
+            Span::styled("│ ", t.chrome()),
+        ),
+        None => (
+            Span::styled("› ", t.accent().add_modifier(Modifier::BOLD)),
+            Span::raw("  "),
+        ),
+    };
     let highlight = reveal
         .filter(|m| m.field == FindField::Prompt)
         .map(|m| (m.start, m.end));
     let preview = text.len() > USER_PREVIEW_BYTES;
     let mut content = RenderedContent::new();
+    if let Some(from) = from {
+        content.push_hidden(Line::from(vec![
+            Span::styled(" From ", t.muted()),
+            Span::styled(
+                truncate(from, width.saturating_sub(6)),
+                t.accent().patch(t.bold()),
+            ),
+        ]));
+    }
     if preview && let Some(range) = highlight {
         let mut base = 0usize;
         let mut target = None;
@@ -563,9 +591,9 @@ fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedCon
                     break;
                 }
                 let lead = if first {
-                    Span::styled("› ", t.accent().add_modifier(Modifier::BOLD))
+                    first_lead.clone()
                 } else {
-                    Span::raw("  ")
+                    lead.clone()
                 };
                 let (shown, shown_hl) = if index == target {
                     window_text(row, room, Some((local_start, local_end)))
@@ -597,9 +625,9 @@ fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedCon
             let shown = text.split('\n').take(USER_PREVIEW_LINES);
             for (index, row) in shown.enumerate() {
                 let lead = if index == 0 {
-                    Span::styled("› ", t.accent().add_modifier(Modifier::BOLD))
+                    first_lead.clone()
                 } else {
-                    Span::raw("  ")
+                    lead.clone()
                 };
                 let row = preview_row(row, width.saturating_sub(4));
                 content.lines.push(Line::from(vec![
@@ -620,10 +648,11 @@ fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedCon
         for (index, row) in text.split('\n').take(shown).enumerate() {
             let row_base = base;
             base += row.len() + 1;
+            let next_lead = lead.clone();
             let lead = if index == 0 {
-                Span::styled("› ", t.accent().add_modifier(Modifier::BOLD))
+                first_lead.clone()
             } else {
-                Span::raw("  ")
+                lead.clone()
             };
             if preview {
                 let row = preview_row(row, width.saturating_sub(4));
@@ -646,7 +675,7 @@ fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedCon
                     &spans,
                     width.saturating_sub(1),
                     &[Span::raw(" "), lead],
-                    &[Span::raw("   ")],
+                    &[Span::raw(" "), next_lead],
                 ));
                 if matched
                     && content.find_row.is_none()

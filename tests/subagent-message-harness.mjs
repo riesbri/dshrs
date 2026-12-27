@@ -64,6 +64,10 @@ test('a finished subagent continues with the message, and its parent is told', {
   assert.deepEqual([first.outcome, first.result], ['completed', 'child read the task'])
   assert.equal(first.task, 'CHILD_TASK look around')
   await work('conversation', { childId: running.id, active: true })
+  const opened = await harness.bridge.waitFor(frame => frame.method === 'work/conversation', 'its conversation')
+  const given = opened.params.events.find(event => event.type === 'user/message').data
+  assert.equal(given.from, 'main')
+  assert.deepEqual(given.content, [{ type: 'text', text: 'CHILD_TASK look around' }])
   const before = turns()
 
   const sent = await work('message', { childId: running.id, text: 'and the tests?', delivery: 'steer' })
@@ -71,6 +75,7 @@ test('a finished subagent continues with the message, and its parent is told', {
   const said = await harness.bridge.waitFor(frame => frame.method === 'work/conversation-event'
     && frame.params.event.type === 'user/message', 'the message in its conversation')
   assert.equal(said.params.event.data.id, sent.messageId)
+  assert.equal(said.params.event.data.from, undefined, 'the user wrote it')
   assert.deepEqual(said.params.event.data.content, [{ type: 'text', text: 'and the tests?' }])
   await until(async () => (await work('snapshot')).others?.find(item => item.result === 'child read the message'), 'the reply')
   assert.ok(llm.requests.some(request => seen(request).includes('and the tests') && seen(request).includes('child read the task')))

@@ -13,6 +13,8 @@ pub enum Step {
     /// What the subagent was told, by its parent or a user.
     Prompt {
         id: Option<String>,
+        /// The agent that wrote it; none for the user.
+        from: Option<String>,
         text: String,
     },
     TurnStarted,
@@ -85,6 +87,7 @@ fn steps(event: &Value) -> Vec<Step> {
     match kind {
         "user/message" => vec![Step::Prompt {
             id: data["id"].as_str().map(str::to_owned),
+            from: data["from"].as_str().map(str::to_owned),
             text: crate::sdk::content_text(&data["content"]),
         }],
         "turn/start" => vec![Step::TurnStarted],

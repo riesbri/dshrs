@@ -578,6 +578,7 @@ fn texts(app: &App) -> Vec<String> {
         .cells()
         .filter_map(|cell| match cell {
             Cell::User(text) => Some(format!("user:{text}")),
+            Cell::Told { from, text } => Some(format!("{from}:{text}")),
             Cell::Assistant(text) => Some(format!("assistant:{text}")),
             Cell::Thinking(thought) => Some(format!("thinking:{}", thought.text)),
             Cell::Tool(tool) => Some(format!(

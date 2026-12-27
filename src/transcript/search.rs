@@ -32,7 +32,7 @@ impl FindField {
 /// Searchable fields of one cell, in match order.
 pub(crate) fn find_fields(cell: &Cell) -> &'static [FindField] {
     match cell {
-        Cell::User(_) => &[FindField::Prompt],
+        Cell::User(_) | Cell::Told { .. } => &[FindField::Prompt],
         Cell::Assistant(_) => &[FindField::Reply],
         Cell::Tool(_) => &[
             FindField::ToolName,
@@ -339,9 +339,8 @@ pub(crate) fn for_each_field_match(
     f: &mut impl FnMut(usize, usize) -> bool,
 ) {
     match (search.cell, field) {
-        (Cell::User(text), FindField::Prompt) | (Cell::Assistant(text), FindField::Reply) => {
-            needle.for_each(text, f)
-        }
+        (Cell::User(text) | Cell::Told { text, .. }, FindField::Prompt)
+        | (Cell::Assistant(text), FindField::Reply) => needle.for_each(text, f),
         (Cell::Tool(tool), FindField::ToolName) => match search.tool {
             Some(facts) => {
                 for_each_name_match(&tool.name, &facts.label, &facts.name_segments, needle, f)
@@ -376,9 +375,8 @@ pub(crate) fn for_each_field_match(
 
 pub(crate) fn count_field(search: SearchCell<'_>, field: FindField, needle: &Needle) -> usize {
     match (search.cell, field) {
-        (Cell::User(text), FindField::Prompt) | (Cell::Assistant(text), FindField::Reply) => {
-            needle.count(text)
-        }
+        (Cell::User(text) | Cell::Told { text, .. }, FindField::Prompt)
+        | (Cell::Assistant(text), FindField::Reply) => needle.count(text),
         (Cell::Tool(tool), FindField::ToolTarget) => match search.tool {
             Some(facts) => needle.count(&facts.full_target),
             None => needle.count(&tool_target_text(&tool.arguments)),
@@ -401,9 +399,8 @@ pub(crate) fn nth_field(
     ordinal: usize,
 ) -> Option<(usize, usize)> {
     match (search.cell, field) {
-        (Cell::User(text), FindField::Prompt) | (Cell::Assistant(text), FindField::Reply) => {
-            needle.nth(text, ordinal)
-        }
+        (Cell::User(text) | Cell::Told { text, .. }, FindField::Prompt)
+        | (Cell::Assistant(text), FindField::Reply) => needle.nth(text, ordinal),
         (Cell::Tool(tool), FindField::ToolTarget) => match search.tool {
             Some(facts) => needle.nth(&facts.full_target, ordinal),
             None => needle.nth(&tool_target_text(&tool.arguments), ordinal),

@@ -705,3 +705,31 @@ fn an_unconfirmed_message_goes_once_the_log_shows_it() {
         assert_eq!(app.waiting().count(), 0, "read first: {read_first}");
     }
 }
+
+#[test]
+fn a_prompt_from_another_agent_is_shown_as_its_own() {
+    let mut app = viewing(1, 0);
+    let mut from_main = told("m1", "Find every caller\nof parse()");
+    from_main["event"]["data"]["from"] = json!("main");
+    for event in [from_main, told("m2", "And the lexer?")] {
+        conversation(&mut app, "child-1", "work/conversation-event", event);
+    }
+    let rows = screen_rows(&mut app, 100, 24);
+    let at = |text: &str| rows.iter().position(|row| row.trim() == text);
+    let from = at("From main").expect("who wrote it");
+    assert_eq!(at("│ Find every caller"), Some(from + 1), "{rows:#?}");
+    assert_eq!(at("│ of parse()"), Some(from + 2), "{rows:#?}");
+    assert!(at("› And the lexer?").is_some(), "{rows:#?}");
+}
+
+#[test]
+fn what_another_agent_wrote_settles_none_of_the_users_messages() {
+    let mut app = viewing(1, 0);
+    type_text(&mut app, "go on");
+    let (request, ..) = sent(press(&mut app, KeyCode::Enter));
+    answer(&mut app, request, ActionStatus::Uncertain, None);
+    let mut from_main = told("m1", "go on");
+    from_main["event"]["data"]["from"] = json!("main");
+    conversation(&mut app, "child-1", "work/conversation-event", from_main);
+    assert_eq!(app.waiting().count(), 1);
+}
