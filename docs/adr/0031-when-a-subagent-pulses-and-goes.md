@@ -1,6 +1,6 @@
 # 0031: When a listed subagent pulses, and when it goes
 
-**Status:** Accepted. 2026-12-27. Replaces when a mark pulses in [ADR 0029](0029-subagent-state-and-unconfirmed-messages.md) (1) and how long one that finished stays in [ADR 0030](0030-subagent-tree-and-senders.md) (3).
+**Status:** Accepted. 2026-12-27. Replaces when a mark pulses in [ADR 0029](0029-subagent-state-and-unconfirmed-messages.md) (1) and how long one that finished stays in [ADR 0030](0030-subagent-tree-and-senders.md) (3), and the number of rows in [ADR 0027](0027-running-subagents-under-the-prompt.md) (1).
 
 ## Context
 
