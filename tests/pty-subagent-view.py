@@ -163,7 +163,7 @@ def run(binary):
         try:
             tui.shows("● ready", "Type a message")
             tui.send("ROLE:root go" + ENTER)
-            tui.shows("Subagent", "scout", "critic")
+            tui.shows("Ran 2 agents", "scout · critic")
             # The list under the prompt: Down enters it, Enter opens one.
             listed = tui.shows("  main", "● scout   ", "● critic  ", "↓ 2 subagents").splitlines()
             prompt = next(i for i, line in enumerate(listed) if "╰" in line)

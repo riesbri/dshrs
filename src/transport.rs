@@ -231,12 +231,10 @@ pub enum Update {
     /// Something worth a line in the transcript that has no richer form.
     Notice(String),
     /// Harness started a subagent, reported once per child, with whitespace
-    /// folded. `label` is absent when Harness gives none or it repeats the
-    /// name.
+    /// folded. `title` is its label or, without one, its name.
     SubagentStarted {
         child: String,
-        name: String,
-        label: Option<String>,
+        title: String,
         model: Option<String>,
     },
     /// The model an announced subagent runs on, when it was not known yet.

@@ -589,9 +589,14 @@ fn texts(app: &App) -> Vec<String> {
             Cell::Shell(shell) => Some(format!("shell:{}", shell.command)),
             Cell::Todos(todos) => Some(format!("todos:{}", todos.len())),
             Cell::Notice(text) => Some(format!("notice:{text}")),
-            Cell::SubagentStarted { name, label, .. } => Some(format!(
-                "subagent:{name}:{}",
-                label.as_deref().unwrap_or("-")
+            Cell::Subagent(name) => Some(format!("in:{name}")),
+            Cell::SubagentsStarted(started) => Some(format!(
+                "started:{}",
+                started
+                    .iter()
+                    .map(|of| of.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
             )),
             Cell::SubagentSettled { summary, outcome } => {
                 Some(format!("settled:{summary}:{outcome:?}"))
@@ -644,8 +649,7 @@ fn subagent_updates_become_sanitized_cells_counted_as_messages() {
     app.apply(Update::SubagentStarted {
         child: "c1".into(),
         model: None,
-        name: "agent\u{1b}-1".into(),
-        label: Some("probe\u{202e}".into()),
+        title: "probe\u{202e}".into(),
     });
     app.apply(Update::SubagentSettled {
         summary: "agent-1 finished.\u{7}".into(),
@@ -653,10 +657,7 @@ fn subagent_updates_become_sanitized_cells_counted_as_messages() {
     });
     assert_eq!(
         texts(&app),
-        [
-            "subagent:agent�-1:probe�",
-            "settled:agent-1 finished.�:Completed"
-        ]
+        ["started:probe�", "settled:agent-1 finished.�:Completed"]
     );
     assert_eq!(app.unseen().messages, before + 2);
 }

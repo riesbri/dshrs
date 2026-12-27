@@ -93,7 +93,7 @@ pub struct SdkSession {
     /// event may still arrive after attach; adopted silently as a correction.
     restored_selection: Option<(String, Option<String>)>,
     /// Subagent sessions already announced.
-    subagents: std::collections::HashSet<String>,
+    subagents: std::collections::HashMap<String, events::Announced>,
     descendants: std::collections::HashSet<String>,
     /// Shell commands the transcript already shows.
     shells: std::collections::HashSet<u64>,

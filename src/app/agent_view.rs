@@ -539,12 +539,7 @@ impl App {
                     // The log says what arrived, better than a lost answer.
                     view.messages.retain(|message| !message.uncertain);
                     view.model = model.map(safe_text_owned);
-                    let heading = Cell::SubagentStarted {
-                        child: view.target.child_id.clone(),
-                        name: safe_text(&view.target.name),
-                        label: None,
-                        model: None,
-                    };
+                    let heading = Cell::Subagent(safe_text(&view.target.name));
                     self.push(heading);
                 }
                 if inherited {

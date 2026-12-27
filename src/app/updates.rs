@@ -10,7 +10,7 @@ use crate::{
     modal::{Modal, PickerKind},
     picker::Item,
     review_ui::Review,
-    transcript::{Cell, Shell},
+    transcript::{Cell, Shell, Started},
     transport::{
         AppliedDiffs, Approval, Compaction, CompactionOutcome, ProviderReadError, Questions,
         SessionCatalog, Todo, Update,
@@ -223,13 +223,11 @@ impl App {
             Update::Notice(text) => self.push(Cell::Notice(safe_text_owned(text))),
             Update::SubagentStarted {
                 child,
-                name,
-                label,
+                title,
                 model,
-            } => self.push(Cell::SubagentStarted {
+            } => self.transcript.push_started(Started {
                 child,
-                name: safe_text_owned(name),
-                label: label.map(safe_text_owned),
+                title: safe_text_owned(title),
                 model: model.map(safe_text_owned),
             }),
             Update::SubagentModel { child, model } => self

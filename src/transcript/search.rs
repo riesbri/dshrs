@@ -44,7 +44,8 @@ pub(crate) fn find_fields(cell: &Cell) -> &'static [FindField] {
         | Cell::Thinking(_)
         | Cell::Todos(_)
         | Cell::Notice(_)
-        | Cell::SubagentStarted { .. }
+        | Cell::Subagent(_)
+        | Cell::SubagentsStarted(_)
         | Cell::SubagentSettled { .. }
         | Cell::Error(_) => &[],
     }

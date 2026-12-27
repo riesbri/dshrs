@@ -460,10 +460,13 @@ impl SdkSession {
             if source["kind"] == "subagent-settled"
                 && let Some(summary) = source["summary"].as_str()
             {
-                self.emit(Update::SubagentSettled {
-                    summary: summary.to_owned(),
-                    outcome: SubagentOutcome::from_stop_reason(source["stopReason"].as_str()),
-                });
+                let outcome = SubagentOutcome::from_stop_reason(source["stopReason"].as_str());
+                let child = source["senderSessionId"].as_str();
+                let known = child.and_then(|child| self.subagents.get(child));
+                let summary = known
+                    .and_then(|known| known.settled(summary))
+                    .unwrap_or_else(|| summary.to_owned());
+                self.emit(Update::SubagentSettled { summary, outcome });
             }
         }
     }
@@ -644,20 +647,23 @@ impl SdkSession {
                 if !child.is_empty() {
                     self.descendants.insert(child.clone());
                 }
-                if self.subagents.insert(child.clone()) {
-                    // Folded before comparing, so a label that only differs
-                    // from the name by whitespace is not shown twice.
+                if !self.subagents.contains_key(&child) {
                     let fold = |value: &Value| {
                         text(value).split_whitespace().collect::<Vec<_>>().join(" ")
                     };
                     let name = fold(&data["name"]);
-                    let label = Some(fold(&data["label"]))
-                        .filter(|label| !label.is_empty() && *label != name);
+                    let title = Some(fold(&data["label"]))
+                        .filter(|label| !label.is_empty())
+                        .unwrap_or_else(|| name.clone());
+                    let announced = Announced {
+                        name,
+                        title: title.clone(),
+                    };
+                    self.subagents.insert(child.clone(), announced);
                     let model = self.subagent_models.remove(&child);
                     self.emit(Update::SubagentStarted {
                         child,
-                        name,
-                        label,
+                        title,
                         model,
                     });
                 }
@@ -811,5 +817,33 @@ impl SdkSession {
             ))),
             _ => {}
         }
+    }
+}
+
+/// What Harness calls a subagent, and what the list of subagents calls it.
+pub(super) struct Announced {
+    name: String,
+    title: String,
+}
+
+impl Announced {
+    /// Harness's summary under the title the user knows. None if it is not one
+    /// of the sentences known to dshrs.
+    fn settled(&self, summary: &str) -> Option<String> {
+        let what = summary
+            .strip_prefix("Background subagent ")?
+            .strip_prefix(self.name.as_str())?
+            .strip_prefix(' ')?;
+        let what = match what {
+            // What it can still be sent is advice to the main agent.
+            "finished and will do no further work unless you send it more."
+            | "finished. It cannot receive follow-up messages." => "finished",
+            "was stopped before it finished."
+            | "ran out of room before it finished."
+            | "declined the task."
+            | "failed before it finished." => what,
+            _ => return None,
+        };
+        Some(format!("{} {what}", self.title))
     }
 }

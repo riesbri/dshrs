@@ -25,6 +25,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Ctrl+C** stops a running turn first and keeps the draft, then clears it, then quits. Esc closes the slash menu before it stops a turn, and quitting warns while a turn runs.
 - **`/work`** shows running, finished and scheduled work in one list, with nested subagents under the one that started them and the selected item beside it. It keeps results and job exit codes, stops background workflows, and opens a subagent in the chat. It is only as tall as what it shows.
 - `x` twice, instead of `k`, stops a subagent or job and deletes a schedule.
+- **Subagents in the chat:** those started together share one block, and one that ends is named as in the list.
 - Interrupting the main agent says how many subagents keep running.
 - Supports DeepSeek Harness 0.3.0-rc.5, up from 0.3.0-rc.4.
 
