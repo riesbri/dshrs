@@ -799,3 +799,20 @@ fn the_list_is_a_tree_and_counts_what_it_leaves_out() {
     );
     assert_eq!(path.as_deref(), Some("main › scout › helper"));
 }
+
+#[test]
+fn another_session_takes_the_file_lookup_away() {
+    let mut app = agents_app(1, 0);
+    type_text(&mut app, "@src");
+    let asked = app.files.last_id;
+    assert!(app.files.pending.is_some());
+    app.files.dismissed = Some(0);
+    app.files.completing = true;
+    app.apply(Update::SessionChanged {
+        session: "s2".into(),
+        resumed: false,
+    });
+    let files = &app.files;
+    assert!(files.pending.is_none() && files.dismissed.is_none() && !files.completing);
+    assert_eq!(files.last_id, asked);
+}
