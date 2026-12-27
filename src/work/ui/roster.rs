@@ -75,9 +75,9 @@ pub(super) fn entries<'a>(
         roster.tops(node, None, &mut tops);
     }
     let (running, finished): (Vec<&Node>, Vec<&Node>) =
-        tops.into_iter().partition(|node| running(node.agent));
+        tops.into_iter().partition(|node| goes_on(node.agent));
     // Those that go on after the subagent that started them come last.
-    let (left, running): (Vec<&Node>, Vec<&Node>) =
+    let (outlived, running): (Vec<&Node>, Vec<&Node>) =
         (running.into_iter()).partition(|node| matches!(node.agent, Agent::Other(_)));
     let mut rows = Vec::new();
     let single = |section, subject| Entry {
@@ -90,7 +90,7 @@ pub(super) fn entries<'a>(
     }
     let jobs = snapshot.jobs.iter();
     rows.extend(jobs.map(|job| single(Section::Running, Subject::Job(job))));
-    for node in left {
+    for node in outlived {
         roster.add(node, Section::Running, 0, &mut rows);
     }
 
@@ -118,8 +118,9 @@ pub(super) fn entries<'a>(
     rows
 }
 
-/// A workflow's agents are listed with it, whatever became of them.
-fn running(agent: Agent) -> bool {
+/// Whether it belongs under Running. A workflow's agents are listed with it,
+/// whatever became of them.
+fn goes_on(agent: Agent) -> bool {
     match agent {
         Agent::Run(_) => true,
         Agent::Other(other) => other.running,
@@ -145,7 +146,7 @@ impl<'a> Roster<'a, '_> {
     }
 
     fn under(&self, parent: &Node, node: &Node) -> bool {
-        self.listed(parent.agent) && running(parent.agent) == running(node.agent)
+        self.listed(parent.agent) && goes_on(parent.agent) == goes_on(node.agent)
     }
 
     fn listed(&self, agent: Agent) -> bool {

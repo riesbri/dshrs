@@ -1,8 +1,8 @@
 //! The running subagents under the prompt, as a tree below the main agent.
 //!
-//! It draws the shared `WorkStore`: `rows` chooses what is listed. Its own are the selection, the rows the user
-//! removed or is stopping, and the way to the conversation on screen. `App`
-//! decides what opening or stopping a row does.
+//! It draws the shared `WorkStore`: `rows` chooses what is listed. Its own are
+//! the selection, the rows the user removed or is stopping, and the way to the
+//! conversation on screen. `App` decides what opening or stopping a row does.
 
 use super::conversation::Target;
 use super::model::WorkCounts;
@@ -126,14 +126,16 @@ impl AgentList {
         self.rows.clear();
         self.expires = None;
         self.list(work, viewed, now);
-        self.path = self.path_to(viewed);
+        let shown = |row: &Row| viewed.is_some_and(|viewed| row.opens(&viewed.child_id));
+        let at = self.rows.iter().position(shown);
+        self.path = at.map(|at| self.path_to(at)).unwrap_or_default();
+        self.shown = at.unwrap_or(0);
         if !self.enabled {
             self.rows.clear();
             self.expires = None;
+            self.shown = 0;
         }
         self.since = (!self.rows.is_empty()).then(|| self.since.unwrap_or(now));
-        let shown = |row: &Row| viewed.is_some_and(|viewed| row.opens(&viewed.child_id));
-        self.shown = self.rows.iter().position(shown).unwrap_or(0);
         self.follow_selection();
     }
 
@@ -174,11 +176,7 @@ impl AgentList {
         &self.path
     }
 
-    fn path_to(&self, viewed: Option<&Target>) -> Vec<String> {
-        let shown = |row: &Row| viewed.is_some_and(|viewed| row.opens(&viewed.child_id));
-        let Some(at) = self.rows.iter().position(shown) else {
-            return Vec::new();
-        };
+    fn path_to(&self, at: usize) -> Vec<String> {
         let mut depth = self.rows[at].depth + 1;
         let mut names = Vec::new();
         for row in self.rows[..=at].iter().rev() {
