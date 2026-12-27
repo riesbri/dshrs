@@ -92,7 +92,7 @@ fn a_subagent_opens_above_the_prompt_and_the_main_page_comes_back_as_it_was() {
         !all.contains("the main answer") && !all.contains("main draft"),
         "{rows:#?}"
     );
-    assert!(all.contains("Message agent 1"), "{rows:#?}");
+    assert!(all.contains("main › agent 1"), "{rows:#?}");
     assert!(rows[22].contains("● agent 1"), "{rows:#?}");
     assert!(all.contains("Esc main agent"), "{rows:#?}");
     // What the main agent does meanwhile goes to its own page.
@@ -292,7 +292,7 @@ fn an_open_conversation_stays_when_its_subagent_ends_or_the_list_is_off() {
     let mut app = viewing(1, 1);
     app.show_agent_list(false);
     let all = screen_rows(&mut app, 100, 24).concat();
-    assert!(all.contains("finding 0") && !all.contains("○ main"));
+    assert!(all.contains("finding 0") && !all.contains("● agent 1"));
     assert!(work_calls(&mut app).is_empty(), "still followed");
 }
 
@@ -321,7 +321,7 @@ fn a_lost_bridge_returns_to_the_main_agent() {
     app.apply(Update::Bridge(false));
     assert!(!app.viewing());
     let all = screen_rows(&mut app, 100, 24).concat();
-    assert!(!all.contains("finding 0") && !all.contains("Message agent"));
+    assert!(!all.contains("finding 0") && !all.contains("main › agent"));
 }
 
 #[test]
@@ -545,11 +545,8 @@ fn the_models_name_shows_and_its_footer_items_are_the_main_agents() {
         "route": {"provider": "deepseek", "model": "v4", "reasoningEffort": "high"}});
     conversation(&mut app, "child-1", "work/conversation", opened);
     let rows = screen_rows(&mut app, 100, 24);
-    assert!(
-        rows[0].contains("Subagent agent 1 · deepseek/v4 · high"),
-        "{rows:#?}"
-    );
-    let border = rows.iter().find(|row| row.contains("Message agent 1"));
+    assert_eq!(rows[0].trim(), "◈ Subagent agent 1", "the prompt has it");
+    let border = rows.iter().find(|row| row.contains("main › agent 1"));
     assert!(border.unwrap().contains("deepseek/v4 · high"), "{rows:#?}");
     use crate::mouse::{Chip, Target};
     for chip in [
@@ -602,7 +599,7 @@ fn a_skill_is_refused_beside_a_subagent_with_the_draft_kept() {
 }
 
 #[test]
-fn a_failed_or_stopped_subagent_stays_listed_for_half_a_minute() {
+fn a_subagent_stays_listed_a_while_after_it_ended() {
     use crate::work::{list::AgentList, model::complete, store::WorkStore};
     let now = Instant::now();
     let mut work = WorkStore::default();
@@ -613,15 +610,21 @@ fn a_failed_or_stopped_subagent_stays_listed_for_half_a_minute() {
     };
     let value = json!({"sessionId": "s", "revision": 1, "now": 70_000, "available": true,
         "capabilities": {}, "counts": {}, "others": [ended("broke", "failed"),
-        ended("halted", "stopped"), ended("done", "completed")]});
+        ended("halted", "stopped"), ended("done", "completed"),
+        {"id": "new", "label": "new", "depth": 1, "running": false, "runId": "new",
+            "outcome": "completed", "result": "42 passed", "startedAt": 0, "endedAt": 65_000}]});
     let call = work.tick(now).unwrap();
     work.apply(&complete(call, &value, None, "s").unwrap(), now);
     let mut list = AgentList::default();
     list.sync(&work, None, now);
+    assert_eq!(list.deadline(), Some(now + Duration::from_secs(5)));
+    let open = |list: &AgentList, id: &str| list.open(&format!("other-subagent:{id}")).is_some();
+    assert!(open(&list, "broke") && open(&list, "halted") && open(&list, "new"));
+    assert!(!open(&list, "done"), "one that finished goes sooner");
+    list.sync(&work, None, now + Duration::from_secs(5));
+    assert!(!open(&list, "new"));
     let goes = now + Duration::from_secs(20);
     assert_eq!(list.deadline(), Some(goes));
-    let open = |list: &AgentList, id: &str| list.open(&format!("other-subagent:{id}")).is_some();
-    assert!(open(&list, "broke") && open(&list, "halted") && !open(&list, "done"));
     list.sync(&work, None, goes);
     assert!(!open(&list, "broke") && !open(&list, "main"));
     assert_eq!(list.deadline(), None);
@@ -651,7 +654,7 @@ fn a_working_subagents_dot_pulses_and_a_waiting_ones_does_not() {
     crate::theme::with_test_palette("tide", || {
         let mut app = agents_app(1, 0);
         let since = app.agent_list.since.expect("it is listed");
-        let dot = |app: &mut App, row: u16, after: u64| {
+        let dot = |app: &mut App, column: u16, row: u16, after: u64| {
             let mut terminal =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
             let now = since + Duration::from_millis(after);
@@ -660,15 +663,16 @@ fn a_working_subagents_dot_pulses_and_a_waiting_ones_does_not() {
                     crate::view::render_at(app, frame, now);
                 })
                 .unwrap();
-            let cell = &terminal.backend().buffer()[(2, row)];
+            let cell = &terminal.backend().buffer()[(column, row)];
             (cell.symbol().to_owned(), cell.fg)
         };
-        let (bright, dim) = (dot(&mut app, 23, 100), dot(&mut app, 23, 700));
+        let (bright, dim) = (dot(&mut app, 4, 23, 100), dot(&mut app, 4, 23, 700));
         assert_eq!((bright.0.as_str(), dim.0.as_str()), ("●", "●"));
         assert_ne!(bright.1, dim.1);
-        assert_eq!(bright, dot(&mut app, 23, 1_300));
-        assert_eq!(dot(&mut app, 22, 100), dot(&mut app, 22, 700));
-        assert_eq!(dot(&mut app, 22, 100).0, "○", "main rests");
+        assert_eq!(bright, dot(&mut app, 4, 23, 1_300));
+        app.apply(Update::Running(true));
+        assert_eq!(dot(&mut app, 2, 22, 100), dot(&mut app, 2, 22, 700));
+        assert_eq!(dot(&mut app, 2, 22, 100).0, "m", "main has no dot");
     });
 }
 
@@ -732,4 +736,66 @@ fn what_another_agent_wrote_settles_none_of_the_users_messages() {
     from_main["event"]["data"]["from"] = json!("main");
     conversation(&mut app, "child-1", "work/conversation-event", from_main);
     assert_eq!(app.waiting().count(), 1);
+}
+
+#[test]
+fn the_list_is_a_tree_and_counts_what_it_leaves_out() {
+    use crate::work::{conversation::Target, list::AgentList, model::complete, store::WorkStore};
+    let now = Instant::now();
+    let mut work = WorkStore::default();
+    work.refresh(now);
+    let run = |id: &str| {
+        json!({"id": id, "runId": id, "backend": "spawn", "label": id, "local": true,
+            "startedAt": 0, "busy": true, "interruptible": true})
+    };
+    let below = |id: &str, parent: &str, depth: u64| json!({"id": id, "label": id, "depth": depth, "running": true, "parentId": parent});
+    let value = json!({"sessionId": "s", "revision": 1, "now": 70_000, "available": true,
+        "capabilities": {}, "counts": {}, "subagents": [run("scout"), run("critic")],
+        "others": [below("deep", "helper", 3), below("helper", "scout", 2),
+            below("orphan", "gone", 2)]});
+    let call = work.tick(now).unwrap();
+    work.apply(&complete(call, &value, None, "s").unwrap(), now);
+    let mut list = AgentList::default();
+    let mut rows = |viewed: Option<&str>| {
+        let viewed = viewed.map(|id| Target {
+            child_id: id.into(),
+            name: id.into(),
+        });
+        list.sync(&work, viewed.as_ref(), now);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 7)).unwrap();
+        terminal
+            .draw(|frame| {
+                list.render(frame, frame.area(), &work, false, None, now);
+            })
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        let names = screen.lines().map(|line| {
+            let line = line.trim_matches('"').trim().trim_end_matches("1m 10s");
+            line.trim_end()
+                .trim_end_matches("Running")
+                .trim_end()
+                .to_owned()
+        });
+        let names: Vec<String> = names.filter(|line| !line.is_empty()).collect();
+        (names, list.path())
+    };
+    let (names, _) = rows(None);
+    assert_eq!(
+        names,
+        ["main", "├ ● scout (+2)", "├ ● critic", "└ ● orphan"]
+    );
+    let (names, path) = rows(Some("helper"));
+    assert_eq!(
+        names,
+        [
+            "main",
+            "├ ● scout",
+            "│ └ ● helper",
+            "│   └ ● deep",
+            "├ ● critic",
+            "↓ 1 more"
+        ]
+    );
+    assert_eq!(path.as_deref(), Some("main › scout › helper"));
 }

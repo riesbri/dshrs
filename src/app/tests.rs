@@ -17856,15 +17856,15 @@ fn running_subagents_are_listed_under_the_footer() {
         "{rows:#?}"
     );
     assert!(rows[19].trim().is_empty(), "{rows:#?}");
-    assert!(rows[20].starts_with("  ○ main"), "{rows:#?}");
+    assert!(rows[20].starts_with("  main "), "{rows:#?}");
     assert!(
-        rows[21].starts_with("  ● agent 1  Reading src/auth.rs"),
+        rows[21].starts_with("  ├ ● agent 1  Reading src/auth.rs"),
         "{rows:#?}"
     );
     assert!(rows[21].ends_with(" 1m 12s  "), "{rows:#?}");
     assert!(rows[22].contains("agent 2"), "{rows:#?}");
     assert!(
-        rows[23].starts_with("  ◆ audit 1  Workflow · 3 active"),
+        rows[23].starts_with("  └ ◆ audit 1  Workflow · 3 active"),
         "{rows:#?}"
     );
     // A short terminal keeps its transcript.
@@ -17935,7 +17935,7 @@ fn down_enters_the_subagents_and_escape_from_one_returns_to_the_prompt() {
     press(&mut app, KeyCode::Down);
     assert!(app.agent_list.focused());
     let rows = screen_rows(&mut app, 100, 24);
-    assert!(rows[21].contains("› ● agent 1"), "{rows:#?}");
+    assert!(rows[21].contains("› ├ ● agent 1"), "{rows:#?}");
     press(&mut app, KeyCode::Down);
     assert_eq!(press(&mut app, KeyCode::Enter), None);
     assert!(work_calls(&mut app).iter().any(|call| matches!(
@@ -17988,7 +17988,7 @@ fn the_selected_subagent_stays_selected_when_the_roster_is_read_again() {
     }
     let rows = screen_rows(&mut app, 100, 24);
     assert!(
-        rows[22].contains("› ● agent 5") && rows[23].contains("↑ 1  ↓ 1 more"),
+        rows[22].contains("› ├ ● agent 5") && rows[23].contains("↑ 1  ↓ 1 more"),
         "{rows:#?}"
     );
     run_agents(&mut app, 2, 6, 0);
@@ -17997,7 +17997,7 @@ fn the_selected_subagent_stays_selected_when_the_roster_is_read_again() {
     run_agents(&mut app, 3, 2, 0);
     assert_eq!(app.agent_list.selected(), Some("subagent:run-2"));
     let rows = screen_rows(&mut app, 100, 24);
-    assert!(rows[23].contains("› ● agent 2"), "{rows:#?}");
+    assert!(rows[23].contains("› └ ● agent 2"), "{rows:#?}");
 }
 
 #[test]
@@ -18126,7 +18126,7 @@ fn the_subagent_list_lets_go_of_the_keyboard_when_it_goes_away() {
     let mut app = agents_app(3, 0);
     press(&mut app, KeyCode::Down);
     screen_rows(&mut app, 100, 8);
-    assert!(screen_rows(&mut app, 100, 24)[21].contains("  ● agent 1"));
+    assert!(screen_rows(&mut app, 100, 24)[21].contains("  ├ ● agent 1"));
     assert!(!app.agent_list.focused());
 }
 
@@ -18261,7 +18261,7 @@ fn the_selected_subagent_stays_in_view_when_the_list_gets_shorter() {
         press(&mut app, KeyCode::Down);
     }
     let rows = screen_rows(&mut app, 100, 11);
-    assert!(rows[10].contains("› ● agent 4"), "{rows:#?}");
+    assert!(rows[10].contains("› └ ● agent 4"), "{rows:#?}");
 }
 
 #[test]

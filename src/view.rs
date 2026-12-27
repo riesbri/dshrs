@@ -1446,8 +1446,10 @@ fn find_bar(app: &App, frame: &mut Frame, area: Rect) {
 fn composer_label(app: &App, width: u16) -> Option<String> {
     const MODEL_ROOM: usize = 12;
     if let Some(view) = app.agent_view() {
-        let label = format!("Message {}", display::single_line(&view.target().name));
         let room = usize::from(width).saturating_sub(4);
+        let name = display::single_line(&view.target().name);
+        let path = app.agent_list.path();
+        let label = path.filter(|path| path.width() <= room).unwrap_or(name);
         return (room > 0).then(|| truncate(&label, room));
     }
     let label = if app.shell_draft() {

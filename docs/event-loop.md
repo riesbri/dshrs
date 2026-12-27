@@ -33,7 +33,7 @@ Timers are deadlines, computed each turn and passed to the wait. With none activ
 | Dots (0.6 s) and times (each second, or each minute from an hour on) in the subagent list (`AgentList::render`) | one is in view, a subagent works, and no dialog or decision is open |
 | Toasts and confirmations (`App::deadline`) | one is visible or pending |
 | Work refresh and retry (`WorkStore::deadline`), the selected item's details (`WorkUi::deadline`) | a read is due |
-| Leaving the subagent list, 30 s after failing or being stopped (`AgentList::deadline`) | such a row is listed |
+| Leaving the subagent list, 10 s after finishing or 30 s after failing or being stopped (`AgentList::deadline`) | such a row is listed |
 | Voice hold (350 ms) | Space is held |
 | Selection auto-scroll (60 ms) | a drag is at the edge |
 | Approval input idle (20 ms) | an approval is visible but not armed |

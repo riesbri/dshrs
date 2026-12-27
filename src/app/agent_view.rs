@@ -544,7 +544,7 @@ impl App {
                         child: view.target.child_id.clone(),
                         name: safe_text(&view.target.name),
                         label: None,
-                        model: view.model.clone(),
+                        model: None,
                     };
                     self.push(heading);
                 }
