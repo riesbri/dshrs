@@ -893,6 +893,9 @@ fn only_a_subagent_that_does_something_pulses() {
         };
         let (bright, dim) = (dots(true), dots(false));
         assert_eq!(bright[0], dim[0], "it waits for the model");
+        let t = crate::theme::get();
+        assert_eq!(Some(bright[0].1), t.muted().fg, "it does not stand out");
+        assert_eq!(Some(bright[1].1), t.accent().fg);
         assert_ne!(bright[1].1, dim[1].1, "it thinks");
         assert_eq!(bright[2], dim[2]);
         assert_eq!([&bright[0].0, &bright[1].0, &bright[2].0], ["●", "●", "○"]);
@@ -1057,4 +1060,23 @@ fn a_prompt_without_an_id_settles_only_an_unconfirmed_message() {
     answer(&mut app, request, ActionStatus::Uncertain, None);
     conversation(&mut app, "child-1", "work/conversation-event", read);
     assert_eq!(app.waiting().count(), 0);
+}
+
+#[test]
+fn a_nested_one_shows_for_how_long_it_runs() {
+    let mut nested = below("helper", "scout", 2);
+    nested["startedAt"] = json!(30_000);
+    let mut listed = Listed::new(json!({
+        "subagents": [run("scout", 1, "thinking")], "others": [nested]}));
+    listed.rows(Some("scout"), 0);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 5)).unwrap();
+    let (list, work, now) = (&mut listed.list, &listed.work, listed.now);
+    terminal
+        .draw(|frame| {
+            list.render(frame, frame.area(), work, false, None, now);
+        })
+        .unwrap();
+    let screen = terminal.backend().to_string();
+    let row = screen.lines().find(|line| line.contains("helper")).unwrap();
+    assert!(row.contains("40s"), "{row}");
 }

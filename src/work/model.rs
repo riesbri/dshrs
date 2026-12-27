@@ -465,6 +465,8 @@ pub struct OtherSubagent {
     /// It works now, rather than waits for what it started.
     pub busy: bool,
     pub activity: Option<Activity>,
+    /// When its run began, while it runs.
+    pub started_at_ms: Option<u64>,
     /// Who started it: the watched session or another subagent.
     pub parent_id: Option<String>,
     /// The workflow it was an agent of.
@@ -1193,6 +1195,7 @@ fn parse_snapshot(value: &Value) -> Option<WorkSnapshot> {
                 running: bool_field(&item["running"]),
                 busy: bool_field(&item["busy"]),
                 activity: Activity::parse(&item["activity"]),
+                started_at_ms: number(&item["startedAt"]),
                 parent_id: id_field(item, "parentId"),
                 workflow_id: id_field(item, "workflowId"),
                 ended: parse_ended(item),

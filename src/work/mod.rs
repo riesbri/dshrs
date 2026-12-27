@@ -11,6 +11,7 @@ mod job_output;
 pub mod list;
 pub mod model;
 pub mod store;
+mod tree;
 pub mod ui;
 
 /// Work text on one line, without terminal controls, and bounded.

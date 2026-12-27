@@ -9,10 +9,11 @@ use crate::theme;
 use crate::tokens::compact;
 use crate::transcript::truncate;
 use crate::work::model::{
-    Activity, JobItem, JobState, MemberOutcome, OtherSubagent, Outcome, ScheduleItem,
-    ScheduleState, SubagentItem, WorkflowItem, WorkflowMember, WorkflowState,
+    JobItem, JobState, OtherSubagent, Outcome, ScheduleItem, ScheduleState, SubagentItem,
+    WorkflowItem, WorkflowMember, WorkflowState,
 };
 use crate::work::store::WorkStore;
+use crate::work::tree::{Agent, Mark};
 use ratatui::{
     Frame,
     layout::{Margin, Rect},
@@ -239,7 +240,8 @@ impl WorkUi {
                     lines.push((None, Line::default()));
                 }
                 section = Some(entry.section);
-                let count = rows.iter().filter(|other| other.section == entry.section);
+                let count =
+                    (rows.iter()).filter(|other| other.section == entry.section && other.counted());
                 let heading = Line::from(vec![
                     Span::styled(entry.section.label(), t.subdued().patch(t.bold())),
                     Span::styled(format!(" {}", count.count()), t.muted()),
@@ -380,7 +382,7 @@ fn missing_services(work: &WorkStore) -> String {
 fn totals(work: &WorkStore, rows: &[Entry]) -> String {
     let running_rows = rows
         .iter()
-        .filter(|entry| entry.section == Section::Running && entry.depth == 0)
+        .filter(|entry| entry.section == Section::Running && entry.counted())
         .count();
     let mut parts = Vec::new();
     if running_rows > 0 {
@@ -439,7 +441,7 @@ struct Shown {
 fn shown(entry: &Entry, now_ms: u64) -> Shown {
     match entry.subject {
         Subject::Subagent(item) => subagent(item, now_ms),
-        Subject::Other(other) => finished(other, now_ms),
+        Subject::Other(other) => self::other(other, now_ms),
         Subject::Workflow(flow) => workflow(flow, now_ms),
         Subject::Member(_, member) => self::member(member, now_ms),
         Subject::Job(job) => self::job(job, now_ms),
@@ -498,62 +500,49 @@ fn row(entry: &Entry, selected: bool, width: usize, names: usize, now_ms: u64) -
 }
 
 fn subagent(item: &SubagentItem, now_ms: u64) -> Shown {
-    let t = theme::get();
-    // Harness's `busy` is the only confirmed sign of work: never infer one.
-    let (mark, style) = if item.busy {
-        ("●", t.accent())
-    } else {
-        ("○", t.muted())
-    };
+    let agent = Agent::Run(item);
+    let mark = agent.mark();
     Shown {
-        mark,
-        style,
-        name: flat(item.name()),
-        doing: item
-            .activity
-            .as_ref()
-            .map(Activity::line)
-            .unwrap_or_default(),
+        mark: mark.symbol(false),
+        style: mark.style(true),
+        name: agent.name(),
+        doing: agent.doing(),
         time: format_duration(now_ms.saturating_sub(item.started_at_ms)),
     }
 }
 
-fn finished(other: &OtherSubagent, now_ms: u64) -> Shown {
-    let t = theme::get();
+fn other(other: &OtherSubagent, now_ms: u64) -> Shown {
+    let agent = Agent::Other(other);
+    let mark = agent.mark();
     let ended = other.ended.as_ref();
-    let (mark, style, state) = match ended.map(|ended| ended.outcome) {
-        _ if other.running => ("●", t.accent(), "started by a subagent"),
-        Some(Outcome::Completed) => ("✓", t.fg(t.good), ""),
-        Some(Outcome::Stopped) => ("⊘", t.fg(t.warn), "stopped"),
-        Some(Outcome::Failed) => ("✕", t.fg(t.bad), "failed"),
-        None => ("○", t.muted(), "finished earlier"),
-    };
+    let result = ended.and_then(|ended| ended.result.as_deref()).map(flat);
     Shown {
-        mark,
-        style,
-        name: flat(other.name()),
-        doing: match ended.and_then(|ended| ended.result.as_deref()) {
-            Some(result) if state.is_empty() => flat(result),
-            _ => state.into(),
+        mark: mark.symbol(false),
+        style: mark.style(true),
+        name: agent.name(),
+        doing: match mark {
+            Mark::Done => result.unwrap_or_default(),
+            Mark::Stopped => "stopped".into(),
+            Mark::Failed => "failed".into(),
+            Mark::Unknown => "finished earlier".into(),
+            _ => agent.doing(),
         },
-        time: ended.map_or_else(String::new, |ended| ago(ended.ended_at_ms, now_ms)),
+        time: match (ended, other.started_at_ms.filter(|_| other.running)) {
+            (Some(ended), _) => ago(ended.ended_at_ms, now_ms),
+            (None, Some(started)) => format_duration(now_ms.saturating_sub(started)),
+            (None, None) => String::new(),
+        },
     }
 }
 
 fn workflow(flow: &WorkflowItem, now_ms: u64) -> Shown {
-    let t = theme::get();
-    let (mark, style) = match flow.state {
-        WorkflowState::Running if flow.members_executing > 0 => ("◆", t.accent()),
-        WorkflowState::Running => ("◇", t.accent()),
-        WorkflowState::Completed => ("✓", t.fg(t.good)),
-        WorkflowState::Cancelled => ("⊘", t.fg(t.warn)),
-        WorkflowState::Error => ("✕", t.fg(t.bad)),
-    };
+    let agent = Agent::Workflow(flow);
+    let mark = agent.mark();
     let progress = flow.progress_label();
     Shown {
-        mark,
-        style,
-        name: flat(&flow.label),
+        mark: mark.symbol(true),
+        style: mark.style(true),
+        name: agent.name(),
         doing: match flow.phase.as_deref().filter(|_| flow.ended_at_ms.is_none()) {
             Some(phase) => format!("{} · {progress}", flat(phase)),
             None => progress,
@@ -565,19 +554,8 @@ fn workflow(flow: &WorkflowItem, now_ms: u64) -> Shown {
     }
 }
 
-pub(super) fn member_mark(member: &WorkflowMember) -> (&'static str, Style) {
-    let t = theme::get();
-    match (member.outcome, &member.subagent) {
-        (Some(MemberOutcome::Completed), _) => ("✓", t.fg(t.good)),
-        (Some(MemberOutcome::Failed), _) => ("✕", t.fg(t.bad)),
-        (Some(MemberOutcome::Cancelled), _) => ("⊘", t.fg(t.warn)),
-        (None, Some(item)) if item.busy => ("●", t.accent()),
-        _ => ("○", t.muted()),
-    }
-}
-
 fn member(member: &WorkflowMember, now_ms: u64) -> Shown {
-    let (mark, style) = member_mark(member);
+    let mark = Mark::member(member);
     let run = member.subagent.as_ref().map(|item| subagent(item, now_ms));
     let (doing, time) = match (member.outcome, run) {
         (Some(outcome), _) => (outcome.label().to_owned(), String::new()),
@@ -585,8 +563,8 @@ fn member(member: &WorkflowMember, now_ms: u64) -> Shown {
         (None, None) => Default::default(),
     };
     Shown {
-        mark,
-        style,
+        mark: mark.symbol(false),
+        style: mark.style(true),
         name: flat(&member.label),
         doing,
         time,

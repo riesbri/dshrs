@@ -2174,6 +2174,7 @@ class WorkTracker {
             running: other.running && (works || nested !== undefined),
             ...works ? { busy: true } : {},
             ...activityOf(this.observers.get(nested?.runId)?.reading()),
+            ...nested === undefined ? {} : { startedAt: nested.startedAt },
             ...run === undefined ? {} : { workflowId: run.runId },
             ...outcome,
           }

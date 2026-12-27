@@ -4,6 +4,8 @@
 use crate::work::model::{
     JobItem, OtherSubagent, ScheduleItem, SubagentItem, WorkSnapshot, WorkflowItem, WorkflowMember,
 };
+use crate::work::tree::{Agent, Node, tree};
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +44,13 @@ pub(super) struct Entry<'a> {
 }
 
 impl Entry<'_> {
+    /// Whether its section counts it. An agent that finished is listed with its
+    /// workflow, but does not run.
+    pub(super) fn counted(&self) -> bool {
+        let ended = matches!(self.subject, Subject::Member(_, member) if member.outcome.is_some());
+        self.section != Section::Running || !ended
+    }
+
     pub(super) fn key(&self) -> String {
         match self.subject {
             Subject::Subagent(item) => item.key().as_wire(),
@@ -59,127 +68,116 @@ pub(super) fn entries<'a>(
     snapshot: &'a WorkSnapshot,
     expanded: &HashSet<String>,
 ) -> Vec<Entry<'a>> {
-    let workflows = || snapshot.workflows.iter().chain(&snapshot.ended_workflows);
-    // A workflow's agents are listed under it, not among the others.
-    let mut open: Vec<&OtherSubagent> = snapshot
-        .others
-        .iter()
-        .filter(|other| {
-            let owner = other.workflow_id.as_deref();
-            !workflows().any(|flow| Some(flow.id.as_str()) == owner)
-        })
-        .collect();
-    let mut rows = Rows {
-        section: Section::Running,
-        rows: Vec::new(),
+    let tree = tree(snapshot);
+    let roster = Roster { snapshot, expanded };
+    let mut tops = Vec::new();
+    for node in &tree {
+        roster.tops(node, None, &mut tops);
+    }
+    let (running, finished): (Vec<&Node>, Vec<&Node>) =
+        tops.into_iter().partition(|node| running(node.agent));
+    // Those that go on after the subagent that started them come last.
+    let (left, running): (Vec<&Node>, Vec<&Node>) =
+        (running.into_iter()).partition(|node| matches!(node.agent, Agent::Other(_)));
+    let mut rows = Vec::new();
+    let single = |section, subject| Entry {
+        section,
+        depth: 0,
+        subject,
     };
-    for item in &snapshot.subagents {
-        rows.add(0, Subject::Subagent(item));
-        rows.nest(&item.id, 1, true, &mut open);
+    for node in running {
+        roster.add(node, Section::Running, 0, &mut rows);
     }
-    for flow in &snapshot.workflows {
-        rows.add_workflow(flow, expanded, true, &mut open);
-    }
-    for job in &snapshot.jobs {
-        rows.add(0, Subject::Job(job));
-    }
-    // One goes on after the subagent that started it finished.
-    while let Some(index) = open.iter().position(|other| other.running) {
-        let other = open.remove(index);
-        rows.add(0, Subject::Other(other));
-        rows.nest(&other.id, 1, true, &mut open);
+    let jobs = snapshot.jobs.iter();
+    rows.extend(jobs.map(|job| single(Section::Running, Subject::Job(job))));
+    for node in left {
+        roster.add(node, Section::Running, 0, &mut rows);
     }
 
-    rows.section = Section::Finished;
-    let mut finished: Vec<(Option<u64>, Subject)> = Vec::new();
-    let ids: HashSet<&str> = open.iter().map(|other| other.id.as_str()).collect();
-    // Agents of an ended workflow that are listed take theirs below them.
-    let members: HashSet<&str> = (snapshot.ended_workflows.iter())
-        .filter(|flow| expanded.contains(&flow.id))
-        .flat_map(|flow| flow.members.iter().map(|member| member.child_id.as_str()))
-        .collect();
-    let roots: Vec<&OtherSubagent> = open
-        .iter()
-        .filter(|other| {
-            let parent = other.parent_id.as_deref();
-            !parent.is_some_and(|parent| ids.contains(parent) || members.contains(parent))
-        })
-        .copied()
-        .collect();
-    open.retain(|other| roots.iter().all(|root| root.id != other.id));
-    finished.extend(roots.into_iter().map(|other| {
-        let ended = other.ended.as_ref().map(|ended| ended.ended_at_ms);
-        (ended, Subject::Other(other))
-    }));
-    let ended = snapshot.ended_workflows.iter();
-    finished.extend(ended.map(|flow| (flow.ended_at_ms, Subject::Workflow(flow))));
-    let jobs = snapshot.finished_jobs.iter();
-    finished.extend(jobs.map(|job| (job.ended_at_ms, Subject::Job(job))));
     // Newest first; Harness's own order for those that ended before.
-    finished.sort_by_key(|(ended, _)| std::cmp::Reverse(*ended));
-    for (_, subject) in finished {
-        match subject {
-            Subject::Workflow(flow) => rows.add_workflow(flow, expanded, false, &mut open),
-            Subject::Other(other) => {
-                rows.add(0, subject);
-                rows.nest(&other.id, 1, false, &mut open);
-            }
-            _ => rows.add(0, subject),
+    let mut ended: Vec<(Option<u64>, Vec<Entry>)> = Vec::new();
+    for node in finished {
+        let mut block = Vec::new();
+        roster.add(node, Section::Finished, 0, &mut block);
+        let at = match node.agent {
+            Agent::Other(other) => other.ended.as_ref().map(|ended| ended.ended_at_ms),
+            Agent::Workflow(flow) => flow.ended_at_ms,
+            Agent::Run(_) | Agent::Member(..) => None,
+        };
+        ended.push((at, block));
+    }
+    for job in &snapshot.finished_jobs {
+        let row = single(Section::Finished, Subject::Job(job));
+        ended.push((job.ended_at_ms, vec![row]));
+    }
+    ended.sort_by_key(|(at, _)| Reverse(*at));
+    rows.extend(ended.into_iter().flat_map(|(_, block)| block));
+
+    let schedules = snapshot.schedules.iter();
+    rows.extend(schedules.map(|item| single(Section::Scheduled, Subject::Schedule(item))));
+    rows
+}
+
+/// A workflow's agents are listed with it, whatever became of them.
+fn running(agent: Agent) -> bool {
+    match agent {
+        Agent::Run(_) => true,
+        Agent::Other(other) => other.running,
+        Agent::Workflow(flow) | Agent::Member(flow, ..) => !flow.state.settled(),
+    }
+}
+
+struct Roster<'a, 'e> {
+    snapshot: &'a WorkSnapshot,
+    expanded: &'e HashSet<String>,
+}
+
+impl<'a> Roster<'a, '_> {
+    /// Finds what is listed under nothing else: one that ended leaves the
+    /// running one that started it, and one that runs leaves one that ended.
+    fn tops<'n>(&self, node: &'n Node<'a>, parent: Option<&Node>, tops: &mut Vec<&'n Node<'a>>) {
+        if self.listed(node.agent) && !parent.is_some_and(|parent| self.under(parent, node)) {
+            tops.push(node);
+        }
+        for child in &node.below {
+            self.tops(child, Some(node), tops);
         }
     }
 
-    rows.section = Section::Scheduled;
-    for item in &snapshot.schedules {
-        rows.add(0, Subject::Schedule(item));
+    fn under(&self, parent: &Node, node: &Node) -> bool {
+        self.listed(parent.agent) && running(parent.agent) == running(node.agent)
     }
-    rows.rows
-}
 
-struct Rows<'a> {
-    section: Section,
-    rows: Vec<Entry<'a>>,
-}
+    fn listed(&self, agent: Agent) -> bool {
+        match agent {
+            Agent::Member(flow, member, _) => {
+                member.outcome.is_none() || self.expanded.contains(&flow.id)
+            }
+            // An agent its workflow does not name; the workflow counts it.
+            Agent::Other(other) => {
+                let all = &self.snapshot;
+                let mut workflows = all.workflows.iter().chain(&all.ended_workflows);
+                !workflows.any(|flow| other.workflow_id.as_ref() == Some(&flow.id))
+            }
+            Agent::Run(_) | Agent::Workflow(_) => true,
+        }
+    }
 
-impl<'a> Rows<'a> {
-    fn add(&mut self, depth: usize, subject: Subject<'a>) {
-        self.rows.push(Entry {
-            section: self.section,
+    fn add(&self, node: &Node<'a>, section: Section, depth: usize, rows: &mut Vec<Entry<'a>>) {
+        rows.push(Entry {
+            section,
             depth,
-            subject,
+            subject: match node.agent {
+                Agent::Run(item) => Subject::Subagent(item),
+                Agent::Other(other) => Subject::Other(other),
+                Agent::Workflow(flow) => Subject::Workflow(flow),
+                Agent::Member(flow, member, _) => Subject::Member(flow, member),
+            },
         });
-    }
-
-    fn add_workflow(
-        &mut self,
-        flow: &'a WorkflowItem,
-        expanded: &HashSet<String>,
-        running: bool,
-        open: &mut Vec<&'a OtherSubagent>,
-    ) {
-        self.add(0, Subject::Workflow(flow));
-        let all = expanded.contains(&flow.id);
-        for member in &flow.members {
-            if all || member.outcome.is_none() {
-                self.add(1, Subject::Member(flow, member));
-                self.nest(&member.child_id, 2, running, open);
+        for child in &node.below {
+            if self.listed(child.agent) && self.under(node, child) {
+                self.add(child, section, depth + 1, rows);
             }
-        }
-    }
-
-    /// Adds what `parent` started, and what those started, out of `open`.
-    fn nest(
-        &mut self,
-        parent: &str,
-        depth: usize,
-        running: bool,
-        open: &mut Vec<&'a OtherSubagent>,
-    ) {
-        while let Some(index) = open.iter().position(|other| {
-            other.running == running && other.parent_id.as_deref() == Some(parent)
-        }) {
-            let other = open.remove(index);
-            self.add(depth, Subject::Other(other));
-            self.nest(&other.id, depth + 1, running, open);
         }
     }
 }

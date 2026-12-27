@@ -36,7 +36,8 @@ fn full() -> Value {
         "jobs": [{"id": "j1", "kind": "bash", "label": "cargo test", "state": "running",
             "startedAt": 0, "ownership": "this-session"}],
         "others": [
-            {"id": "n1", "label": "Nested", "depth": 2, "running": true, "parentId": "c1"},
+            {"id": "n1", "label": "Nested", "depth": 2, "running": true, "parentId": "c1",
+             "busy": true, "startedAt": 12_000, "activity": {"word": "responding"}},
             {"id": "f1", "label": "Reviewer", "depth": 1, "running": false, "parentId": "s1",
              "runId": "rf", "outcome": "failed", "startedAt": 0, "endedAt": 50_000,
              "task": "Review the parser", "result": "No route to the model"},
@@ -143,7 +144,7 @@ fn everything_is_listed_by_state_with_nested_agents_under_their_parent() {
         "Running",
         "Finished",
         "Scheduled",
-        "4 running",
+        "6 running",
         "1 failed",
         "3 of 8 slots",
         "41.0k tokens",
@@ -159,6 +160,11 @@ fn everything_is_listed_by_state_with_nested_agents_under_their_parent() {
     desk.press(KeyCode::Enter);
     let shown = desk.screen(140, 40);
     assert!(shown.contains("✓ reader"), "{shown}");
+    // It is listed with its workflow, but it does not run.
+    assert!(
+        shown.contains("Running 6") && shown.contains("6 running"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -637,4 +643,47 @@ fn the_dashboard_is_as_tall_as_its_content_and_never_shrinks_while_open() {
     assert_eq!(tall(&mut desk), 10);
     desk.read(jobs(2));
     assert_eq!(tall(&mut desk), 10);
+}
+
+#[test]
+fn a_nested_subagent_says_what_it_does_and_for_how_long() {
+    let desk = &mut Desk::new(full());
+    let shown = desk.screen(140, 40);
+    let row = shown.lines().find(|line| line.contains("Nested")).unwrap();
+    assert!(row.contains("Responding") && row.contains("1m"), "{row}");
+    assert!(
+        shown.contains("Running 6") && shown.contains("6 running"),
+        "{shown}"
+    );
+    desk.select("other-subagent:n1");
+    let shown = desk.screen(140, 40);
+    assert!(shown.contains("now        Responding"), "{shown}");
+    assert!(shown.contains("running    1m"), "{shown}");
+}
+
+#[test]
+fn what_goes_on_under_one_that_ended_is_listed_as_running() {
+    let ended = |id: &str, parent: &str, at: u64| {
+        json!({"id": id, "label": id, "depth": 2, "running": false, "parentId": parent,
+            "runId": id, "outcome": "completed", "startedAt": 0, "endedAt": at})
+    };
+    let desk = &mut Desk::new(json!({
+        "subagents": [{"id": "c1", "runId": "r1", "backend": "spawn", "label": "Architect",
+            "local": true, "startedAt": 0, "busy": true, "interruptible": true}],
+        "others": [ended("gone", "c1", 60_000), ended("below", "gone", 50_000),
+            {"id": "goes", "label": "goes", "depth": 3, "running": true, "parentId": "gone"},
+            // Harness reports no such loop; if it did, both would be listed once.
+            ended("loop-1", "loop-2", 1), ended("loop-2", "loop-1", 1)],
+    }));
+    assert_eq!(
+        desk.ui.order,
+        [
+            "subagent:r1",
+            "other-subagent:goes",
+            "other-subagent:gone",
+            "other-subagent:below",
+            "other-subagent:loop-1",
+            "other-subagent:loop-2"
+        ]
+    );
 }

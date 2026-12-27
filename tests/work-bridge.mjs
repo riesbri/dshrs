@@ -747,6 +747,8 @@ test('a nested subagent runs until its run ends, not while it is loaded', { time
     return others.find(other => other.id === 'deep').activity?.word
   }
   assert.deepEqual(await state(), [true, true])
+  const listed = (await bridge.call('work/snapshot', { sessionId: 's' })).result
+  assert.ok(Math.abs(listed.now - listed.others.find(other => other.id === 'deep').startedAt) < 5000)
   assert.equal(await word(), 'waiting', 'for the model')
   deep.ctx.emit('agent/assistant-stream', { agent: deep, frame: { type: 'start', attemptId: 'a' } })
   deep.ctx.emit('agent/assistant-stream', { agent: deep, frame: { type: 'chunk', attemptId: 'a', chunk: { type: 'reasoning-delta', text: 'hm' } } })

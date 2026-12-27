@@ -11,6 +11,7 @@ use crate::work::model::{
     SubagentItem, WorkflowItem, WorkflowMember,
 };
 use crate::work::store::WorkStore;
+use crate::work::tree::{Agent, Mark};
 use crate::wrap::wrap;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -211,7 +212,12 @@ impl Panel {
         }
         match &other.ended {
             Some(ended) => self.ended(ended),
-            None if other.running => self.fact("state", "running"),
+            None if other.running => {
+                self.fact("now", &Agent::Other(other).doing());
+                if let Some(started) = other.started_at_ms {
+                    self.since("running", started, None);
+                }
+            }
             None => self.say(
                 "It finished before this session was opened here. Its conversation is kept.",
                 theme::get().muted(),
@@ -243,9 +249,9 @@ impl Panel {
         for (phase, members) in phases {
             self.heading(&phase.map_or("Agents".into(), flat));
             for member in members {
-                let (mark, style) = super::render::member_mark(member);
+                let mark = Mark::member(member);
                 let line = Line::from(vec![
-                    Span::styled(format!("{mark} "), style),
+                    Span::styled(format!("{} ", mark.symbol(false)), mark.style(true)),
                     Span::styled(
                         truncate(&flat(&member.label), self.width.saturating_sub(2)),
                         theme::get().subdued(),
