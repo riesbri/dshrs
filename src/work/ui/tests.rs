@@ -596,3 +596,23 @@ fn an_unanswered_stop_says_that_it_may_have_happened() {
     let tone = desk.ui.notice.as_ref().map(|notice| notice.tone);
     assert_eq!(tone, Some(NoticeTone::Warning));
 }
+
+#[test]
+fn an_expanded_ended_workflow_keeps_what_its_agents_started() {
+    let value = json!({
+        "endedWorkflows": [{"id": "w9", "label": "Audit", "startedAt": 0, "endedAt": 60_000,
+            "state": "completed", "membersStarted": 1, "membersActive": 0, "membersExecuting": 0,
+            "members": [{"seq": 1, "label": "reader", "childId": "m1", "outcome": "completed"}]}],
+        "others": [
+            {"id": "m1", "label": "reader", "depth": 1, "running": false, "workflowId": "w9"},
+            {"id": "n1", "label": "Digger", "depth": 2, "running": false, "parentId": "m1",
+             "runId": "rn", "outcome": "completed", "startedAt": 0, "endedAt": 50_000}],
+    });
+    let desk = &mut Desk::new(value);
+    let digger = "other-subagent:n1".to_owned();
+    assert!(desk.ui.order.contains(&digger), "{:?}", desk.ui.order);
+    desk.select("workflow:w9");
+    desk.press(KeyCode::Enter);
+    let member = desk.work.snapshot().unwrap().ended_workflows[0].members[0].key("w9");
+    assert_eq!(desk.ui.order, ["workflow:w9".to_owned(), member, digger]);
+}
