@@ -13,6 +13,7 @@
 - **Shell mode**: a prompt that starts with `!` runs as the user's own shell command. The model is not asked.
 - **Steer**: a prompt that joins the running turn at its next step. It is *pending* until Harness records it.
 - **Run**: consecutive tool calls of one turn, shown as one summary.
+- **Subagent run**: what a subagent does from its start until it reports its end. Sending it more after that starts another.
 - **Schedule**: a task Harness keeps that starts a turn at set times. A job, by contrast, is one running command.
 - **Display mode**: how much tool activity `/view` shows: `focus`, `normal` or `detailed`.
 - **Applied diff**: the change Harness records for a successful edit, as opposed to the one the model asked for.

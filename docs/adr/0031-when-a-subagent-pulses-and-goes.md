@@ -9,7 +9,8 @@ Subagents started together all pulsed at once before any had done something. Har
 ## Decision
 
 1. **A mark pulses only while the subagent thinks, writes or uses a tool.** It rests while the subagent waits for the model or is being stopped.
-2. **A run that ended is over,** whatever Harness has loaded. Without a known end, a subagent runs while its run is open or its agent works.
+2. **A subagent run that ended is over,** whatever Harness has loaded. Without a known end, a subagent runs while its run is open or its agent works.
 3. **One that finished keeps its place for 5 seconds.** One that failed or was stopped still has 30. `x` removes either at once; if its conversation is open, the main agent's takes its place. An open one stays until it is left. One that another subagent started is listed only beside that one.
 4. **A folded workflow counts what its agents started** as `(+n)`; its agents themselves are in its own count.
-5. **`/work` keeps one row for notices.** Once nothing is left to list, a small message takes its place.
+5. **The list shows up to six rows,** so that five subagents fit below `main`. More scroll, as before.
+6. **`/work` keeps one row for notices.** Once nothing is left to list, a small message takes its place.

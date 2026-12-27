@@ -205,9 +205,9 @@ impl AgentList {
         self.stopping.insert(key.to_owned());
     }
 
-    /// Harness did not stop what the user asked it to.
-    pub fn not_stopped(&mut self) {
-        self.stopping.clear();
+    /// Harness did not stop this row as the user asked.
+    pub fn not_stopped(&mut self, key: &str) {
+        self.stopping.remove(key);
     }
 
     /// When a row goes by itself.

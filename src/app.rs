@@ -537,7 +537,7 @@ pub struct App {
     /// Drafts and unread messages of the subagents not on screen.
     desks: Desks,
     /// A stop asked for in the list, until Harness answers.
-    stop_requested: Option<u64>,
+    stop_requested: Option<(u64, String)>,
     stop_confirm: Confirm,
     /// Harness was asked for live Work of this attachment.
     work_watched: bool,

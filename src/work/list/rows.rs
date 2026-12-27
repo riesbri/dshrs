@@ -89,7 +89,7 @@ pub(super) fn rows(snapshot: &WorkSnapshot, choice: Choice) -> Vec<Row> {
         rows.push(Row {
             mark: Mark::Done,
             doing: "Finished".into(),
-            stop: Err(ENDED),
+            stop: Ok(Stop::Dismiss),
             open: Open::Agent(viewed.clone()),
             ..Row::new(
                 WorkKey::other_subagent(&viewed.child_id).as_wire(),
@@ -265,6 +265,10 @@ impl List<'_> {
                     },
                     stop: match run {
                         Some(run) => run.stop,
+                        // Only being on screen keeps it listed.
+                        None if member.outcome.is_some() && self.on_screen(&member.child_id) => {
+                            Ok(Stop::Dismiss)
+                        }
                         None => Err(ENDED),
                     },
                     ..row(member.key(&flow.id))
@@ -294,10 +298,8 @@ impl List<'_> {
                     },
                     stop: if other.running {
                         Err("Another subagent started this one: stop that one, or message it")
-                    } else if ended.is_some() {
-                        Ok(Stop::Dismiss)
                     } else {
-                        Err(ENDED)
+                        Ok(Stop::Dismiss)
                     },
                     open: Open::Agent(Target::other(other)),
                     ..row

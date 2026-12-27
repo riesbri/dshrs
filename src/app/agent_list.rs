@@ -88,9 +88,13 @@ impl App {
                 ref message_id,
                 ..
             } => {
-                if self.stop_requested == Some(request_id) {
-                    self.stop_requested = None;
-                    return self.stop_answered(status, message, now);
+                let asked = self.stop_requested.take_if(|(id, _)| *id == request_id);
+                if let Some((_, key)) = asked {
+                    if status != ActionStatus::Requested {
+                        self.agent_list.not_stopped(&key);
+                        self.sync_work(now);
+                    }
+                    return self.stop_answered(status, message);
                 }
                 if self.agent_message_answered(request_id, status, message, message_id.as_deref()) {
                     return;
@@ -233,8 +237,8 @@ impl App {
         if let WorkCall::Interrupt { run_id, .. } = &call {
             self.note_stepped_in(run_id);
         }
-        self.stop_requested = Some(request_id);
         self.agent_list.stopping(&key);
+        self.stop_requested = Some((request_id, key));
         self.sync_work(now);
         Some(Effect::Control(Control::Work(call)))
     }
@@ -252,11 +256,7 @@ impl App {
         self.sync_work(now);
     }
 
-    fn stop_answered(&mut self, status: ActionStatus, message: &str, now: Instant) {
-        if status != ActionStatus::Requested {
-            self.agent_list.not_stopped();
-            self.sync_work(now);
-        }
+    fn stop_answered(&mut self, status: ActionStatus, message: &str) {
         match status {
             ActionStatus::Requested => self.notify(
                 "Stop requested · Harness tells the agent that started it",

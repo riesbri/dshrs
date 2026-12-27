@@ -1080,3 +1080,51 @@ fn a_nested_one_shows_for_how_long_it_runs() {
     let row = screen.lines().find(|line| line.contains("helper")).unwrap();
     assert!(row.contains("40s"), "{row}");
 }
+
+#[test]
+fn x_removes_any_row_that_only_the_open_conversation_keeps() {
+    let old = json!({"id": "old", "label": "old", "depth": 1, "running": false});
+    let mut listed = Listed::new(json!({
+        "subagents": [run("scout", 1, "thinking")], "others": [old],
+        "workflows": [{"id": "w", "label": "audit", "startedAt": 3, "state": "running",
+            "membersStarted": 1, "membersActive": 1, "membersExecuting": 1,
+            "members": [{"seq": 1, "label": "reader", "childId": "reader",
+                "outcome": "completed"}]}]}));
+    for id in ["reader", "old", "unlisted"] {
+        assert!(
+            listed
+                .rows(Some(id), 0)
+                .concat()
+                .contains(&format!("✓ {id}"))
+                || listed
+                    .rows(Some(id), 0)
+                    .concat()
+                    .contains(&format!("○ {id}"))
+        );
+        listed.list.focus();
+        let (_, name, stop) = listed.list.selected_stop().unwrap();
+        assert_eq!((name, stop), (id, &Ok(crate::work::list::Stop::Dismiss)));
+        assert!(!listed.rows(None, 0).concat().contains(id));
+    }
+}
+
+#[test]
+fn a_refused_stop_leaves_another_that_was_accepted_alone() {
+    let mut app = agents_app(2, 0);
+    press(&mut app, KeyCode::Down);
+    for status in [ActionStatus::Requested, ActionStatus::Failed] {
+        press(&mut app, KeyCode::Char('x'));
+        release(&mut app, 'x');
+        let Some(Effect::Control(Control::Work(WorkCall::Interrupt { request_id, .. }))) =
+            press(&mut app, KeyCode::Char('x'))
+        else {
+            panic!("not stopped");
+        };
+        release(&mut app, 'x');
+        answer(&mut app, request_id, status, None);
+        press(&mut app, KeyCode::Down);
+    }
+    let rows = screen_rows(&mut app, 100, 24).concat();
+    assert!(rows.contains("agent 1  Stopping"), "{rows}");
+    assert!(!rows.contains("agent 2  Stopping"), "{rows}");
+}
