@@ -1107,7 +1107,7 @@ impl App {
         let calls = ui.take_calls();
         self.queue_work_calls(calls);
         self.work.read_costs(false, now);
-        self.work.read_members(&Default::default(), now);
+        self.work.read_whole_workflows(&Default::default(), now);
         self.sync_work(now);
         None
     }

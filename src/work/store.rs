@@ -93,7 +93,7 @@ impl WorkStore {
     }
 
     /// Reads the workflows `ids` with all their agents from now on.
-    pub fn read_members(&mut self, ids: &HashSet<String>, now: Instant) {
+    pub fn read_whole_workflows(&mut self, ids: &HashSet<String>, now: Instant) {
         if ids.len() == self.whole_workflows.len()
             && self.whole_workflows.iter().all(|id| ids.contains(id))
         {
@@ -293,7 +293,7 @@ mod tests {
         store.refresh(now);
         let call = store.tick(now).unwrap();
         answer(&mut store, call, 1, now);
-        store.read_members(&HashSet::from(["w1".to_owned()]), now);
+        store.read_whole_workflows(&HashSet::from(["w1".to_owned()]), now);
         let call = store.tick(now).unwrap();
         let failed =
             crate::work::model::complete(call, &serde_json::Value::Null, Some("late"), "s");

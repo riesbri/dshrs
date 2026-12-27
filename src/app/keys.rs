@@ -410,7 +410,7 @@ impl App {
         let action = if let Some(Modal::Work(ui)) = &mut self.modal {
             let action = ui.key(key, &self.work, now);
             let calls = ui.take_calls();
-            self.work.read_members(ui.expanded(), now);
+            self.work.read_whole_workflows(ui.expanded_workflows(), now);
             (Some(action), calls)
         } else {
             (None, Vec::new())

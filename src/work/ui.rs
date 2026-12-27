@@ -148,7 +148,7 @@ impl WorkUi {
     }
 
     /// The workflows listed with all their agents.
-    pub fn expanded(&self) -> &HashSet<String> {
+    pub fn expanded_workflows(&self) -> &HashSet<String> {
         &self.expanded
     }
 
