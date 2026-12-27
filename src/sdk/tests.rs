@@ -7539,7 +7539,7 @@ fn steering_requires_transport_acknowledgment_and_retires_late_replies() {
 fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
     let mut sdk = session();
     sdk.admission = None;
-    let _peer = mock_provider_bridge(&mut sdk);
+    let mut peer = mock_provider_bridge(&mut sdk);
     // `bridge/ready` raises the footer's roster watch.
     assert_eq!(work_call_count(&sdk), 1);
     for call in [
@@ -7575,6 +7575,8 @@ fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
         "Work calls must be visible to the transport deadline"
     );
 
+    // One that expires before it was written is reported as not sent instead.
+    read_until(&mut peer, "work/stop-job");
     let updates = expire_work_calls(&mut sdk);
     assert_eq!(updates.len(), 6, "{updates:?}");
     assert!(
