@@ -26,3 +26,4 @@ Decisions that are durable, not obvious and expensive to reverse. Numbers are no
 - 0027 [Running subagents under the prompt](0027-running-subagents-under-the-prompt.md)
 - 0028 [Subagents in the chat, and Work as a control room](0028-subagents-in-the-chat-and-work.md)
 - 0029 [Subagent state in the list, and messages nobody confirmed](0029-subagent-state-and-unconfirmed-messages.md)
+- 0030 [Subagents as a tree, and who wrote a message](0030-subagent-tree-and-senders.md)
