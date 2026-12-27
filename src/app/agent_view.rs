@@ -146,16 +146,16 @@ struct Message {
     request_id: u64,
     id: Option<String>,
     text: String,
-    /// The text as it waits above the prompt.
-    shown: String,
+    /// What waits above the prompt: the text, marked if it is uncertain.
+    label: String,
     /// As it was typed, to put back when Harness refuses it.
     draft: Composer,
     /// Harness never answered: it may or may not arrive.
     uncertain: bool,
 }
 
-/// A prompt it read that no message was known to be.
-struct Told {
+/// A prompt it read before Harness's answer said which message that was.
+struct EarlyRead {
     id: String,
     /// Its text, if it was read while it was watched.
     live: Option<String>,
@@ -181,8 +181,7 @@ pub struct AgentView {
     page: Page,
     entered: bool,
     messages: Vec<Message>,
-    /// What it read before Harness's answer said which message that was.
-    told: Vec<Told>,
+    early: Vec<EarlyRead>,
     model: Option<String>,
     /// The user stepped in, so the end of its turn is worth a word.
     stepped_in: bool,
@@ -219,7 +218,7 @@ impl App {
     /// Messages the subagent on screen has not read yet.
     pub(super) fn agent_messages(&self) -> impl Iterator<Item = &str> {
         let view = self.agent_view().into_iter();
-        view.flat_map(|view| view.messages.iter().map(|message| message.shown.as_str()))
+        view.flat_map(|view| view.messages.iter().map(|message| message.label.as_str()))
     }
 
     /// Runs `f` on the conversation on screen.
@@ -308,7 +307,7 @@ impl App {
             since: now,
             entered: false,
             messages: desk.messages,
-            told: Vec::new(),
+            early: Vec::new(),
             model: None,
             stepped_in: false,
         }));
@@ -404,7 +403,7 @@ impl App {
             request_id,
             id: None,
             text: text.clone(),
-            shown: text.clone(),
+            label: text.clone(),
             draft: draft.clone(),
             uncertain: false,
         });
@@ -435,7 +434,7 @@ impl App {
         let sent = |message: &Message| message.request_id == request_id;
         // It may have read the message before this answer named it.
         let told =
-            |view: &AgentView| id.is_some_and(|id| view.told.iter().any(|told| told.id == id));
+            |view: &AgentView| id.is_some_and(|id| view.early.iter().any(|read| read.id == id));
         let read = self.view.as_deref().is_some_and(told);
         let desks = &mut self.desks.0;
         let shelved = desks
@@ -458,12 +457,12 @@ impl App {
             }
             ActionStatus::Uncertain => {
                 messages[index].uncertain = true;
-                messages[index].shown.insert_str(0, UNCERTAIN);
+                messages[index].label.insert_str(0, UNCERTAIN);
                 let text = messages[index].text.clone();
                 let read = |view: &mut Box<AgentView>| {
-                    let same = |told: &Told| told.live.as_ref() == Some(&text);
-                    let index = view.told.iter().position(same)?;
-                    Some(view.told.remove(index))
+                    let same = |read: &EarlyRead| read.live.as_ref() == Some(&text);
+                    let index = view.early.iter().position(same)?;
+                    Some(view.early.remove(index))
                 };
                 if shelved.is_none() && self.view.as_mut().and_then(read).is_some() {
                     // The log showed it already.
@@ -660,21 +659,20 @@ impl App {
             let messages = &mut view.messages;
             // It may read a message before the answer that names it arrives.
             // Only a message that will never get an id goes by its text.
-            let nameless = |message: &Message| message.uncertain || id.is_none();
             let read = messages
                 .iter()
                 .position(|message| id.is_some() && message.id.as_deref() == id)
                 .or_else(|| {
-                    messages.iter().position(|message| {
-                        live && message.id.is_none() && nameless(message) && message.text == text
-                    })
+                    messages
+                        .iter()
+                        .position(|message| live && message.uncertain && message.text == text)
                 });
             match (read, id) {
                 (Some(index), _) => {
                     messages.remove(index);
                 }
                 (None, Some(id)) if messages.iter().any(|message| message.id.is_none()) => {
-                    view.told.push(Told {
+                    view.early.push(EarlyRead {
                         id: id.to_owned(),
                         live: live.then(|| text.clone()),
                     });

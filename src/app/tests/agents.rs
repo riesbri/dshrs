@@ -816,3 +816,17 @@ fn another_session_takes_the_file_lookup_away() {
     assert!(files.pending.is_none() && files.dismissed.is_none() && !files.completing);
     assert_eq!(files.last_id, asked);
 }
+
+#[test]
+fn a_prompt_without_an_id_settles_only_an_unconfirmed_message() {
+    let mut app = viewing(1, 0);
+    type_text(&mut app, "go on");
+    let (request, ..) = sent(press(&mut app, KeyCode::Enter));
+    let mut read = told("", "go on");
+    read["event"]["data"].as_object_mut().unwrap().remove("id");
+    conversation(&mut app, "child-1", "work/conversation-event", read.clone());
+    assert_eq!(app.waiting().count(), 1);
+    answer(&mut app, request, ActionStatus::Uncertain, None);
+    conversation(&mut app, "child-1", "work/conversation-event", read);
+    assert_eq!(app.waiting().count(), 0);
+}
