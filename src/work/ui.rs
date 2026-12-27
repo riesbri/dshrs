@@ -84,6 +84,8 @@ pub struct WorkUi {
     connected: bool,
     opened_at: Instant,
     layout: Layout,
+    /// The most lines it had to show since it opened.
+    tallest: usize,
     selected: Option<String>,
     /// Keys as last listed, to keep the place of a row that went.
     order: Vec<String>,
@@ -119,6 +121,7 @@ impl WorkUi {
             connected: true,
             opened_at: now,
             layout: Layout::Wide,
+            tallest: 0,
             selected: None,
             order: Vec::new(),
             reanchored: false,

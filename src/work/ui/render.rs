@@ -29,6 +29,8 @@ const TINY_HEIGHT: u16 = 9;
 /// From here on the panel fits beside the roster.
 const WIDE: u16 = 96;
 const MAX_WIDTH: u16 = 160;
+/// Fewer rows than this look cut off.
+const MIN_HEIGHT: u16 = 12;
 /// Width of the dialog shown when there is nothing to list.
 const MESSAGE_WIDTH: u16 = 84;
 
@@ -145,15 +147,33 @@ impl WorkUi {
         let t = theme::get();
         let now_ms = work.ms_at(now);
         let width = area.width.saturating_sub(2).min(MAX_WIDTH);
-        let rect = Rect {
-            x: area.x + (area.width - width) / 2,
-            width,
-            ..area
-        };
-        // The dashboard owns the whole screen: nothing may show beside it.
-        frame.render_widget(Clear, area);
         let rows = self.entries(work);
         let selected = self.entry(work);
+        // The frame's borders and margins, and the row for a notice.
+        let inside = width.saturating_sub(6);
+        let (list, panel) = match self.layout {
+            Layout::Wide => {
+                let list = inside * 11 / 20;
+                (Some(list), Some(inside - list - 3))
+            }
+            _ if self.panel_open => (None, Some(inside)),
+            _ => (Some(inside), None),
+        };
+        let (lines, at) = match list {
+            Some(width) => self.list_lines(&rows, usize::from(width), now_ms),
+            None => (Vec::new(), 0),
+        };
+        let details = match (panel, &selected) {
+            (Some(width), Some(entry)) => self.panel_lines(entry, work, usize::from(width), now_ms),
+            _ => Vec::new(),
+        };
+        // As tall as what it shows. It never shrinks while it is open, so
+        // moving the selection does not move the dialog.
+        self.tallest = self.tallest.max(lines.len()).max(details.len());
+        let height = u16::try_from(self.tallest + 3).unwrap_or(u16::MAX);
+        let rect = crate::dialog::place(area, width, height.max(MIN_HEIGHT));
+        crate::dialog::backdrop(frame);
+        frame.render_widget(Clear, rect);
         let hint = self.hint(selected.as_ref());
         self.frame(frame, rect, &totals(work, &rows), &hint);
         let mut body = body_of(rect);
@@ -166,47 +186,46 @@ impl WorkUi {
         }
         body.y += 1;
         body.height = body.height.saturating_sub(1);
-        let (list, panel) = match self.layout {
-            Layout::Wide => {
-                let width = body.width * 11 / 20;
-                let panel = Rect {
-                    x: body.x + width + 3,
-                    width: body.width - width - 3,
-                    ..body
-                };
-                let rule = Rect {
-                    x: body.x + width + 1,
-                    width: 1,
-                    ..body
-                };
-                let line = vec![Line::styled("│", t.chrome()); usize::from(rule.height)];
-                frame.render_widget(Paragraph::new(line), rule);
-                (Some(Rect { width, ..body }), Some(panel))
-            }
-            _ if self.panel_open => (None, Some(body)),
-            _ => (Some(body), None),
-        };
-        if let Some(area) = list {
-            self.render_list(frame, area, &rows, now_ms);
+        if let (Some(list), Some(_)) = (list, panel) {
+            let rule = Rect {
+                x: body.x + list + 1,
+                width: 1,
+                ..body
+            };
+            let line = vec![Line::styled("│", t.chrome()); usize::from(rule.height)];
+            frame.render_widget(Paragraph::new(line), rule);
         }
+        if let Some(width) = list {
+            self.render_list(frame, Rect { width, ..body }, &rows, lines, at);
+        }
+        let panel = panel.map(|width| Rect {
+            x: body.right() - width,
+            width,
+            ..body
+        });
         self.panel_area = panel.unwrap_or_default();
         if let (Some(area), Some(entry)) = (panel, selected) {
-            let lines = self.panel_lines(&entry, work, usize::from(area.width), now_ms);
-            self.panel_rows = lines.len();
+            self.panel_rows = details.len();
             self.panel_height = usize::from(area.height).max(1);
             let last = self.panel_rows.saturating_sub(self.panel_height);
             // Only output grows at its end; other text is read from the top.
             let tail = matches!(entry.subject, Subject::Job(_)) && self.follow;
             self.panel_top = if tail { last } else { self.panel_top.min(last) };
-            let shown = lines.into_iter().skip(self.panel_top);
+            let shown = details.into_iter().skip(self.panel_top);
             let shown: Vec<Line> = shown.take(self.panel_height).collect();
             frame.render_widget(Paragraph::new(shown), area);
         }
     }
 
-    fn render_list(&mut self, frame: &mut Frame, area: Rect, rows: &[Entry], now_ms: u64) {
+    /// The roster under its headings, each line with the row it is, and which
+    /// line is selected.
+    fn list_lines(
+        &self,
+        rows: &[Entry],
+        width: usize,
+        now_ms: u64,
+    ) -> (Vec<(Option<usize>, Line<'static>)>, usize) {
         let t = theme::get();
-        let width = usize::from(area.width);
         let mut lines: Vec<(Option<usize>, Line)> = Vec::new();
         // What each does starts in one column, unless a name is long.
         let names = rows.iter().map(|entry| {
@@ -235,6 +254,17 @@ impl WorkUi {
             }
             lines.push((Some(index), row(entry, selected, width, names, now_ms)));
         }
+        (lines, at)
+    }
+
+    fn render_list(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        rows: &[Entry],
+        lines: Vec<(Option<usize>, Line)>,
+        at: usize,
+    ) {
         self.list_height = usize::from(area.height).max(1);
         // The first row brings its heading into view.
         let first = if at == 1 { 0 } else { at };
