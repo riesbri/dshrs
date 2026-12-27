@@ -671,3 +671,37 @@ fn a_working_subagents_dot_pulses_and_a_waiting_ones_does_not() {
         assert_eq!(dot(&mut app, 22, 100).0, "○", "main rests");
     });
 }
+
+#[test]
+fn another_prompt_with_the_same_text_read_live_is_not_the_message_on_its_way() {
+    let mut app = viewing(1, 0);
+    type_text(&mut app, "go on");
+    let (request, ..) = sent(press(&mut app, KeyCode::Enter));
+    let read = |app: &mut App, id: &str| {
+        conversation(app, "child-1", "work/conversation-event", told(id, "go on"));
+    };
+    read(&mut app, "other");
+    assert_eq!(app.waiting().count(), 1);
+    answer(&mut app, request, ActionStatus::Requested, Some("m1"));
+    read(&mut app, "m1");
+    assert_eq!(app.waiting().count(), 0);
+}
+
+#[test]
+fn an_unconfirmed_message_goes_once_the_log_shows_it() {
+    // Read after the answer was given up on, or before.
+    for read_first in [false, true] {
+        let mut app = viewing(1, 0);
+        type_text(&mut app, "maybe");
+        let (request, ..) = sent(press(&mut app, KeyCode::Enter));
+        for step in [read_first, !read_first] {
+            if step {
+                let event = told("m1", "maybe");
+                conversation(&mut app, "child-1", "work/conversation-event", event);
+            } else {
+                answer(&mut app, request, ActionStatus::Uncertain, None);
+            }
+        }
+        assert_eq!(app.waiting().count(), 0, "read first: {read_first}");
+    }
+}
