@@ -6,7 +6,7 @@
 //! selection, find and editing work on whichever conversation is on screen.
 
 use super::{
-    App, Browsing, Committing, Effect, FileLookup, LiveLayout, SteerPresentation, Tone, WordClick,
+    App, Browsing, Committing, Effect, LiveLayout, SteerPresentation, Tone, WordClick,
     submission::prompt_text,
 };
 use crate::{
@@ -347,12 +347,7 @@ impl App {
         self.cancel_selection();
         self.leave_pasting();
         self.voice_cancel();
-        // An answer still to come belongs to the other prompt. Ids go on, so
-        // it matches no later lookup.
-        self.files = FileLookup {
-            last_id: self.files.last_id,
-            ..FileLookup::default()
-        };
+        self.files.cancel();
         self.clear_armed = None;
     }
 

@@ -157,6 +157,17 @@ struct FileLookup {
     warned: bool,
 }
 
+impl FileLookup {
+    /// The prompt it was for is gone. Ids go on, so an answer still to come
+    /// matches no later lookup.
+    fn cancel(&mut self) {
+        *self = Self {
+            last_id: self.last_id,
+            ..Self::default()
+        };
+    }
+}
+
 /// What the command line asked for, carried out once a session is ready.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {

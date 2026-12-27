@@ -951,10 +951,7 @@ impl App {
         self.history_edits.clear();
         self.prompted = false;
         self.skills = SkillMenu::default();
-        // A later answer for the old session no longer matches a request.
-        self.files.pending = None;
-        self.files.answered = None;
-        self.files.files.clear();
+        self.files.cancel();
         self.recalling = None;
         self.reset_work();
         self.desks.clear();
