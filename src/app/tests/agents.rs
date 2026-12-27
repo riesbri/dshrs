@@ -1056,8 +1056,13 @@ fn a_prompt_without_an_id_settles_only_an_unconfirmed_message() {
     let mut read = told("", "go on");
     read["event"]["data"].as_object_mut().unwrap().remove("id");
     conversation(&mut app, "child-1", "work/conversation-event", read.clone());
-    assert_eq!(app.waiting().count(), 1);
+    assert_eq!(app.waiting().count(), 1, "its answer is still due");
     answer(&mut app, request, ActionStatus::Uncertain, None);
+    assert_eq!(app.waiting().count(), 0, "the log showed it already");
+    type_text(&mut app, "go on");
+    let (request, ..) = sent(press(&mut app, KeyCode::Enter));
+    answer(&mut app, request, ActionStatus::Uncertain, None);
+    assert_eq!(app.waiting().count(), 1);
     conversation(&mut app, "child-1", "work/conversation-event", read);
     assert_eq!(app.waiting().count(), 0);
 }
@@ -1127,4 +1132,30 @@ fn a_refused_stop_leaves_another_that_was_accepted_alone() {
     let rows = screen_rows(&mut app, 100, 24).concat();
     assert!(rows.contains("agent 1  Stopping"), "{rows}");
     assert!(!rows.contains("agent 2  Stopping"), "{rows}");
+}
+
+#[test]
+fn x_removes_a_finished_workflow_agent_above_the_open_conversation() {
+    let mut listed = Listed::new(json!({
+        "others": [below("helper", "reader", 2)],
+        "workflows": [{"id": "w", "label": "audit", "startedAt": 3, "state": "running",
+            "membersStarted": 1, "membersActive": 0, "membersExecuting": 0,
+            "members": [{"seq": 1, "label": "reader", "childId": "reader",
+                "outcome": "completed"}]}]}));
+    let rows = listed.rows(Some("helper"), 0);
+    assert!(rows[2].contains("✓ reader") && rows[3].contains("● helper"));
+    listed.list.focus();
+    listed.list.step(false);
+    let (key, _, stop) = listed.list.selected_stop().unwrap();
+    assert_eq!(
+        (key, stop),
+        ("member:w:1", &Ok(crate::work::list::Stop::Dismiss))
+    );
+    listed.list.dismiss("member:w:1");
+    let rows = listed.rows(Some("helper"), 0);
+    assert_eq!(rows.len(), 3, "{rows:#?}");
+    assert!(rows[1].contains("audit") && !rows[1].contains("(+"));
+    assert!(rows[2].contains("● helper"), "it goes on after it");
+    // Opened again, it is listed.
+    assert!(listed.rows(Some("reader"), 0).concat().contains("✓ reader"));
 }

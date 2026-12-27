@@ -156,7 +156,7 @@ struct Message {
 
 /// A prompt it read before Harness's answer said which message that was.
 struct EarlyRead {
-    id: String,
+    id: Option<String>,
     /// Its text, if it was read while it was watched.
     live: Option<String>,
 }
@@ -433,8 +433,9 @@ impl App {
     ) -> bool {
         let sent = |message: &Message| message.request_id == request_id;
         // It may have read the message before this answer named it.
-        let told =
-            |view: &AgentView| id.is_some_and(|id| view.early.iter().any(|read| read.id == id));
+        let told = |view: &AgentView| {
+            id.is_some() && view.early.iter().any(|read| read.id.as_deref() == id)
+        };
         let read = self.view.as_deref().is_some_and(told);
         let desks = &mut self.desks.0;
         let shelved = desks
@@ -662,17 +663,13 @@ impl App {
                         .iter()
                         .position(|message| live && message.uncertain && message.text == text)
                 });
-            match (read, id) {
-                (Some(index), _) => {
-                    messages.remove(index);
-                }
-                (None, Some(id)) if messages.iter().any(|message| message.id.is_none()) => {
-                    view.early.push(EarlyRead {
-                        id: id.to_owned(),
-                        live: live.then(|| text.clone()),
-                    });
-                }
-                _ => {}
+            if let Some(index) = read {
+                messages.remove(index);
+            } else if messages.iter().any(|message| message.id.is_none()) {
+                view.early.push(EarlyRead {
+                    id: id.map(str::to_owned),
+                    live: live.then(|| text.clone()),
+                });
             }
         }
         if !text.trim().is_empty() {

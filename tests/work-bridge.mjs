@@ -721,7 +721,8 @@ test('a nested subagent runs until its run ends, not while it is loaded', { time
   // Harness lists a session as running for as long as it is in memory.
   const child = { session: { id: 'child', seq: 0 }, status: 'running', ctx: fakeContext() }
   const deep = { session: { id: 'deep', seq: 0 }, status: 'running', ctx: fakeContext() }
-  const entry = (id, parentId, depth) => ({ kind: 'child', id, parentId, depth, mode: 'continuable', label: id, activity: 'running' })
+  const entry = (id, parentId, depth) => ({ kind: 'child', id, parentId, depth, mode: 'continuable', label: id, activity })
+  let activity = 'running'
   const ctx = fakeContext({
     agents: new Map([['s', { session: { id: 's' } }], ['child', child], ['deep', deep]]),
     services: { subagents: {
@@ -735,17 +736,16 @@ test('a nested subagent runs until its run ends, not while it is loaded', { time
   await bridge.settle()
   const nested = { runId: 'r2', provider: 'spawn', parentSessionId: 'child', id: 'deep', local: true }
   ctx.emit('subagent/start', nested)
-  const state = async () => {
+  const read = async () => {
     await bridge.settle()
     const { others } = (await bridge.call('work/snapshot', { sessionId: 's' })).result
-    const { running, busy } = others.find(other => other.id === 'deep')
+    return others.find(other => other.id === 'deep')
+  }
+  const state = async () => {
+    const { running, busy } = await read()
     return [running, busy]
   }
-  const word = async () => {
-    await bridge.settle()
-    const { others } = (await bridge.call('work/snapshot', { sessionId: 's' })).result
-    return others.find(other => other.id === 'deep').activity?.word
-  }
+  const word = async () => (await read()).activity?.word
   assert.deepEqual(await state(), [true, true])
   const listed = (await bridge.call('work/snapshot', { sessionId: 's' })).result
   assert.ok(Math.abs(listed.now - listed.others.find(other => other.id === 'deep').startedAt) < 5000)
@@ -757,6 +757,9 @@ test('a nested subagent runs until its run ends, not while it is loaded', { time
   assert.deepEqual(await state(), [true, undefined], 'its run is open: it waits')
   ctx.emit('subagent/end', { ...nested, stopReason: 'completed' })
   assert.deepEqual(await state(), [false, undefined], 'still loaded, but it has ended')
+  activity = 'stored'
+  ctx.emit('subagent/start', { ...nested, runId: 'r3' })
+  assert.deepEqual(await state(), [true, undefined], 'its run is open, whatever the list says')
 })
 
 test('a workflow lists every finished agent once it is asked for', { timeout: 5000 }, async t => {

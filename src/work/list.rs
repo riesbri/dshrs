@@ -142,13 +142,10 @@ impl AgentList {
             return;
         };
         self.dismissed.retain(|run| {
-            let mut others = snapshot.others.iter();
-            others.any(|other| {
-                other
-                    .ended
-                    .as_ref()
-                    .is_some_and(|ended| ended.run_id == *run)
-            })
+            let mut ended = snapshot.others.iter().filter_map(|of| of.ended.as_ref());
+            let mut workflows = snapshot.workflows.iter();
+            ended.any(|ended| ended.run_id == *run)
+                || workflows.any(|flow| flow.members.iter().any(|of| of.key(&flow.id) == *run))
         });
         let mut rows = rows(
             snapshot,

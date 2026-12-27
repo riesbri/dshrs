@@ -2167,11 +2167,12 @@ class WorkTracker {
             .find(run => [...run.members.values()].some(member => member.childId === other.id))
           const outcome = this.outcomes.get(other.id)
           const nested = [...this.nested.values()].find(nested => nested.id === other.id)
-          // Harness lists one as running while it is loaded, also after its run.
+          // Harness lists one as running while it is loaded, also after its run;
+          // the list may also be older than the run.
           const works = outcome === undefined && this.liveChild(other.id)?.status === 'running'
           return {
             ...other,
-            running: other.running && (works || nested !== undefined),
+            running: nested !== undefined || (other.running && works),
             ...works ? { busy: true } : {},
             ...activityOf(this.observers.get(nested?.runId)?.reading()),
             ...nested === undefined ? {} : { startedAt: nested.startedAt },

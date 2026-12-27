@@ -4,7 +4,9 @@
 use super::{ENDED, MAIN, Open, Stop};
 use crate::work::conversation::Target;
 use crate::work::flat;
-use crate::work::model::{OtherSubagent, Outcome, WorkKey, WorkSnapshot};
+use crate::work::model::{
+    OtherSubagent, Outcome, WorkKey, WorkSnapshot, WorkflowItem, WorkflowMember,
+};
 use crate::work::tree::{Agent, Mark, Node, holds, tree};
 use std::collections::HashSet;
 
@@ -18,7 +20,8 @@ pub(super) struct Row {
     pub(super) name: String,
     /// When it started, and when it ended if it did.
     pub(super) time: Option<(u64, Option<u64>)>,
-    /// The run that ended.
+    /// What the user removes with the row: the run that ended, or the agent of a
+    /// workflow.
     pub(super) run: Option<String>,
     /// When the row goes by itself.
     pub(super) until: Option<u64>,
@@ -63,7 +66,7 @@ pub(super) struct Choice<'a> {
     pub(super) viewed: Option<&'a Target>,
     /// Workflows whose agents are listed.
     pub(super) expanded: &'a HashSet<String>,
-    /// Runs that ended and whose rows the user removed.
+    /// Those that ended and whose rows the user removed, by `Row::run`.
     pub(super) dismissed: &'a HashSet<String>,
     pub(super) now_ms: u64,
 }
@@ -158,6 +161,10 @@ impl List<'_> {
             let (listed, counted) = match node.agent {
                 // The workflow counts its own agents, not what they started.
                 Agent::Member(flow, member, _) => {
+                    if self.removed(flow, member) {
+                        self.tops(&node.below);
+                        continue;
+                    }
                     let expanded = self.choice.expanded.contains(&flow.id);
                     let listed = expanded && member.outcome.is_none();
                     (listed || self.leads(node.agent, &node.below), false)
@@ -196,6 +203,14 @@ impl List<'_> {
     /// Whether the conversation on screen is this one's or of one below it.
     fn leads(&self, agent: Agent, below: &[Node]) -> bool {
         (self.choice.viewed).is_some_and(|viewed| holds(agent, below, &viewed.child_id))
+    }
+
+    /// Whether the user removed this agent of a workflow. Opened again, it is
+    /// back.
+    fn removed(&self, flow: &WorkflowItem, member: &WorkflowMember) -> bool {
+        member.outcome.is_some()
+            && self.choice.dismissed.contains(&member.key(&flow.id))
+            && !self.on_screen(&member.child_id)
     }
 
     /// Whether it runs, ended a moment ago or is on screen.
@@ -259,16 +274,14 @@ impl List<'_> {
                 let run = (member.subagent.as_ref()).map(|item| self.row(Agent::Run(item)));
                 Row {
                     time: run.as_ref().and_then(|run| run.time),
+                    run: member.outcome.map(|_| member.key(&flow.id)),
                     open: match &member.subagent {
                         Some(item) if !item.local => Open::External,
                         _ => Open::Agent(Target::member(member)),
                     },
                     stop: match run {
                         Some(run) => run.stop,
-                        // Only being on screen keeps it listed.
-                        None if member.outcome.is_some() && self.on_screen(&member.child_id) => {
-                            Ok(Stop::Dismiss)
-                        }
+                        None if member.outcome.is_some() => Ok(Stop::Dismiss),
                         None => Err(ENDED),
                     },
                     ..row(member.key(&flow.id))
