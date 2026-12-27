@@ -1135,6 +1135,7 @@ class WorkTracker {
     this.disposed = false
     this.revision = 0
     this.epochs = new Map()
+    this.nested = new Map()
     this.discovered = new Map()
     this.runs = new Map()
     /** Workflows that ended here, newest first. */
@@ -1345,9 +1346,13 @@ class WorkTracker {
   }
 
   handleStart(info) {
-    if (info === undefined || String(info.parentSessionId) !== this.sessionId) return
+    if (info === undefined) return
     const runId = String(info.runId ?? '')
     if (runId === '') return
+    if (String(info.parentSessionId) !== this.sessionId) {
+      this.handleNestedStart(runId, info)
+      return
+    }
     const previous = this.epochs.get(runId)
     if (previous !== undefined) this.detachObserver(runId)
     const epoch = {
@@ -1370,18 +1375,37 @@ class WorkTracker {
     this.noteChange({ roster: true, activity: this.observers.has(runId) })
   }
 
+  /**
+   * A run that another subagent of this session started. Only its outcome is
+   * kept: discovery lists it, and its own parent is the one that controls it.
+   */
+  handleNestedStart(runId, info) {
+    if (!this.isDescendant(String(info.parentSessionId))) return
+    const id = String(info.id ?? '')
+    this.nested.set(runId, { runId, id, startedAt: Date.now(), task: this.outcomes.get(id)?.task })
+    this.outcomes.delete(id)
+    this.refreshDiscovery()
+  }
+
+  isDescendant(id) {
+    const has = epochs => [...epochs.values()].some(epoch => epoch.id === id)
+    return has(this.epochs) || has(this.nested) || this.outcomes.has(id)
+      || this.others.some(other => other.id === id)
+  }
+
   /** Keeps what a subagent was told first: Harness unloads it when it ends. */
   noteTask(session, event) {
     if (event?.type !== 'user/message') return
-    const epoch = this.firstEpochForChild(String(session?.id))
+    const id = String(session?.id)
+    const epoch = this.firstEpochForChild(id) ?? [...this.nested.values()].find(nested => nested.id === id)
     if (epoch !== undefined) epoch.task ??= taskOf({ session })
   }
 
   handleEnd(info) {
     if (info === undefined) return
-    if (info.parentSessionId !== undefined && String(info.parentSessionId) !== this.sessionId) return
     const runId = String(info.runId ?? '')
-    const epoch = this.epochs.get(runId)
+    const own = info.parentSessionId === undefined || String(info.parentSessionId) === this.sessionId
+    const epoch = (own ? this.epochs : this.nested).get(runId)
     if (epoch === undefined) return
     const { task } = epoch
     const result = textBlocks(info.lastAssistantMessage).trim()
@@ -1396,7 +1420,7 @@ class WorkTracker {
     })
     if (this.outcomes.size > WORK_OTHER_SUBAGENTS) this.outcomes.delete(this.outcomes.keys().next().value)
     this.detachObserver(runId)
-    this.epochs.delete(runId)
+    ;(own ? this.epochs : this.nested).delete(runId)
     // Drop any discovery facts for an id that no longer has an open epoch.
     if (this.service('subagents') !== undefined) this.refreshDiscovery()
     this.invalidateRoster()
@@ -1429,6 +1453,7 @@ class WorkTracker {
     this.abortListing()
     this.others = []
     this.epochs.clear()
+    this.nested.clear()
     this.runs.clear()
     this.endedRuns = []
     this.outcomes.clear()
@@ -2060,10 +2085,10 @@ class WorkTracker {
   }
 
   /** A workflow with its agents; `detail` adds what each of them costs to read. */
-  workflowDetail(run, detail, cost = detail) {
+  workflowDetail(run, detail, cost = detail, whole = detail) {
     const all = [...run.members.values()].sort((left, right) => left.seq - right.seq)
     const settled = all.filter(member => member.outcome !== undefined).slice(-WORK_SETTLED_MEMBERS)
-    const members = (detail ? all : all.filter(member => member.outcome === undefined || settled.includes(member)))
+    const members = (whole ? all : all.filter(member => member.outcome === undefined || settled.includes(member)))
       .map(member => {
         const child = member.outcome === undefined ? this.firstEpochForChild(member.childId) : undefined
         return {
@@ -2097,8 +2122,11 @@ class WorkTracker {
     }
   }
 
-  /** `costs` adds each running subagent's tokens, which Harness has to fold. */
-  snapshot(since, costs = false) {
+  /**
+   * `costs` adds each running subagent's tokens, which Harness has to fold;
+   * the workflows in `whole` come with every agent that finished.
+   */
+  snapshot(since, costs = false, whole = []) {
     const base = {
       sessionId: this.sessionId,
       revision: this.revision,
@@ -2110,10 +2138,10 @@ class WorkTracker {
     return {
       ...base,
       ...this.slots(),
-      workflows: [...this.runs.values()].map(run => this.workflowDetail(run, false, costs)),
+      workflows: [...this.runs.values()].map(run => this.workflowDetail(run, false, costs, whole.includes(run.runId))),
       subagents: this.looseEpochs().map(epoch => this.subagentItem(epoch, false, costs)),
       jobs: this.activeJobViews().map(view => this.jobRoster(view)),
-      ...this.endedRuns.length === 0 ? {} : { endedWorkflows: this.endedRuns.map(run => this.workflowDetail(run, false)) },
+      ...this.endedRuns.length === 0 ? {} : { endedWorkflows: this.endedRuns.map(run => this.workflowDetail(run, false, false, whole.includes(run.runId))) },
       ...finishedJobs.length === 0 ? {} : { finishedJobs: finishedJobs.map(view => this.jobRoster(view)) },
       ...this.schedules.length === 0 ? {} : { schedules: this.schedules },
       ...this.others.length === 0 ? {} : {
@@ -2343,6 +2371,7 @@ class WorkTracker {
         events: [],
         truncated: log.truncated,
         inherited: log.inherited,
+        ...log.route === undefined ? {} : { route: log.route },
         running: last?.type === 'turn/start',
         ...step === undefined ? {} : { unfinished: { reasoning: part('reasoning'), text: part('text') } },
       }
@@ -2382,14 +2411,15 @@ class WorkTracker {
     const session = this.liveChild(childId)?.session
     if (session !== undefined) {
       const { from, ...facts } = bounds(session.seq, session.inheritedEventCount ?? 0)
-      return { ...facts, events: await session.readEvents(from, session.seq) }
+      return { ...facts, route: routeOf(this.liveChild(childId)), events: await session.readEvents(from, session.seq) }
     }
     const query = this.service('sessionQuery')
     if (typeof query?.observeSession !== 'function') throw new Error('Harness cannot read finished subagents in this profile')
     const observation = await query.observeSession(childId, { projectionMode: 'none', signal })
     try {
       const { from, ...facts } = bounds(observation.events.length, observation.inheritedEventCount ?? 0)
-      return { ...facts, events: observation.events.slice(from) }
+      const header = observation.events.findLast(event => event.type === 'request/header')
+      return { ...facts, route: routeOf({ options: header?.data.header?.config }), events: observation.events.slice(from) }
     } finally {
       observation[Symbol.dispose]?.()
     }
@@ -4934,7 +4964,11 @@ export function apply(ctx, config) {
       case 'work/snapshot': {
         const work = watchedWork(params)
         if (params.since !== undefined) requireInteger('since', params.since, 0)
-        return work.snapshot(params.since, params.costs === true)
+        const whole = params.wholeWorkflows ?? []
+        if (!Array.isArray(whole) || whole.some(id => typeof id !== 'string')) {
+          throw new Error('wholeWorkflows must be a list of workflow ids')
+        }
+        return work.snapshot(params.since, params.costs === true, whole)
       }
       case 'work/detail': {
         const work = watchedWork(params)

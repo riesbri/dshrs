@@ -689,6 +689,51 @@ test('a finished subagent keeps its outcome, task and reply until it runs again'
   assert.deepEqual([again.outcome, again.task], ['failed', 'Find every caller'])
 })
 
+test('a subagent started by another subagent keeps its outcome too', { timeout: 5000 }, async t => {
+  const ctx = fakeContext({
+    agents: new Map([['s', { session: { id: 's' } }]]),
+    services: { subagents: {
+      listDescendants: async () => [
+        { kind: 'child', id: 'child', parentId: 's', depth: 1, mode: 'continuable', label: 'scout', activity: 'running' },
+        { kind: 'child', id: 'deep', parentId: 'child', depth: 2, mode: 'continuable', label: 'digger', activity: 'inactive' },
+      ],
+    } },
+  })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  ctx.emit('subagent/start', { runId: 'r1', provider: 'spawn', parentSessionId: 's', id: 'child', local: true })
+  const nested = { runId: 'r2', provider: 'spawn', parentSessionId: 'child', id: 'deep', local: true }
+  const stranger = { runId: 'r3', provider: 'spawn', parentSessionId: 'elsewhere', id: 'other', local: true }
+  for (const info of [nested, stranger]) ctx.emit('subagent/start', info)
+  const task = { type: 'user/message', seq: 0, data: { source: { kind: 'agent-message' }, content: 'Dig here' } }
+  ctx.emit('session/event', { id: 'deep', seq: 1, inheritedEventCount: 0, eventAt: () => task }, task)
+  const said = [{ type: 'text', text: 'Found it.' }]
+  for (const info of [nested, stranger]) ctx.emit('subagent/end', { ...info, stopReason: 'completed', lastAssistantMessage: said })
+  await bridge.settle()
+  const { others, subagents } = (await bridge.call('work/snapshot', { sessionId: 's' })).result
+  assert.deepEqual(subagents.map(item => item.id), ['child'], 'the nested one is not a run of this session')
+  const [deep, ...rest] = others.filter(other => other.id !== 'child')
+  assert.deepEqual(rest, [])
+  assert.deepEqual([deep.id, deep.outcome, deep.task, deep.result], ['deep', 'completed', 'Dig here', 'Found it.'])
+})
+
+test('a workflow lists every finished agent once it is asked for', { timeout: 5000 }, async t => {
+  const session = { id: 's' }
+  const ctx = fakeContext({ agents: new Map([['s', { session }]]) })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  const emit = (type, data) => ctx.emit('session/event', session, { type, data: { runId: 'w', ...data } })
+  emit('tool-workflow/run-start', { name: 'Audit' })
+  for (let seq = 1; seq <= 60; seq += 1) {
+    emit('tool-workflow/agent-start', { seq, label: `a${seq}`, childId: `c${seq}` })
+    emit('tool-workflow/agent-end', { seq, outcome: 'completed' })
+  }
+  const listed = async params => (await bridge.call('work/snapshot', { sessionId: 's', ...params })).result.workflows[0].members.length
+  assert.equal(await listed({}), 50)
+  assert.equal(await listed({ wholeWorkflows: ['w'] }), 60)
+  assert.match((await bridge.call('work/snapshot', { sessionId: 's', wholeWorkflows: 'w' })).error.message, /list of workflow ids/)
+})
+
 test('jobs are active-only, progress updates while active, and stop revalidates', { timeout: 5000 }, async t => {
   const root = { id: 's' }
   const agents = new Map([['s', { session: root }]])
