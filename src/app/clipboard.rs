@@ -9,7 +9,7 @@ use crate::{
     modal::Modal,
 };
 use crossterm::event::{KeyEvent, KeyEventKind};
-use std::ops::Range;
+use std::{ops::Range, time::Instant};
 
 /// Ctrl-V, while the system clipboard is read.
 pub(super) struct Pasting {
@@ -191,12 +191,14 @@ impl App {
             let image = load(self);
             self.attached(image);
         }
+        self.refresh_sessions_prefetch(Instant::now());
     }
 
     /// The clipboard had text. Text typed since stays: it goes in at the caret.
     /// With a dialog or question open it goes nowhere, least of all in there.
     pub fn clipboard_text(&mut self, text: &str) {
         self.on_page(|app| app.paste_clipboard(text));
+        self.refresh_sessions_prefetch(Instant::now());
     }
 
     fn paste_clipboard(&mut self, text: &str) {
@@ -239,6 +241,7 @@ impl App {
         if self.take_pasting().is_some() {
             self.notify(safe_text(reason), Tone::Warning);
         }
+        self.refresh_sessions_prefetch(Instant::now());
     }
 
     /// The prompt now belongs to another conversation: a paste still being read was

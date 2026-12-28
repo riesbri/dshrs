@@ -313,8 +313,14 @@ pub enum Update {
         request_id: u64,
         result: Result<Box<SessionInfo>, String>,
     },
-    /// Persisted sessions, newest first, for `/sessions`.
-    Sessions(Catalog<SessionCatalog>),
+    /// A complete persisted-session listing, newest first, or its failure,
+    /// for `/sessions`.
+    Sessions(Result<SessionCatalog, String>),
+    /// Exact titles for rows the sessions picker asked to hydrate lazily.
+    SessionTitles {
+        request_id: u64,
+        result: Result<Vec<SessionTitle>, String>,
+    },
     /// Skills the user may invoke with `/name`.
     Skills(Vec<(String, String)>),
     /// The reasoning effort recorded with the latest model selection.
@@ -685,6 +691,11 @@ pub struct SessionEntry {
     pub live: bool,
     pub delegated: bool,
     pub title_unavailable: bool,
+    /// Whether this row's title state is settled: a title or hint was present,
+    /// or an exact lookup has completed. `false` means the picker may request
+    /// the exact title lazily, even while it shows a cached one; it is local
+    /// presentation state, not wire input.
+    pub title_loaded: bool,
     pub resume_id: Option<String>,
 }
 
@@ -702,6 +713,14 @@ pub struct SessionCatalog {
     pub entries: Vec<SessionEntry>,
     pub root_total: usize,
     pub delegated_total: usize,
+}
+
+/// One exact title lookup answer for a requested session row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionTitle {
+    pub id: String,
+    pub title: Option<String>,
+    pub unavailable: bool,
 }
 
 impl SessionCatalog {
@@ -864,6 +883,11 @@ pub enum Control {
     SessionInfo {
         request_id: u64,
         include_model: bool,
+    },
+    /// Exact titles for unloaded rows the sessions picker is showing.
+    SessionTitles {
+        request_id: u64,
+        ids: Vec<String>,
     },
     Permissions {
         request_id: u64,

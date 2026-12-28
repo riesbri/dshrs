@@ -36,7 +36,11 @@ impl WordClick {
 impl App {
     /// Handles one mouse report. `None` when nothing on screen can change.
     pub fn mouse_event(&mut self, mouse: MouseEvent, at: Instant) -> Option<Option<Effect>> {
-        self.on_page(|app| app.page_mouse_event(mouse, at))
+        let result = self.on_page(|app| app.page_mouse_event(mouse, at));
+        if !matches!(mouse.kind, MouseEventKind::Moved) {
+            self.refresh_sessions_prefetch(at);
+        }
+        result
     }
 
     fn page_mouse_event(&mut self, mouse: MouseEvent, at: Instant) -> Option<Option<Effect>> {

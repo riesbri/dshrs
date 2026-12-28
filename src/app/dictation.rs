@@ -40,6 +40,7 @@ impl App {
         if action != voice::Action::None {
             // Dictation writes in the prompt, like typing.
             self.agent_list.unfocus();
+            self.refresh_sessions_prefetch(now);
         }
         action
     }
@@ -163,6 +164,7 @@ impl App {
             VoiceEvent::Stopped => self.voice_cancel(),
             _ => return false,
         }
+        self.refresh_sessions_prefetch(Instant::now());
         true
     }
 }

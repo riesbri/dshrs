@@ -29,3 +29,5 @@ Decisions that are durable, not obvious and expensive to reverse. Numbers are no
 - 0030 [Subagents as a tree, and who wrote a message](0030-subagent-tree-and-senders.md)
 - 0031 [When a listed subagent pulses, and when it goes](0031-when-a-subagent-pulses-and-goes.md)
 - 0032 [One tree of subagents for the list and `/work`](0032-one-tree-of-subagents.md)
+- 0033 [Session titles hydrate lazily for what the picker shows](0033-lazy-session-titles.md)
+- 0034 [The session list prefetches after idle](0034-session-list-prefetch.md)

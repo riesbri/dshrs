@@ -795,3 +795,51 @@ fn stacked_rows_keep_badges_and_use_wider_titles() {
         "{rows:#?}"
     );
 }
+
+#[test]
+fn rendered_values_track_only_rows_drawn_on_screen() {
+    let mut picker = Picker::new("Sessions", "", "")
+        .with_items((0..20).map(|index| item(&format!("s{index:02}"))).collect())
+        .stacked()
+        .max_width(120);
+    render(&picker, 80, 16);
+    let first = picker.rendered_values();
+    assert!(!first.is_empty() && first.len() < 20, "{first:?}");
+    assert!(first.starts_with(&["s00".to_owned()]), "{first:?}");
+
+    picker.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    render(&picker, 80, 16);
+    let scrolled = picker.rendered_values();
+    assert!(scrolled.contains(&"s08".to_owned()), "{scrolled:?}");
+    assert!(!scrolled.contains(&"s00".to_owned()), "{scrolled:?}");
+
+    for ch in "s1".chars() {
+        picker.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    render(&picker, 80, 16);
+    let filtered = picker.rendered_values();
+    assert!(!filtered.is_empty(), "{filtered:?}");
+    assert!(
+        filtered.iter().all(|value| value.starts_with("s1")),
+        "{filtered:?}"
+    );
+
+    picker.set_items(vec![item("only")]);
+    assert!(
+        picker.rendered_values().is_empty(),
+        "refresh clears the drawn range"
+    );
+    render(&picker, 80, 16);
+    picker.set_page_items(vec![item("page-two")]);
+    assert!(
+        picker.rendered_values().is_empty(),
+        "page change clears the drawn range"
+    );
+
+    let plain = Picker::new("Models", "", "")
+        .with_items((0..20).map(|index| item(&format!("s{index:02}"))).collect());
+    render(&plain, 80, 10);
+    let rendered = plain.rendered_values();
+    assert!(!rendered.is_empty() && rendered.len() < 20, "{rendered:?}");
+    assert_eq!(rendered[0], "s00");
+}

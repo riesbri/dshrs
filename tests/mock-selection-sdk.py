@@ -56,7 +56,7 @@ assert patch.name == "bridge.yml" and sys.argv[-2] == "--patch", sys.argv[1:]
 bridge = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 bridge.settimeout(10)
 bridge.connect(str(patch.with_name("bridge.sock")))
-send_bridge({"method": "bridge/ready", "params": {"version": 4}})
+send_bridge({"method": "bridge/ready", "params": {"version": 5}})
 with bridge.makefile("rb") as messages:
     watch = json.loads(messages.readline())
 assert watch["method"] == "work/watch", watch

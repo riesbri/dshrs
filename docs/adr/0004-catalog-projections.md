@@ -1,6 +1,6 @@
 # 0004: Model and session pickers are transient projections
 
-**Status:** Accepted.
+**Status:** Accepted. [ADR 0033](0033-lazy-session-titles.md) replaces the title-batching rule with lazy visible-row title hydration.
 
 ## Context
 

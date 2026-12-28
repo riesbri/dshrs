@@ -8,39 +8,48 @@ import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { apply } from '../src/bridge/dshrs-bridge.mjs'
 
-test('catalogs stream usable rows before slow providers and session titles settle', { timeout: 5000 }, async () => {
+test('catalogs stream providers while session rows list without waiting for titles', { timeout: 5000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-catalog-'))
   const socket = join(dir, 'bridge.sock')
   const server = createServer()
   server.listen(socket)
   await once(server, 'listening')
   const connected = once(server, 'connection')
-  let refuseSlow, finishTitles
+  let refuseSlow
   const slow = new Promise((_, reject) => { refuseSlow = reject })
-  const titles = new Promise(resolve => { finishTitles = resolve })
-  let largeCorpus = false
+  const titleReads = []
+  const disposed = []
   const services = {
     llm: {
       listProviders: () => [{ id: 'slow' }, { id: 'fast' }],
       listModels: id => id === 'slow' ? slow : [{ id: 'instant' }],
     },
     sessionQuery: {
-      listSessions: async () => largeCorpus ? Array.from({ length: 21 }, (_, i) => ({
-        header: { id: String(i), createdAt: 21 - i }, persisted: true,
-      })) : [
+      listSessions: async () => [
         { header: { id: 'older', createdAt: 1 }, persisted: true },
         { header: { id: 'newer', createdAt: 2 }, live: true },
         { header: { id: 'child', origin: 'subagent', parentSession: 'newer', createdAt: 3 }, persisted: true },
+        { header: { id: 'empty', createdAt: 4 }, persisted: true },
       ],
-      readTitleSnapshots: ids => {
-        if (largeCorpus) {
-          if (ids.length === 1) throw new DOMException('deadline elapsed', 'TimeoutError')
-          assert.equal(ids.length, 20)
-          return [{ status: 'fulfilled', sessionId: '0', value: { title: { title: 'Recent title' } } }]
+      readTitleSnapshots: async () => assert.fail('sessions/titles must not list the corpus'),
+      async observeSession(id, options) {
+        assert.equal(options.projectionMode, 'none')
+        assert.ok(options.signal instanceof AbortSignal)
+        titleReads.push(id)
+        if (id === 'newer') throw new Error('session is unreadable')
+        return {
+          source: id === 'older' ? 'prepared' : 'live',
+          data: { sessionId: id },
+          [Symbol.dispose]() { disposed.push(id) },
         }
-        // Root titles hydrate before delegated rows.
-        assert.deepEqual(ids, ['newer', 'older', 'child'])
-        return titles
+      },
+    },
+    sessionProjections: {
+      getProjections(data, keys) {
+        assert.deepEqual(keys, ['title'])
+        if (data.sessionId === 'older') return { asOfSeq: 0, values: { title: 'Example' } }
+        if (data.sessionId === 'child') return { asOfSeq: 0, values: { title: 'Child task' } }
+        return { asOfSeq: 0, values: {} }
       },
     },
   }
@@ -49,7 +58,7 @@ test('catalogs stream usable rows before slow providers and session titles settl
   peer.setTimeout(2000, () => peer.destroy())
   const lines = createInterface({ input: peer })[Symbol.asyncIterator]()
   const frame = async () => JSON.parse((await lines.next()).value)
-  const request = (id, method) => peer.write(JSON.stringify({ id, method }) + '\n')
+  const request = (id, method, params) => peer.write(JSON.stringify({ id, method, params }) + '\n')
   try {
     assert.equal((await frame()).method, 'bridge/ready')
     request(1, 'models/list')
@@ -65,32 +74,26 @@ test('catalogs stream usable rows before slow providers and session titles settl
     assert.equal(complete.result.providers[1].models[0].id, 'instant')
 
     request(2, 'sessions/list')
-    const headers = await frame()
-    assert.equal(headers.method, 'sessions/progress')
-    assert.equal(headers.params.id, 2)
-    assert.deepEqual(headers.params.sessions.map(row => row.id), ['child', 'newer', 'older'])
-    assert.equal(headers.params.sessions[0].delegated, true)
-    assert.equal(headers.params.sessions[0].resumeId, 'newer')
-    assert.equal(headers.params.rootTotal, 2)
-    assert.equal(headers.params.delegatedTotal, 1)
-    assert.ok(headers.params.sessions.every(row => row.title === undefined))
-    finishTitles([
-      { status: 'rejected', sessionId: 'newer' },
-      { status: 'fulfilled', sessionId: 'older', value: { title: { title: 'Example' } } },
-    ])
-    const hydrated = await frame()
-    assert.equal(hydrated.id, 2)
-    assert.equal(hydrated.result.sessions[0].title, undefined)
-    assert.equal(hydrated.result.sessions[2].title, 'Example')
+    const listed = await frame()
+    assert.equal(listed.id, 2)
+    assert.deepEqual(listed.result.sessions.map(row => row.id), ['empty', 'child', 'newer', 'older'])
+    assert.equal(listed.result.sessions[1].delegated, true)
+    assert.equal(listed.result.sessions[1].resumeId, 'newer')
+    assert.equal(listed.result.rootTotal, 3)
+    assert.equal(listed.result.delegatedTotal, 1)
+    assert.ok(listed.result.sessions.every(row => row.title === undefined))
+    assert.deepEqual(titleReads, [])
 
-    largeCorpus = true
-    request(3, 'sessions/list')
-    assert.equal((await frame()).params.sessions.length, 21)
-    assert.equal((await frame()).params.sessions[0].title, 'Recent title')
-    const afterTimeout = await frame()
-    assert.equal(afterTimeout.result.sessions[0].title, 'Recent title')
-    assert.equal(afterTimeout.result.sessions[20].resumeId, '20')
-    assert.equal(afterTimeout.result.sessions[20].titleUnavailable, true)
+    request(3, 'sessions/titles', { ids: ['newer', 'older', 'empty', 'older'] })
+    const titles = await frame()
+    assert.equal(titles.id, 3)
+    assert.deepEqual(titleReads, ['newer', 'older', 'empty'])
+    assert.deepEqual(disposed, ['older', 'empty'])
+    assert.deepEqual(titles.result.sessions, [
+      { id: 'newer', titleUnavailable: true },
+      { id: 'older', title: 'Example' },
+      { id: 'empty' },
+    ])
   } finally {
     peer.destroy()
     server.close()
@@ -139,10 +142,11 @@ async function openBridge(t, services, agents = new Map()) {
     assert.ok(handler, `bridge listens to ${event}`)
     handler(...args)
   }
+  request.close = () => peer.destroy()
   return request
 }
 
-function sessionListingServices(records, { readTitleSnapshots, title = id => `T-${id}` } = {}) {
+function sessionListingServices(records, { observeSession, title = id => `T-${id}` } = {}) {
   return {
     sessions: { list: () => assert.fail('session listing must use sessionQuery.listSessions') },
     sessionPersistence: { list: () => assert.fail('session listing must not inspect persistence directly') },
@@ -151,9 +155,19 @@ function sessionListingServices(records, { readTitleSnapshots, title = id => `T-
         assert.ok(signal instanceof AbortSignal)
         return records
       },
-      readTitleSnapshots: readTitleSnapshots ?? (async ids => ids.map(id => ({
-        status: 'fulfilled', sessionId: id, value: { title: { title: title(id) } },
-      }))),
+      readTitleSnapshots: async () => assert.fail('session listing must not read exact titles'),
+      observeSession: observeSession ?? (async (id, options) => {
+        assert.equal(options.projectionMode, 'none')
+        assert.ok(options.signal instanceof AbortSignal)
+        return { source: 'prepared', data: { sessionId: id }, [Symbol.dispose]() {} }
+      }),
+    },
+    sessionProjections: {
+      getProjections(data, keys) {
+        assert.deepEqual(keys, ['title'])
+        const value = title(data.sessionId)
+        return { asOfSeq: 0, values: value === undefined ? {} : { title: value } }
+      },
     },
   }
 }
@@ -365,16 +379,232 @@ test('delegated rows keep the 200 newest-opened candidates', { timeout: 5000 }, 
 test('session listing uses sessionQuery corpus without touching persistence', { timeout: 5000 }, async t => {
   const request = await openBridge(t, sessionListingServices(
     [{ header: { id: 'root', createdAt: 1 }, persisted: true }],
-    { readTitleSnapshots: async () => [] },
   ))
   const reply = await request('sessions/list')
   assert.equal(reply.result.sessions[0].id, 'root')
 })
 
+test('sessions/titles validates requests and bounds batch size', { timeout: 5000 }, async t => {
+  const reads = []
+  const request = await openBridge(t, sessionListingServices(
+    [{ header: { id: 'root', createdAt: 1 }, persisted: true }],
+    {
+      observeSession: async (id, options) => {
+        assert.equal(options.projectionMode, 'none')
+        assert.ok(options.signal instanceof AbortSignal)
+        reads.push(id)
+        throw new Error('session is unreadable')
+      },
+    },
+  ))
+  assert.deepEqual((await request('sessions/titles', { ids: [] })).result, { sessions: [] })
+  assert.deepEqual((await request('sessions/titles', { ids: ['root', 'root'] })).result, {
+    sessions: [{ id: 'root', titleUnavailable: true }],
+  })
+  assert.deepEqual(reads, ['root'])
+  assert.match((await request('sessions/titles', { ids: 'root' })).error.message, /ids must be an array/)
+  assert.match((await request('sessions/titles', { ids: [''] })).error.message, /non-empty strings/)
+  assert.match((await request('sessions/titles', { ids: ['root', 1] })).error.message, /non-empty strings/)
+  const tooMany = Array.from({ length: 101 }, (_, index) => `s-${index}`)
+  assert.match((await request('sessions/titles', { ids: tooMany })).error.message, /at most 100/)
+  assert.deepEqual(reads, ['root'])
+})
+
+test('sessions/titles maps a whole read failure to unavailable titles', { timeout: 5000 }, async t => {
+  const request = await openBridge(t, sessionListingServices(
+    [{ header: { id: 'root', createdAt: 1 }, persisted: true }],
+    { observeSession: async () => { throw new DOMException('deadline elapsed', 'TimeoutError') } },
+  ))
+  assert.deepEqual((await request('sessions/titles', { ids: ['a', 'b'] })).result, {
+    sessions: [
+      { id: 'a', titleUnavailable: true },
+      { id: 'b', titleUnavailable: true },
+    ],
+  })
+})
+
+test('sessions/titles reads only title projections and isolates per-id failures', { timeout: 5000 }, async t => {
+  const observed = []
+  const disposed = []
+  const services = sessionListingServices([], {
+    observeSession: async (id, options) => {
+      assert.equal(options.projectionMode, 'none')
+      assert.ok(options.signal instanceof AbortSignal)
+      observed.push(id)
+      if (id === 'rejected') throw new Error('session is unreadable')
+      return {
+        source: id === 'live' ? 'live' : 'prepared',
+        data: { sessionId: id },
+        [Symbol.dispose]() { disposed.push(id) },
+      }
+    },
+  })
+  const projectionReads = []
+  services.sessionProjections.getProjections = (data, keys) => {
+    assert.deepEqual(keys, ['title'])
+    projectionReads.push(data.sessionId)
+    if (data.sessionId === 'throw-projection') throw new Error('corrupt projection')
+    if (data.sessionId === 'error-snapshot') return { values: {}, error: new Error('projection failed') }
+    if (data.sessionId === 'no-title') return { values: { title: null } }
+    if (data.sessionId === 'empty-title') return { values: { title: '' } }
+    return { values: { title: `Title-${data.sessionId}` } }
+  }
+  const request = await openBridge(t, services)
+  const ids = ['z', 'live', 'no-title', 'rejected', 'throw-projection', 'error-snapshot', 'empty-title', 'prepared', 'z']
+  const reply = await request('sessions/titles', { ids })
+  assert.equal(reply.error, undefined)
+  assert.deepEqual(reply.result.sessions, [
+    { id: 'z', title: 'Title-z' },
+    { id: 'live', title: 'Title-live' },
+    { id: 'no-title' },
+    { id: 'rejected', titleUnavailable: true },
+    { id: 'throw-projection', titleUnavailable: true },
+    { id: 'error-snapshot', titleUnavailable: true },
+    { id: 'empty-title' },
+    { id: 'prepared', title: 'Title-prepared' },
+  ])
+  assert.deepEqual([...observed].sort(), [...new Set(ids)].sort())
+  assert.equal(projectionReads.filter(id => id === 'z').length, 1, 'duplicate ids read once')
+  assert.ok(!projectionReads.includes('rejected'), 'failed observation does not project')
+  assert.deepEqual([...disposed].sort(), [...new Set(ids)].filter(id => id !== 'rejected').sort())
+})
+
+test('sessions/titles bounds observation concurrency and disposes every lease', { timeout: 5000 }, async t => {
+  const ids = Array.from({ length: 100 }, (_, index) => `s-${index}`)
+  let active = 0
+  let peak = 0
+  let observed = 0
+  const disposed = new Set()
+  const request = await openBridge(t, sessionListingServices([], {
+    observeSession: async (id, options) => {
+      assert.equal(options.projectionMode, 'none')
+      active += 1
+      peak = Math.max(peak, active)
+      observed += 1
+      await new Promise(resolve => setTimeout(resolve, 2))
+      active -= 1
+      return {
+        source: 'prepared',
+        data: { sessionId: id },
+        [Symbol.dispose]() { disposed.add(id) },
+      }
+    },
+  }))
+  const reply = await request('sessions/titles', { ids })
+  assert.equal(reply.error, undefined)
+  assert.deepEqual(reply.result.sessions, ids.map(id => ({ id, title: `T-${id}` })))
+  assert.equal(observed, 100)
+  assert.equal(disposed.size, 100)
+  assert.ok(peak <= 4, `peak concurrency ${peak} exceeded 4`)
+  assert.ok(peak > 1, `peak concurrency ${peak} did not overlap`)
+})
+
+test('sessions/titles timeout marks unfinished ids unavailable and still replies', { timeout: 5000 }, async t => {
+  const original = AbortSignal.timeout
+  AbortSignal.timeout = () => original.call(AbortSignal, 40)
+  t.after(() => { AbortSignal.timeout = original })
+  let aborted = 0
+  const lateDisposed = []
+  const request = await openBridge(t, sessionListingServices([], {
+    observeSession: (id, options) => {
+      if (id === 'fast') {
+        return Promise.resolve({
+          source: 'live',
+          data: { sessionId: id },
+          [Symbol.dispose]() {},
+        })
+      }
+      if (id === 'late') {
+        // Ignores cancellation and resolves after the batch deadline.
+        return new Promise(resolve => setTimeout(() => resolve({
+          source: 'prepared',
+          data: { sessionId: id },
+          [Symbol.dispose]() { lateDisposed.push(id) },
+        }), 120))
+      }
+      if (id === 'hang') return new Promise(() => {})
+      return new Promise((resolve, reject) => {
+        const fail = () => {
+          aborted += 1
+          reject(options.signal.reason)
+        }
+        if (options.signal.aborted) fail()
+        else options.signal.addEventListener('abort', fail, { once: true })
+      })
+    },
+  }))
+  const ids = ['fast', 'late', 'hang', 'wait-1', 'wait-2', 'wait-3']
+  const started = Date.now()
+  const reply = await request('sessions/titles', { ids })
+  const elapsed = Date.now() - started
+  assert.equal(reply.error, undefined)
+  assert.ok(elapsed >= 30 && elapsed < 1000, `elapsed ${elapsed}ms`)
+  assert.deepEqual(reply.result.sessions, [
+    { id: 'fast', title: 'T-fast' },
+    { id: 'late', titleUnavailable: true },
+    { id: 'hang', titleUnavailable: true },
+    { id: 'wait-1', titleUnavailable: true },
+    { id: 'wait-2', titleUnavailable: true },
+    { id: 'wait-3', titleUnavailable: true },
+  ])
+  assert.ok(aborted >= 1)
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.deepEqual(lateDisposed, ['late'], 'lease arriving after abort is disposed')
+})
+
+test('sessions/titles maps unavailable observation or projection services to unavailable titles', { timeout: 5000 }, async t => {
+  const services = sessionListingServices([])
+  const request = await openBridge(t, services)
+  delete services.sessionProjections
+  assert.deepEqual((await request('sessions/titles', { ids: ['a'] })).result, {
+    sessions: [{ id: 'a', titleUnavailable: true }],
+  })
+  services.sessionProjections = { getProjections: () => ({ values: {} }) }
+  services.sessionQuery.observeSession = undefined
+  assert.deepEqual((await request('sessions/titles', { ids: ['a', 'b'] })).result, {
+    sessions: [
+      { id: 'a', titleUnavailable: true },
+      { id: 'b', titleUnavailable: true },
+    ],
+  })
+  services.sessionQuery.observeSession = async () => ({
+    source: 'prepared',
+    data: {},
+    [Symbol.dispose]() {},
+  })
+  services.sessionProjections = { getProjections: () => ({ values: {}, meta: {} }) }
+  assert.deepEqual((await request('sessions/titles', { ids: ['a'] })).result, {
+    sessions: [{ id: 'a', titleUnavailable: true }],
+  })
+})
+
+test('sessions/titles aborts in-flight observations when the socket closes', { timeout: 5000 }, async t => {
+  let started
+  const start = new Promise(resolve => { started = resolve })
+  let aborted
+  const abortedSignal = new Promise(resolve => { aborted = resolve })
+  const request = await openBridge(t, sessionListingServices([], {
+    observeSession: (id, options) => new Promise((resolve, reject) => {
+      started()
+      const fail = () => {
+        aborted()
+        reject(options.signal.reason)
+      }
+      if (options.signal.aborted) fail()
+      else options.signal.addEventListener('abort', fail, { once: true })
+    }),
+  }))
+  const pending = request('sessions/titles', { ids: ['a'] }).catch(() => {})
+  await start
+  request.close()
+  await abortedSignal
+  await new Promise(resolve => setTimeout(resolve, 20))
+  void pending
+})
+
 test('cold session title hint accepts a record from an earlier session format', { timeout: 5000 }, async t => {
   const services = sessionListingServices(
     [{ header: { id: 'old', createdAt: 1 }, persisted: true }],
-    { readTitleSnapshots: async () => [{ status: 'rejected', sessionId: 'old' }] },
   )
   // Harness 0.3 serves a lower-format record's title only on request, as its
   // own session list does.
@@ -391,16 +621,14 @@ test('cold session title hint accepts a record from an earlier session format', 
   const request = await openBridge(t, services)
   const [row] = (await request('sessions/list')).result.sessions
   assert.equal(row.title, 'Cached title')
-  assert.equal(row.titleUnavailable, true)
+  assert.equal(row.titleUnavailable, undefined)
 })
 
 test('process open timestamps retain the newest 1024 entries', { timeout: 5000 }, async t => {
   const records = ['s-0', 's-1', 's-1024'].map(id => ({
     header: { id, createdAt: 1 }, persisted: true,
   }))
-  const request = await openBridge(t, sessionListingServices(records, {
-    readTitleSnapshots: async () => [],
-  }))
+  const request = await openBridge(t, sessionListingServices(records))
   for (let index = 0; index < 1025; index += 1) {
     request.emit('session/created', { id: `s-${index}` })
   }
@@ -421,9 +649,7 @@ test('delegated session roots resolve through lineage and reject missing or cycl
     { header: { id: 'cycle-a', origin: 'subagent', parentSession: 'cycle-b', createdAt: 5 }, persisted: true },
     { header: { id: 'cycle-b', origin: 'subagent', parentSession: 'cycle-a', createdAt: 6 }, persisted: true },
   ]
-  const request = await openBridge(t, sessionListingServices(records, {
-    readTitleSnapshots: async () => [],
-  }))
+  const request = await openBridge(t, sessionListingServices(records))
   const reply = await request('sessions/list')
   const rows = new Map(reply.result.sessions.map(row => [row.id, row]))
   assert.equal(rows.get('child').resumeId, 'root')
@@ -452,13 +678,7 @@ test('session listing caps roots and delegated rows independently', { timeout: 5
     })),
     { header: { id: 'orphan', origin: 'subagent', parentSession: 'missing', createdAt: 3000 }, persisted: true },
   ]
-  const batches = []
-  const request = await openBridge(t, sessionListingServices(records, {
-    readTitleSnapshots: async ids => {
-      batches.push(ids.length)
-      return ids.map(id => ({ status: 'fulfilled', sessionId: id, value: { title: { title: `T-${id}` } } }))
-    },
-  }))
+  const request = await openBridge(t, sessionListingServices(records))
   const reply = await request('sessions/list')
   const rows = reply.result.sessions
   const byId = new Map(rows.map(row => [row.id, row]))
@@ -486,9 +706,8 @@ test('session listing caps roots and delegated rows independently', { timeout: 5
   assert.ok(!byId.has('child-1'))
   assert.ok(shownDelegated.filter(row => row.id !== 'orphan')
     .every(row => row.resumeId === 'root-205'))
-  // Title hydration stays two-phase and bounded: newest roots first.
-  assert.deepEqual(batches, [20, 380])
-  assert.equal(byId.get('root-205').title, 'T-root-205')
+  // Listing carries no exact titles; visible rows request them lazily.
+  assert.equal(byId.get('root-205').title, undefined)
 })
 
 test('turn and change reads retain Harness identities and distinguish missing records', { timeout: 5000 }, async t => {

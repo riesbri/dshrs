@@ -942,6 +942,25 @@ fn run(
                     if first_frame {
                         phase::mark("first_frame_submitted", "-");
                         first_frame_drawn = true;
+                        app.first_frame_submitted(Instant::now());
+                    }
+                    if let Some(effect) = app.demand_visible_session_titles() {
+                        let quit = dispatch_effect(
+                            transport,
+                            app,
+                            &mut catalog_job,
+                            dsh,
+                            &waker,
+                            &mut desktop,
+                            effect,
+                        )?;
+                        if quit {
+                            return Ok(());
+                        }
+                        herdr_dirty = true;
+                        // Apply any immediate outcome (for example a bridge
+                        // refusal) before sleeping for replies.
+                        continue;
                     }
                 }
                 Err(error) if output::recoverable(&error) => {

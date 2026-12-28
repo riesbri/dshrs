@@ -847,11 +847,10 @@ def cached_review_to_implementation(gate, root, review_id, review, reply_review,
         tui.shows(f"● {reply_review}")
         tui.ready()
         require(current_session_id(tui) == review_id, "exact resume did not restore Review")
-        # Pasting /sessions and an immediate Enter must not act on the cached
-        # fallback while the refresh is pending: the untouched provisional
-        # highlight waits (even when only the current root is cached).
-        tui.send("/sessions\r\r")
-        tui.shows("Refreshing sessions from Harness…")
+        # The refresh resolves the previous root after replacing the cached
+        # list. (Rapid Enter while the refresh is pending is covered by the
+        # deterministic app tests; the bridge no longer delays Ready on titles.)
+        tui.line("/sessions")
         tui.shows(refreshed_roots)
         tui.shows("enter switch")
         tui.send("\r")

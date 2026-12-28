@@ -96,15 +96,25 @@
 //   session/shell/stop {run} -> {stopped}; false once it has ended
 //   sessions/list {limit?, opened?: {sessionId: ms}} -> roots capped at `limit`
 //     (default 200) plus a separate 200 delegated rows for displayed roots, with
-//     lineage, titles, openedAt and root/delegated totals; display order is
-//     last-opened-descending. Harness has no persisted session-opened field, so
-//     `openedAt` is the latest of creation, this process's session/created time,
-//     and the frontend's per-attachment open timestamps; restarts fall back to
-//     creation until a session is opened again. Each side retains at most the
-//     newest 1024 open timestamps, so older entries can also be forgotten within
-//     a long-running process. `createdAt` stays in the wire shape for older
-//     clients. The corpus comes only from Harness's sessionQuery service, never
-//     by reading persistence files.
+//     lineage, title hints, openedAt and root/delegated totals; display order is
+//     last-opened-descending. Rows carry only cheap live/cached title hints;
+//     exact titles load lazily for the rows the picker shows. Harness has no
+//     persisted session-opened field, so `openedAt` is the latest of creation,
+//     this process's session/created time, and the frontend's per-attachment
+//     open timestamps; restarts fall back to creation until a session is opened
+//     again. Each side retains at most the newest 1024 open timestamps, so older
+//     entries can also be forgotten within a long-running process. `createdAt`
+//     stays in the wire shape for older clients. The corpus comes only from
+//     Harness's sessionQuery service, never by reading persistence files.
+//   sessions/titles {ids} -> {sessions: [{id, title?, titleUnavailable?}]}
+//     Exact titles for up to 100 requested session ids, in request order. Each
+//     id is observed through Harness's advertised `sessionQuery.observeSession`
+//     and only its `title` projection is read, with bounded concurrency and a
+//     6s batch deadline; no corpus listing or session-file read is involved.
+//     A session without a logged title has no `title`; an unreadable or
+//     rejected session carries `titleUnavailable: true`. The picker requests
+//     only rows it is about to draw, or all unloaded rows while a filter is
+//     active.
 //   skills/list {sessionId, allowUnmaterialized?} -> skills a person may invoke
 //     with /name; when allowed, a session Harness has not created yet lists the
 //     launch directory's skills rather than being created by the read
@@ -176,6 +186,7 @@ const MAX_EVENTS = 5000
 const MAX_OLDER_EVENTS = 500
 const MAX_TURNS = 500
 const MAX_SEARCH_HITS = 100
+const MAX_TITLE_IDS = 100
 const WORK_COALESCE_MS = 100
 const TOOL_STREAM_MS = 100
 const WORK_MAX_INACTIVE_TRACKERS = 8
@@ -2646,7 +2657,7 @@ export function apply(ctx, config) {
   }
   socket.on('connect', () => {
     phase('plugin_ready', '-')
-    send({ method: 'bridge/ready', params: { version: 4 } })
+    send({ method: 'bridge/ready', params: { version: 5 } })
   })
   socket.on('error', error => ctx.logger?.warn?.(`dshrs bridge: ${error.message}`))
   socket.on('data', chunk => {
@@ -4737,7 +4748,7 @@ export function apply(ctx, config) {
               if (session !== undefined) return ctx.get('sessionTitle')?.get(session)?.title
               return ctx.get('sessionProjections')?.getProjectionsFromCache?.(record.header, ['title'], { acceptLowerFormatVersion: true })?.values?.title
             } catch {
-              // A cache miss must not prevent exact title hydration.
+              // A cache miss leaves the row title unloaded; list stays usable.
               return undefined
             }
           }
@@ -4780,43 +4791,102 @@ export function apply(ctx, config) {
               title: titleHint(record),
             }))
           const totals = { rootTotal: rootsAll.length, delegatedTotal: delegatedAll.length }
-          if (sessions.length === 0) return { sessions, ...totals }
-          send({ method: 'sessions/progress', params: { id, sessions, ...totals } })
-          // Finish the newest rows first. A slower second read must not
-          // discard those titles or make otherwise usable sessions fail.
-          const hydrate = async rows => {
+          return { sessions, ...totals }
+        })()
+      case 'sessions/titles':
+        return (async () => {
+          const raw = params.ids
+          if (!Array.isArray(raw)) throw new Error('ids must be an array of session ids')
+          const ids = []
+          const seen = new Set()
+          for (const value of raw) {
+            if (typeof value !== 'string' || value === '') {
+              throw new Error('session ids must be non-empty strings')
+            }
+            if (seen.has(value)) continue
+            seen.add(value)
+            ids.push(value)
+          }
+          if (ids.length === 0) return { sessions: [] }
+          if (ids.length > MAX_TITLE_IDS) {
+            throw new Error(`at most ${MAX_TITLE_IDS} session ids may be read at once`)
+          }
+          const query = ctx.get('sessionQuery')
+          const projections = ctx.get('sessionProjections')
+          if (typeof query?.observeSession !== 'function'
+            || typeof projections?.getProjections !== 'function') {
+            return { sessions: ids.map(id => ({ id, titleUnavailable: true })) }
+          }
+          const signal = readSignal(6000)
+          // Race each observation against the batch signal so a source that
+          // ignores cancellation cannot outlive the deadline; a lease that
+          // arrives after the race is disposed immediately.
+          const observed = promise => new Promise((resolve, reject) => {
+            let settled = false
+            const abort = () => {
+              if (settled) return
+              settled = true
+              signal.removeEventListener('abort', abort)
+              reject(signal.reason)
+            }
+            signal.addEventListener('abort', abort, { once: true })
+            if (signal.aborted) abort()
+            Promise.resolve(promise).then(lease => {
+              if (settled) {
+                lease?.[Symbol.dispose]?.()
+                return
+              }
+              settled = true
+              signal.removeEventListener('abort', abort)
+              if (signal.aborted) {
+                lease?.[Symbol.dispose]?.()
+                reject(signal.reason)
+              } else {
+                resolve(lease)
+              }
+            }, error => {
+              if (settled) return
+              settled = true
+              signal.removeEventListener('abort', abort)
+              reject(error)
+            })
+          })
+          const readTitle = async id => {
+            if (signal.aborted) return { id, titleUnavailable: true }
+            let observation
             try {
-              const titles = await query.readTitleSnapshots(
-                rows.map(session => session.id), AbortSignal.timeout(6000),
-              )
-              const exact = new Map(titles.map(entry => [entry.sessionId, entry]))
-              return rows.map(session => {
-                const result = exact.get(session.id)
-                return result?.status === 'fulfilled'
-                  ? { ...session, title: result.value.title?.title }
-                  : { ...session, titleUnavailable: true }
-              })
+              observation = await observed(query.observeSession(id, { projectionMode: 'none', signal }))
+              if (observation?.data === undefined) throw new Error('session observation has no data')
+              const snapshot = projections.getProjections(observation.data, ['title'])
+              if (snapshot?.error !== undefined) throw snapshot.error
+              if (snapshot?.meta !== undefined && snapshot.meta.title === undefined) {
+                return { id, titleUnavailable: true }
+              }
+              const title = snapshot?.values?.title
+              return typeof title === 'string' && title !== ''
+                ? { id, title }
+                : { id }
             } catch {
-              return rows.map(session => ({ ...session, titleUnavailable: true }))
+              return { id, titleUnavailable: true }
+            } finally {
+              observation?.[Symbol.dispose]?.()
             }
           }
-          // Hydrate root titles first: roots are the primary selectable
-          // rows, and a delegated row's title matters less (choosing it
-          // opens its root). Display order is unchanged; the batch call
-          // itself is one bounded read per phase.
-          const priority = [
-            ...sessions.filter(session => !session.delegated),
-            ...sessions.filter(session => session.delegated),
-          ]
-          const merge = hydrated => {
-            const byId = new Map(hydrated.map(session => [session.id, session]))
-            return sessions.map(session => byId.get(session.id) ?? session)
+          const results = new Array(ids.length)
+          let next = 0
+          const worker = async () => {
+            for (;;) {
+              const index = next
+              next += 1
+              if (index >= ids.length) return
+              results[index] = await readTitle(ids[index])
+              if (signal.aborted) return
+            }
           }
-          const recent = await hydrate(priority.slice(0, 20))
-          const rest = priority.slice(20)
-          if (rest.length === 0) return { sessions: merge(recent), ...totals }
-          send({ method: 'sessions/progress', params: { id, sessions: merge(recent), ...totals } })
-          return { sessions: merge([...recent, ...(await hydrate(rest))]), ...totals }
+          await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker))
+          return {
+            sessions: ids.map((id, index) => results[index] ?? { id, titleUnavailable: true }),
+          }
         })()
       case 'skills/list':
         return (async () => {

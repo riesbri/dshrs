@@ -1,7 +1,7 @@
 use super::live::LiveThoughtPlacement;
 use super::session_info::{cache_rate, cache_usage_unavailable, cache_view, context_summary};
 use super::sessions::{
-    SESSION_PICKER_HINT, SESSION_REFRESH_HINT, SESSION_REFRESH_WAIT_HINT, merge_partial_catalog,
+    SESSION_PICKER_HINT, SESSION_REFRESH_HINT, SESSION_REFRESH_WAIT_HINT, SESSIONS_PREFETCH_IDLE,
 };
 use super::*;
 use crate::{
@@ -12,7 +12,7 @@ use crate::{
     transport::{
         Catalog, Compaction, CompactionOutcome, PermissionList, PermissionPreset,
         PermissionSelection, ProviderReadError, QueueClear, QueueRecall, RecallFailure, Secret,
-        SessionEntry, SessionInfo, SignInOutcome, Stream, Todo, TodoStatus, Update,
+        SessionEntry, SessionInfo, SessionTitle, SignInOutcome, Stream, Todo, TodoStatus, Update,
     },
     viewport::{ESCAPE_GUARD, GLIDE, Geometry, Intent},
 };
@@ -456,6 +456,7 @@ fn se(
         live,
         delegated,
         title_unavailable: false,
+        title_loaded: true,
         resume_id: resume_id.map(str::to_owned),
     }
 }
@@ -528,7 +529,7 @@ fn session_fixture() -> SessionCatalog {
 
 fn app_with_catalog(catalog: SessionCatalog) -> App {
     let mut app = fresh_app();
-    app.apply(Update::Sessions(Catalog::Ready(catalog)));
+    app.apply(Update::Sessions(Ok(catalog)));
     app
 }
 
@@ -3193,6 +3194,7 @@ fn search_navigation_survives_failure_and_conflict_until_ready() {
                     live: false,
                     delegated: false,
                     title_unavailable: false,
+                    title_loaded: true,
                     resume_id: Some("target".into()),
                 },
                 seq: 42,
@@ -8924,7 +8926,7 @@ fn reasoning_thinking_and_enter_modes() {
 fn delegated_session_opens_root_and_concurrent_resume_is_refused() {
     // Open roots, Right into children, Enter opens the child's root only.
     let mut picker_app = fresh_app();
-    picker_app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    picker_app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![
             SessionEntry {
                 id: "root".into(),
@@ -8934,6 +8936,7 @@ fn delegated_session_opens_root_and_concurrent_resume_is_refused() {
                 live: false,
                 delegated: false,
                 title_unavailable: false,
+                title_loaded: true,
                 resume_id: Some("root".into()),
             },
             SessionEntry {
@@ -8944,6 +8947,7 @@ fn delegated_session_opens_root_and_concurrent_resume_is_refused() {
                 live: false,
                 delegated: true,
                 title_unavailable: false,
+                title_loaded: true,
                 resume_id: Some("root".into()),
             },
         ],
@@ -8977,6 +8981,7 @@ fn sessions_picker_title_shows_caps_totals_and_opened_age() {
             live: false,
             delegated,
             title_unavailable: false,
+            title_loaded: true,
             resume_id: Some(id.into()),
         }
     }
@@ -8985,7 +8990,7 @@ fn sessions_picker_title_shows_caps_totals_and_opened_age() {
         .unwrap()
         .as_millis() as u64;
     let mut app = app();
-    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![
             entry("r1", false, now.saturating_sub(2 * 3_600_000 + 5_000)),
             entry("r2", false, now.saturating_sub(120_000 + 5_000)),
@@ -9025,7 +9030,7 @@ fn sessions_picker_metadata_age_uses_last_opened_time() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![SessionEntry {
             id: "session-old-title".into(),
             title: Some("old title".into()),
@@ -9034,6 +9039,7 @@ fn sessions_picker_metadata_age_uses_last_opened_time() {
             live: false,
             delegated: false,
             title_unavailable: false,
+            title_loaded: true,
             resume_id: Some("session-old-title".into()),
         }],
         root_total: 1,
@@ -9053,7 +9059,7 @@ fn sessions_picker_metadata_age_uses_last_opened_time() {
 }
 
 #[test]
-fn sessions_picker_untruncated_title_and_partial_totals() {
+fn sessions_picker_title_truncation_and_loading_titles() {
     fn entry(id: &str, delegated: bool) -> SessionEntry {
         SessionEntry {
             id: id.into(),
@@ -9063,18 +9069,19 @@ fn sessions_picker_untruncated_title_and_partial_totals() {
             live: false,
             delegated,
             title_unavailable: false,
+            title_loaded: false,
             resume_id: Some(id.into()),
         }
     }
-    // Totals arrive with the partial (headers-first) frame, while the
-    // picker is already open and titles are still loading.
+    // Totals arrive with the listing while the picker is open and titles
+    // are still loading.
     let mut app = app();
     type_text(&mut app, "/sessions");
     assert_eq!(
         press(&mut app, KeyCode::Enter),
         Some(Effect::Control(Control::Sessions))
     );
-    app.apply(Update::Sessions(Catalog::Partial(SessionCatalog {
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![entry("only", false), entry("kid", true)],
         root_total: 9,
         delegated_total: 1,
@@ -9086,16 +9093,16 @@ fn sessions_picker_untruncated_title_and_partial_totals() {
     );
     assert!(!picker.no_matches.is_empty());
 
-    // A complete, untruncated listing keeps the root-only title and the
-    // picker's generic no-match text.
-    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    // A complete, untruncated listing still leaves a title-less row to lazy
+    // hydration; the no-match copy says titles are loading until looked up.
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![entry("only", false)],
         root_total: 1,
         delegated_total: 0,
     })));
     let picker = sessions_root_picker(&app);
     assert_eq!(picker.title, "Sessions · 1 root");
-    assert!(picker.no_matches.is_empty());
+    assert_eq!(picker.no_matches, "Loading session titles…");
 }
 
 #[test]
@@ -9144,7 +9151,7 @@ fn sessions_picker_rows_summarize_metadata_and_keep_long_titles_readable() {
         session: long_id.into(),
     });
     app.apply(Update::Ready);
-    app.apply(Update::Sessions(Catalog::Ready(catalog.clone())));
+    app.apply(Update::Sessions(Ok(catalog.clone())));
     open_sessions_test(&mut app);
 
     let root = sessions_root_picker(&app);
@@ -9223,7 +9230,7 @@ fn sessions_picker_rows_summarize_metadata_and_keep_long_titles_readable() {
             session: long_id.into(),
         });
         filtered.apply(Update::Ready);
-        filtered.apply(Update::Sessions(Catalog::Ready(catalog.clone())));
+        filtered.apply(Update::Sessions(Ok(catalog.clone())));
         open_sessions_test(&mut filtered);
         type_text(&mut filtered, query);
         let root = sessions_root_picker(&filtered);
@@ -9409,42 +9416,14 @@ fn sessions_picker_filters_roots_only_and_navigates_its_child_view() {
 }
 
 #[test]
-fn sessions_picker_keeps_selection_on_partial_and_failed_but_invalidates_on_complete() {
+fn sessions_picker_keeps_selection_on_failed_refresh_and_invalidates_on_complete() {
     let mut app = app_with_catalog(session_fixture());
     open_sessions_test(&mut app);
     assert_eq!(
         sessions_root_picker(&app).current().unwrap().value,
         "root-a"
     );
-    // A title-only partial preserves cached rows and selection while
-    // updating the matching label.
-    let mut partial = session_fixture();
-    partial
-        .entries
-        .retain(|entry| entry.id == "root-a" || entry.id == "child-a");
-    partial.entries[0].title = Some("Review renamed".into());
-    app.apply(Update::Sessions(Catalog::Partial(partial)));
-    assert!(!app.sessions_complete, "partial catalog is not complete");
-    let root = sessions_root_picker(&app);
-    assert_eq!(root.current().unwrap().value, "root-a");
-    assert_eq!(
-        root.items
-            .iter()
-            .map(|item| item.value.as_str())
-            .collect::<Vec<_>>(),
-        ["root-a", "root-b"]
-    );
-    assert_eq!(
-        root.items
-            .iter()
-            .find(|item| item.value == "root-a")
-            .unwrap()
-            .label,
-        "Review renamed"
-    );
-    assert!(root.hint.contains("Loading session titles"));
-
-    app.apply(Update::Sessions(Catalog::Failed("bridge hiccup".into())));
+    app.apply(Update::Sessions(Err("bridge hiccup".into())));
     let root = sessions_root_picker(&app);
     assert_eq!(root.current().unwrap().value, "root-a");
     assert_eq!(root.items.len(), 2);
@@ -9454,7 +9433,7 @@ fn sessions_picker_keeps_selection_on_partial_and_failed_but_invalidates_on_comp
     let mut refreshed = session_fixture();
     refreshed.entries[0].title = Some("Review".into());
     refreshed.entries[1].title = Some("Implementation 2".into());
-    app.apply(Update::Sessions(Catalog::Ready(refreshed)));
+    app.apply(Update::Sessions(Ok(refreshed)));
     assert!(app.sessions_complete);
     assert_eq!(
         sessions_root_picker(&app).current().unwrap().value,
@@ -9482,7 +9461,7 @@ fn sessions_picker_keeps_selection_on_partial_and_failed_but_invalidates_on_comp
     only_b.entries.retain(|entry| entry.id == "root-b");
     only_b.root_total = 1;
     only_b.delegated_total = 1;
-    app.apply(Update::Sessions(Catalog::Ready(only_b)));
+    app.apply(Update::Sessions(Ok(only_b)));
     let root = sessions_root_picker(&app);
     assert!(root.selection_lost());
     assert!(root.current().is_none());
@@ -9515,7 +9494,7 @@ fn sessions_picker_keeps_selection_on_partial_and_failed_but_invalidates_on_comp
         .find(|entry| entry.id == "child-a")
         .unwrap()
         .resume_id = Some("root-b".into());
-    app.apply(Update::Sessions(Catalog::Ready(reparented)));
+    app.apply(Update::Sessions(Ok(reparented)));
     let child = sessions_view(&app).child.as_ref().unwrap();
     assert!(child.picker.selection_lost());
     assert!(child.picker.current().is_none());
@@ -9532,7 +9511,7 @@ fn sessions_picker_keeps_selection_on_partial_and_failed_but_invalidates_on_comp
         .retain(|entry| entry.id == "root-b" || entry.id == "child-b");
     no_a.root_total = 1;
     no_a.delegated_total = 1;
-    app.apply(Update::Sessions(Catalog::Ready(no_a)));
+    app.apply(Update::Sessions(Ok(no_a)));
     let view = sessions_view(&app);
     assert!(view.child.is_none());
     assert!(view.root.selection_lost());
@@ -9552,7 +9531,7 @@ fn sessions_picker_keeps_selection_on_partial_and_failed_but_invalidates_on_comp
     );
     let mut renamed = session_fixture();
     renamed.entries[0].title = Some("Renamed".into());
-    app.apply(Update::Sessions(Catalog::Ready(renamed)));
+    app.apply(Update::Sessions(Ok(renamed)));
     let root = sessions_root_picker(&app);
     assert!(!root.selection_lost());
     assert_eq!(root.current().unwrap().value, "root-a");
@@ -9648,7 +9627,7 @@ fn sessions_picker_conflict_restore_reconciles_filters_and_child_revalidation() 
         .find(|entry| entry.id == "child-a")
         .unwrap()
         .resume_id = Some("root-b".into());
-    app.apply(Update::Sessions(Catalog::Ready(reparented)));
+    app.apply(Update::Sessions(Ok(reparented)));
     press(&mut app, KeyCode::Esc);
     assert!(sessions_view(&app).child.is_some());
     assert!(sessions_active_picker(&app).selection_lost());
@@ -9672,7 +9651,7 @@ fn sessions_picker_conflict_restore_reconciles_filters_and_child_revalidation() 
         .retain(|entry| entry.id == "root-b" || entry.id == "child-b");
     no_a.root_total = 1;
     no_a.delegated_total = 1;
-    app.apply(Update::Sessions(Catalog::Ready(no_a)));
+    app.apply(Update::Sessions(Ok(no_a)));
     press(&mut app, KeyCode::Esc);
     let view = sessions_view(&app);
     assert!(view.child.is_none());
@@ -9692,7 +9671,7 @@ fn unattached_picker_retries_current_and_restores_view_after_failure() {
             session: session.into(),
         });
         app.connection = Connection::Unattached;
-        app.apply(Update::Sessions(Catalog::Ready(catalog)));
+        app.apply(Update::Sessions(Ok(catalog)));
         app
     }
     let root_a = SessionCatalog {
@@ -9758,7 +9737,7 @@ fn unattached_picker_retries_current_and_restores_view_after_failure() {
 }
 
 #[test]
-fn sessions_picker_accepts_new_child_rows_during_partial_refresh() {
+fn sessions_picker_accepts_new_child_rows_on_complete_refresh() {
     let first = SessionCatalog {
         entries: vec![
             se(
@@ -9799,8 +9778,8 @@ fn sessions_picker_accepts_new_child_rows_during_partial_refresh() {
         "root-a"
     );
     press(&mut app, KeyCode::Right);
-    let mut partial = first;
-    partial.entries.push(se(
+    let mut refreshed = first;
+    refreshed.entries.push(se(
         "child-a2",
         Some("Check tests"),
         true,
@@ -9809,9 +9788,9 @@ fn sessions_picker_accepts_new_child_rows_during_partial_refresh() {
         None,
         70,
     ));
-    partial.delegated_total = 2;
-    app.apply(Update::Sessions(Catalog::Partial(partial)));
-    assert!(matches!(app.sessions_feed, SessionsFeed::Partial));
+    refreshed.delegated_total = 2;
+    app.apply(Update::Sessions(Ok(refreshed)));
+    assert!(matches!(app.sessions_feed, SessionsFeed::Ready));
     assert!(
         sessions_active_picker(&app)
             .items
@@ -9916,7 +9895,7 @@ fn sessions_picker_reconsiders_provisional_previous_until_user_acts() {
         sessions_root_picker(&app).visible_current().unwrap().value,
         "unrelated"
     );
-    let mut partial = SessionCatalog {
+    let mut refreshed = SessionCatalog {
         entries: vec![se(
             "implementation",
             Some("Implementation"),
@@ -9929,7 +9908,25 @@ fn sessions_picker_reconsiders_provisional_previous_until_user_acts() {
         root_total: 3,
         delegated_total: 0,
     };
-    app.apply(Update::Sessions(Catalog::Partial(partial.clone())));
+    refreshed.entries.push(se(
+        "unrelated",
+        Some("Unrelated"),
+        false,
+        Some("unrelated"),
+        false,
+        None,
+        110,
+    ));
+    refreshed.entries.push(se(
+        "review",
+        Some("Review"),
+        false,
+        Some("review"),
+        false,
+        None,
+        100,
+    ));
+    app.apply(Update::Sessions(Ok(refreshed.clone())));
     // Refreshed data resolves the preferred previous session while the
     // user has not touched the picker.
     assert_eq!(
@@ -9947,8 +9944,8 @@ fn sessions_picker_reconsiders_provisional_previous_until_user_acts() {
         .unwrap()
         .value
         .clone();
-    partial.root_total = 4;
-    app.apply(Update::Sessions(Catalog::Partial(partial)));
+    refreshed.root_total = 4;
+    app.apply(Update::Sessions(Ok(refreshed)));
     assert_eq!(
         sessions_root_picker(&app).visible_current().unwrap().value,
         moved
@@ -9971,7 +9968,7 @@ fn sessions_picker_ignored_key_keeps_provisional_highlight_live() {
     // Down on an empty/loading picker does not move or filter anything.
     press(&mut app, KeyCode::Down);
     assert!(!sessions_view(&app).root_touched);
-    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![
             se(
                 "review",
@@ -10018,7 +10015,7 @@ fn disconnected_picker_drops_current_badge_and_shortcut() {
         session: "root-a".into(),
     });
     app.apply(Update::Ready);
-    app.apply(Update::Sessions(Catalog::Ready(session_fixture())));
+    app.apply(Update::Sessions(Ok(session_fixture())));
     app.open_sessions_picker();
     assert_eq!(
         sessions_root_picker(&app)
@@ -10053,7 +10050,7 @@ fn unattached_failed_startup_is_not_current_and_focuses_retry() {
         session: "owned".into(),
     });
     app.connection = Connection::Unattached;
-    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![
             se(
                 "owned",
@@ -10104,7 +10101,7 @@ fn unattached_failed_startup_is_not_current_and_focuses_retry() {
 }
 
 #[test]
-fn sessions_picker_partial_lineage_change_invalidates_child_selection() {
+fn sessions_picker_lineage_change_invalidates_child_selection() {
     let mut app = app_with_catalog(session_fixture());
     open_sessions_test(&mut app);
     chord(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
@@ -10115,14 +10112,14 @@ fn sessions_picker_partial_lineage_change_invalidates_child_selection() {
             .value,
         "child-a"
     );
-    let mut partial = session_fixture();
-    partial
+    let mut refreshed = session_fixture();
+    refreshed
         .entries
         .iter_mut()
         .find(|entry| entry.id == "child-a")
         .unwrap()
         .resume_id = Some("root-b".into());
-    app.apply(Update::Sessions(Catalog::Partial(partial)));
+    app.apply(Update::Sessions(Ok(refreshed)));
     let child = sessions_view(&app).child.as_ref().unwrap();
     assert!(child.picker.selection_lost());
     assert!(child.picker.visible_current().is_none());
@@ -10131,7 +10128,7 @@ fn sessions_picker_partial_lineage_change_invalidates_child_selection() {
 }
 
 #[test]
-fn sessions_picker_partial_merge_stays_bounded_and_reports_totals() {
+fn sessions_picker_refresh_stays_bounded_and_reports_totals() {
     fn children_catalog(entries: Vec<SessionEntry>, total: usize) -> SessionCatalog {
         let roots = entries.iter().filter(|entry| !entry.delegated).count();
         SessionCatalog {
@@ -10184,12 +10181,15 @@ fn sessions_picker_partial_merge_stays_bounded_and_reports_totals() {
         "child-199"
     );
 
-    // The bridge's next partial window has 200 newest children: one new
-    // child displaces the oldest cached child and reports 201 total.
-    let mut partial_children = vec![child(999, 2_000)];
-    partial_children.extend(cached_children.into_iter().take(199));
-    let partial = children_catalog(std::iter::once(root).chain(partial_children).collect(), 201);
-    app.apply(Update::Sessions(Catalog::Partial(partial)));
+    // The next complete listing has 200 newest children: one new child
+    // displaces the oldest cached child and reports 201 total.
+    let mut refreshed_children = vec![child(999, 2_000)];
+    refreshed_children.extend(cached_children.into_iter().take(199));
+    let refreshed = children_catalog(
+        std::iter::once(root).chain(refreshed_children).collect(),
+        201,
+    );
+    app.apply(Update::Sessions(Ok(refreshed)));
     let active = sessions_active_picker(&app);
     assert_eq!(
         active.items.len(),
@@ -10215,7 +10215,7 @@ fn sessions_picker_partial_merge_stays_bounded_and_reports_totals() {
 
     // Failed refreshes keep the bounded view; a complete listing with
     // another new child still stays at 200 and reports the new total.
-    app.apply(Update::Sessions(Catalog::Failed("bridge hiccup".into())));
+    app.apply(Update::Sessions(Err("bridge hiccup".into())));
     assert_eq!(sessions_active_picker(&app).items.len(), 200);
     let root = se(
         "root-a",
@@ -10229,7 +10229,7 @@ fn sessions_picker_partial_merge_stays_bounded_and_reports_totals() {
     let mut ready_children = vec![child(1_000, 3_000)];
     ready_children.extend((0..200).map(|index| child(index, 1_000 - u64::from(index))));
     let ready = children_catalog(std::iter::once(root).chain(ready_children).collect(), 202);
-    app.apply(Update::Sessions(Catalog::Ready(ready)));
+    app.apply(Update::Sessions(Ok(ready)));
     assert_eq!(sessions_active_picker(&app).items.len(), 200);
     assert!(
         sessions_active_picker(&app)
@@ -10268,6 +10268,753 @@ fn sessions_picker_caps_the_root_window() {
         sessions_root_picker(&app).visible_current().unwrap().value,
         "root-0"
     );
+}
+
+#[test]
+fn sessions_picker_demands_only_rendered_titles_and_patches_rows_in_place() {
+    fn unloaded(id: &str, delegated: bool, resume_id: &str, opened_ms: u64) -> SessionEntry {
+        let mut entry = se(id, None, delegated, Some(resume_id), false, None, opened_ms);
+        entry.title_loaded = false;
+        entry
+    }
+    let mut app = fresh_app();
+    app.bridge = true;
+    let entries = (0..30)
+        .map(|index| {
+            let id = format!("root-{index}");
+            unloaded(&id, false, &id, 1000 - index)
+        })
+        .collect();
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries,
+        root_total: 30,
+        delegated_total: 0,
+    })));
+    open_sessions_test(&mut app);
+    app.sessions_refreshing = false;
+    let rows = render_modal(&mut app, 120, 40);
+    assert!(rows.iter().any(|row| row.contains("(loading title)")));
+    let rendered = sessions_root_picker(&app).rendered_values();
+    assert!(!rendered.is_empty() && rendered.len() < 30);
+    let (request_id, ids) = match app.demand_visible_session_titles() {
+        Some(Effect::Control(Control::SessionTitles { request_id, ids })) => (request_id, ids),
+        other => panic!("expected a title request, got {other:?}"),
+    };
+    assert_eq!(ids, rendered);
+    assert!(
+        app.demand_visible_session_titles().is_none(),
+        "one title batch may be in flight"
+    );
+    let selected = sessions_root_picker(&app)
+        .current()
+        .map(|item| item.value.clone());
+    let answer = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| SessionTitle {
+            id: id.clone(),
+            title: (index == 0).then(|| format!("Title {index}")),
+            unavailable: index == 1,
+        })
+        .collect();
+    app.apply(Update::SessionTitles {
+        request_id,
+        result: Ok(answer),
+    });
+    let root = sessions_root_picker(&app);
+    assert_eq!(
+        root.current().map(|item| item.value.clone()),
+        selected,
+        "a title patch must not move the selection"
+    );
+    let label = |id: &str| {
+        root.items
+            .iter()
+            .find(|item| item.value == id)
+            .unwrap()
+            .label
+            .clone()
+    };
+    assert_eq!(label(&ids[0]), "Title 0");
+    assert_eq!(label(&ids[1]), "(title unavailable)");
+    assert_eq!(label(&ids[2]), "(untitled)");
+    assert_eq!(
+        app.sessions
+            .entries
+            .iter()
+            .filter(|entry| entry.title_loaded)
+            .count(),
+        ids.len(),
+        "only requested rows became loaded"
+    );
+    assert!(app.sessions_complete && matches!(app.sessions_feed, SessionsFeed::Ready));
+
+    render_modal(&mut app, 120, 40);
+    assert!(
+        app.demand_visible_session_titles().is_none(),
+        "loaded visible rows need no further request"
+    );
+}
+
+#[test]
+fn sessions_picker_filter_hydrates_all_unloaded_active_rows_in_batches() {
+    fn unloaded(index: u32) -> SessionEntry {
+        let id = format!("root-{index}");
+        let mut entry = se(
+            &id,
+            None,
+            false,
+            Some(&id),
+            false,
+            None,
+            1000 - u64::from(index),
+        );
+        entry.title_loaded = false;
+        entry
+    }
+    let mut app = fresh_app();
+    app.bridge = true;
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..45).map(unloaded).collect(),
+        root_total: 45,
+        delegated_total: 0,
+    })));
+    open_sessions_test(&mut app);
+    app.sessions_refreshing = false;
+    type_text(&mut app, "z");
+    let mut batch_sizes = Vec::new();
+    while let Some(effect) = app.demand_visible_session_titles() {
+        let Effect::Control(Control::SessionTitles { request_id, ids }) = effect else {
+            panic!("expected a title request");
+        };
+        batch_sizes.push(ids.len());
+        app.apply(Update::SessionTitles {
+            request_id,
+            result: Ok(ids
+                .iter()
+                .map(|id| SessionTitle {
+                    id: id.clone(),
+                    title: Some(format!("Title {id}")),
+                    unavailable: false,
+                })
+                .collect()),
+        });
+    }
+    assert_eq!(batch_sizes, [20, 20, 5]);
+    assert!(app.sessions.entries.iter().all(|entry| entry.title_loaded));
+    assert!(sessions_root_picker(&app).no_matches.is_empty());
+}
+
+#[test]
+fn sessions_picker_child_view_demands_child_titles_not_root_titles() {
+    fn unloaded_child(root: &str, index: u32) -> SessionEntry {
+        let id = format!("child-{index}");
+        let mut entry = se(
+            &id,
+            None,
+            true,
+            Some(root),
+            false,
+            None,
+            100 - u64::from(index),
+        );
+        entry.title_loaded = false;
+        entry
+    }
+    let mut app = fresh_app();
+    app.bridge = true;
+    let mut entries = vec![se(
+        "root-a",
+        Some("Root"),
+        false,
+        Some("root-a"),
+        false,
+        None,
+        200,
+    )];
+    entries.extend((0..25).map(|index| unloaded_child("root-a", index)));
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries,
+        root_total: 1,
+        delegated_total: 25,
+    })));
+    open_sessions_test(&mut app);
+    app.sessions_refreshing = false;
+    press(&mut app, KeyCode::Right);
+    assert!(sessions_view(&app).child.is_some());
+    render_modal(&mut app, 120, 40);
+    let rendered = sessions_active_picker(&app).rendered_values();
+    assert!(!rendered.is_empty());
+    assert!(rendered.iter().all(|id| id.starts_with("child-")));
+    let Some(Effect::Control(Control::SessionTitles { ids, .. })) =
+        app.demand_visible_session_titles()
+    else {
+        panic!("expected a child title request");
+    };
+    assert_eq!(ids, rendered);
+}
+
+#[test]
+fn session_ready_preserves_cached_titles_and_live_title_changes_patch_rows() {
+    let mut app = app_with_catalog(SessionCatalog {
+        entries: vec![
+            se(
+                "root-a",
+                Some("Cached A"),
+                false,
+                Some("root-a"),
+                false,
+                None,
+                100,
+            ),
+            se(
+                "root-b",
+                Some("Old B"),
+                false,
+                Some("root-b"),
+                false,
+                None,
+                90,
+            ),
+        ],
+        root_total: 2,
+        delegated_total: 0,
+    });
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: vec![
+            se("root-a", None, false, Some("root-a"), false, None, 200),
+            se(
+                "root-b",
+                Some("Fresh B"),
+                false,
+                Some("root-b"),
+                false,
+                None,
+                190,
+            ),
+            se(
+                "root-c",
+                Some("New C"),
+                false,
+                Some("root-c"),
+                false,
+                None,
+                180,
+            ),
+        ],
+        root_total: 3,
+        delegated_total: 0,
+    })));
+    let entry = |id: &str| {
+        app.sessions
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap()
+    };
+    assert_eq!(entry("root-a").title.as_deref(), Some("Cached A"));
+    assert!(entry("root-a").title_loaded);
+    assert_eq!(entry("root-b").title.as_deref(), Some("Fresh B"));
+    assert_eq!(entry("root-c").title.as_deref(), Some("New C"));
+
+    let mut app = app_with_catalog(SessionCatalog {
+        entries: vec![se("s1", None, false, Some("s1"), false, None, 100)],
+        root_total: 1,
+        delegated_total: 0,
+    });
+    open_sessions_test(&mut app);
+    app.apply(Update::Title("Renamed live".into()));
+    assert_eq!(
+        app.sessions.entries[0].title.as_deref(),
+        Some("Renamed live")
+    );
+    assert!(app.sessions.entries[0].title_loaded);
+    assert_eq!(
+        sessions_root_picker(&app).items[0].label,
+        "Renamed live",
+        "an open picker follows a live title change"
+    );
+    app.replaying = true;
+    app.apply(Update::Title("Historical title".into()));
+    assert_eq!(
+        app.sessions.entries[0].title.as_deref(),
+        Some("Renamed live"),
+        "replayed title events must not overwrite the live catalog"
+    );
+    app.replaying = false;
+    app.apply(Update::Title(String::new()));
+    assert_eq!(
+        app.sessions.entries[0].title.as_deref(),
+        Some("Renamed live"),
+        "an empty title event must not clear the cached title"
+    );
+}
+
+#[test]
+fn session_refresh_explicit_title_failure_supersedes_cached_title() {
+    let mut unavailable = se("root-a", None, false, Some("root-a"), false, None, 100);
+    unavailable.title_unavailable = true;
+    let previous = SessionCatalog {
+        entries: vec![se(
+            "root-a",
+            Some("Cached A"),
+            false,
+            Some("root-a"),
+            false,
+            None,
+            100,
+        )],
+        root_total: 1,
+        delegated_total: 0,
+    };
+    let mut app = app_with_catalog(previous);
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: vec![unavailable],
+        root_total: 1,
+        delegated_total: 0,
+    })));
+    let entry = &app.sessions.entries[0];
+    assert_eq!(entry.title, None);
+    assert!(entry.title_unavailable);
+    assert!(entry.title_loaded);
+}
+
+#[test]
+fn sessions_picker_close_reopen_drops_stale_title_reply_and_surfaces_failure() {
+    fn unloaded(index: u32) -> SessionEntry {
+        let id = format!("root-{index}");
+        let mut entry = se(
+            &id,
+            None,
+            false,
+            Some(&id),
+            false,
+            None,
+            100 - u64::from(index),
+        );
+        entry.title_loaded = false;
+        entry
+    }
+    let mut app = fresh_app();
+    app.bridge = true;
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..8).map(unloaded).collect(),
+        root_total: 8,
+        delegated_total: 0,
+    })));
+    open_sessions_test(&mut app);
+    app.sessions_refreshing = false;
+    render_modal(&mut app, 120, 40);
+    let Some(Effect::Control(Control::SessionTitles {
+        request_id: old_id,
+        ids: old_ids,
+    })) = app.demand_visible_session_titles()
+    else {
+        panic!("expected an initial title request");
+    };
+
+    press(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    open_sessions_test(&mut app);
+    app.sessions_refreshing = false;
+    // The old reply belongs to the closed picker's request and is ignored.
+    app.apply(Update::SessionTitles {
+        request_id: old_id,
+        result: Ok(old_ids
+            .iter()
+            .map(|id| SessionTitle {
+                id: id.clone(),
+                title: Some("Stale title".into()),
+                unavailable: false,
+            })
+            .collect()),
+    });
+    assert!(
+        app.sessions.entries.iter().all(|entry| !entry.title_loaded),
+        "a late title reply from before reopen must not patch rows"
+    );
+
+    render_modal(&mut app, 120, 40);
+    let Some(Effect::Control(Control::SessionTitles {
+        request_id: new_id,
+        ids: new_ids,
+    })) = app.demand_visible_session_titles()
+    else {
+        panic!("expected a new title request after reopen");
+    };
+    assert_ne!(new_id, old_id);
+    app.apply(Update::SessionTitles {
+        request_id: new_id,
+        result: Err("bridge hiccup".into()),
+    });
+    assert!(app.sessions_titles_pending.is_none());
+    for id in new_ids {
+        let entry = app
+            .sessions
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap();
+        assert_eq!(entry.title, None);
+        assert!(entry.title_unavailable);
+        assert!(entry.title_loaded);
+    }
+}
+
+fn unloaded_root(id: &str, opened_ms: u64) -> SessionEntry {
+    let mut entry = se(id, None, false, Some(id), false, None, opened_ms);
+    entry.title_loaded = false;
+    entry
+}
+
+#[test]
+fn cached_sessions_open_demands_visible_titles_while_refreshing() {
+    let mut app = fresh_app();
+    app.bridge = true;
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..8)
+            .map(|index| unloaded_root(&format!("root-{index}"), 100 - index))
+            .collect(),
+        root_total: 8,
+        delegated_total: 0,
+    })));
+    assert!(app.sessions_complete);
+    assert_eq!(
+        open_sessions_test(&mut app),
+        Some(Effect::Control(Control::Sessions))
+    );
+    assert!(
+        app.sessions_refreshing,
+        "cached open refreshes in background"
+    );
+    render_modal(&mut app, 120, 40);
+    let rendered = sessions_root_picker(&app).rendered_values();
+    assert!(!rendered.is_empty());
+    let Some(Effect::Control(Control::SessionTitles { request_id, ids })) =
+        app.demand_visible_session_titles()
+    else {
+        panic!("visible cached rows must request titles during refresh");
+    };
+    assert_eq!(ids, rendered);
+    assert_eq!(app.sessions_titles_pending, Some((request_id, ids)));
+    assert!(app.demand_visible_session_titles().is_none());
+}
+
+#[test]
+fn title_reply_before_listing_ready_is_preserved_by_ready() {
+    let mut app = fresh_app();
+    app.bridge = true;
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..4)
+            .map(|index| unloaded_root(&format!("root-{index}"), 100 - index))
+            .collect(),
+        root_total: 4,
+        delegated_total: 0,
+    })));
+    open_sessions_test(&mut app);
+    render_modal(&mut app, 120, 40);
+    let Some(Effect::Control(Control::SessionTitles { request_id, ids })) =
+        app.demand_visible_session_titles()
+    else {
+        panic!("expected a title request");
+    };
+    app.apply(Update::SessionTitles {
+        request_id,
+        result: Ok(ids
+            .iter()
+            .map(|id| SessionTitle {
+                id: id.clone(),
+                title: Some(format!("Hydrated {id}")),
+                unavailable: false,
+            })
+            .collect()),
+    });
+    assert!(app.sessions_titles_pending.is_none());
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..4)
+            .map(|index| unloaded_root(&format!("root-{index}"), 200 - index))
+            .collect(),
+        root_total: 4,
+        delegated_total: 0,
+    })));
+    assert!(!app.sessions_refreshing);
+    assert!(app.sessions_titles_pending.is_none());
+    for id in &ids {
+        let entry = app
+            .sessions
+            .entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .unwrap();
+        let expected = format!("Hydrated {id}");
+        assert_eq!(entry.title.as_deref(), Some(expected.as_str()));
+        assert!(entry.title_loaded);
+    }
+}
+
+#[test]
+fn title_reply_after_listing_ready_is_applied() {
+    let mut app = fresh_app();
+    app.bridge = true;
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..8)
+            .map(|index| unloaded_root(&format!("root-{index}"), 100 - index))
+            .collect(),
+        root_total: 8,
+        delegated_total: 0,
+    })));
+    open_sessions_test(&mut app);
+    render_modal(&mut app, 120, 40);
+    let Some(Effect::Control(Control::SessionTitles { request_id, ids })) =
+        app.demand_visible_session_titles()
+    else {
+        panic!("expected a title request");
+    };
+    let pending = (request_id, ids.clone());
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..8)
+            .map(|index| unloaded_root(&format!("root-{index}"), 200 - index))
+            .collect(),
+        root_total: 8,
+        delegated_total: 0,
+    })));
+    assert!(!app.sessions_refreshing);
+    assert_eq!(app.sessions_titles_pending, Some(pending));
+    app.apply(Update::SessionTitles {
+        request_id,
+        result: Ok(ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| SessionTitle {
+                id: id.clone(),
+                title: Some(format!("Late {index}")),
+                unavailable: false,
+            })
+            .collect()),
+    });
+    assert!(app.sessions_titles_pending.is_none());
+    for (index, id) in ids.iter().enumerate() {
+        let entry = app
+            .sessions
+            .entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .unwrap();
+        let expected = format!("Late {index}");
+        assert_eq!(entry.title.as_deref(), Some(expected.as_str()));
+        assert!(entry.title_loaded);
+        let label = sessions_root_picker(&app)
+            .items
+            .iter()
+            .find(|item| item.value == *id)
+            .unwrap()
+            .label
+            .clone();
+        assert_eq!(label, expected);
+    }
+}
+
+#[test]
+fn reopening_while_listing_pending_keeps_pending_title_request() {
+    let mut app = fresh_app();
+    app.bridge = true;
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..8)
+            .map(|index| unloaded_root(&format!("root-{index}"), 100 - index))
+            .collect(),
+        root_total: 8,
+        delegated_total: 0,
+    })));
+    assert_eq!(
+        open_sessions_test(&mut app),
+        Some(Effect::Control(Control::Sessions))
+    );
+    render_modal(&mut app, 120, 40);
+    let Some(Effect::Control(Control::SessionTitles { request_id, ids })) =
+        app.demand_visible_session_titles()
+    else {
+        panic!("expected a title request");
+    };
+    let pending = (request_id, ids.clone());
+    press(&mut app, KeyCode::Esc);
+    assert!(app.modal.is_none());
+    assert!(app.sessions_refreshing);
+
+    assert_eq!(
+        open_sessions_test(&mut app),
+        Some(Effect::Control(Control::Sessions))
+    );
+    assert!(app.sessions_refreshing);
+    assert_eq!(app.sessions_titles_pending, Some(pending));
+    assert!(app.demand_visible_session_titles().is_none());
+    app.apply(Update::SessionTitles {
+        request_id,
+        result: Ok(ids
+            .iter()
+            .map(|id| SessionTitle {
+                id: id.clone(),
+                title: Some(format!("Kept {id}")),
+                unavailable: false,
+            })
+            .collect()),
+    });
+    assert!(app.sessions_titles_pending.is_none());
+    for id in &ids {
+        let entry = app
+            .sessions
+            .entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .unwrap();
+        let expected = format!("Kept {id}");
+        assert_eq!(entry.title.as_deref(), Some(expected.as_str()));
+        assert!(entry.title_loaded);
+    }
+}
+
+/// Another window can retitle a session: each open rereads what it shows, with
+/// the cached title on screen meanwhile and after a failed read.
+#[test]
+fn reopening_sessions_rereads_cached_titles_once() {
+    fn demand(app: &mut App) -> Option<(u64, Vec<String>)> {
+        render_modal(app, 120, 40);
+        match app.demand_visible_session_titles()? {
+            Effect::Control(Control::SessionTitles { request_id, ids }) => Some((request_id, ids)),
+            effect => panic!("unexpected effect: {effect:?}"),
+        }
+    }
+    let listing = || {
+        Update::Sessions(Ok(SessionCatalog {
+            entries: vec![unloaded_root("a", 2), unloaded_root("b", 1)],
+            root_total: 2,
+            delegated_total: 0,
+        }))
+    };
+    let answer = |id: &str, title: Option<&str>| SessionTitle {
+        id: id.into(),
+        title: title.map(Into::into),
+        unavailable: title.is_none(),
+    };
+    let labels = |app: &App| -> Vec<String> {
+        let items = &sessions_root_picker(app).items;
+        items.iter().map(|item| item.label.clone()).collect()
+    };
+    let mut app = fresh_app();
+    app.bridge = true;
+    open_sessions_test(&mut app);
+    app.apply(listing());
+    let (request_id, _) = demand(&mut app).expect("cold titles are read");
+    app.apply(Update::SessionTitles {
+        request_id,
+        result: Ok(vec![answer("a", Some("Old A")), answer("b", Some("Old B"))]),
+    });
+    press(&mut app, KeyCode::Esc);
+
+    open_sessions_test(&mut app);
+    assert_eq!(labels(&app), ["Old A", "Old B"]);
+    let (request_id, ids) = demand(&mut app).expect("cached titles are read again");
+    assert_eq!(ids, ["a", "b"]);
+    app.apply(Update::SessionTitles {
+        request_id,
+        result: Ok(vec![answer("a", Some("New A")), answer("b", None)]),
+    });
+    assert_eq!(labels(&app), ["New A", "Old B"]);
+    app.apply(listing());
+    assert_eq!(labels(&app), ["New A", "Old B"]);
+    assert_eq!(demand(&mut app), None, "one read per open");
+    press(&mut app, KeyCode::Esc);
+
+    open_sessions_test(&mut app);
+    let (request_id, _) = demand(&mut app).expect("the next open reads again");
+    app.apply(Update::SessionTitles {
+        request_id,
+        result: Err("bridge hiccup".into()),
+    });
+    assert_eq!(labels(&app), ["New A", "Old B"]);
+}
+
+/// The transport drops a listing at a switch, so the next open is a new one.
+#[test]
+fn attaching_a_session_ends_the_refresh_it_retired() {
+    let mut app = fresh_app();
+    app.bridge = true;
+    open_sessions_test(&mut app);
+    assert!(app.sessions_refreshing);
+    app.session_started("next".into());
+    assert!(!app.sessions_refreshing);
+}
+
+#[test]
+fn listing_failure_keeps_cached_rows_and_pending_title_batch() {
+    let mut app = fresh_app();
+    app.bridge = true;
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..4)
+            .map(|index| unloaded_root(&format!("root-{index}"), 100 - index))
+            .collect(),
+        root_total: 4,
+        delegated_total: 0,
+    })));
+    open_sessions_test(&mut app);
+    render_modal(&mut app, 120, 40);
+    let Some(Effect::Control(Control::SessionTitles { request_id, ids })) =
+        app.demand_visible_session_titles()
+    else {
+        panic!("expected a title request");
+    };
+    app.apply(Update::Sessions(Err("listing failed".into())));
+    assert_eq!(app.sessions.entries.len(), 4, "cached rows survive failure");
+    assert!(matches!(app.sessions_feed, SessionsFeed::Failed(_)));
+    assert!(!app.sessions_refreshing);
+    assert_eq!(app.sessions_titles_pending, Some((request_id, ids.clone())));
+    app.apply(Update::SessionTitles {
+        request_id,
+        result: Ok(ids
+            .iter()
+            .map(|id| SessionTitle {
+                id: id.clone(),
+                title: Some(format!("After failure {id}")),
+                unavailable: false,
+            })
+            .collect()),
+    });
+    assert!(app.sessions_titles_pending.is_none());
+    for id in &ids {
+        let entry = app
+            .sessions
+            .entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .unwrap();
+        let expected = format!("After failure {id}");
+        assert_eq!(entry.title.as_deref(), Some(expected.as_str()));
+        assert!(entry.title_loaded);
+    }
+}
+
+#[test]
+fn bridge_disconnect_clears_pending_title_request() {
+    let mut app = fresh_app();
+    app.bridge = true;
+    app.apply(Update::Sessions(Ok(SessionCatalog {
+        entries: (0..4)
+            .map(|index| unloaded_root(&format!("root-{index}"), 100 - index))
+            .collect(),
+        root_total: 4,
+        delegated_total: 0,
+    })));
+    open_sessions_test(&mut app);
+    render_modal(&mut app, 120, 40);
+    assert!(matches!(
+        app.demand_visible_session_titles(),
+        Some(Effect::Control(Control::SessionTitles { .. }))
+    ));
+    assert!(app.sessions_titles_pending.is_some());
+    app.apply(Update::Bridge(false));
+    assert!(app.sessions_titles_pending.is_none());
+    assert!(!app.sessions_refreshing);
+    assert!(matches!(app.sessions_feed, SessionsFeed::Unavailable));
+    assert!(app.sessions.entries.is_empty());
 }
 
 #[test]
@@ -10357,7 +11104,7 @@ fn sessions_picker_blocks_rapid_enter_until_refresh_or_explicit_navigation() {
     refreshed
         .entries
         .extend(app.sessions.entries.iter().cloned());
-    app.apply(Update::Sessions(Catalog::Ready(refreshed)));
+    app.apply(Update::Sessions(Ok(refreshed)));
     assert!(!app.sessions_refreshing);
     assert_eq!(
         sessions_root_picker(&app).visible_current().unwrap().value,
@@ -10413,7 +11160,7 @@ fn sessions_picker_blocks_rapid_enter_when_only_current_root_cached() {
             .as_ref()
             .is_some_and(|(text, _, _)| text.contains("Refreshing sessions"))
     );
-    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![
             se(
                 "implementation",
@@ -10492,7 +11239,7 @@ fn conflict_cancel_preserves_attempted_provisional_selection() {
         root_total: 2,
         delegated_total: 0,
     };
-    app.apply(Update::Sessions(Catalog::Ready(initial.clone())));
+    app.apply(Update::Sessions(Ok(initial.clone())));
     app.open_sessions_picker();
     assert_eq!(
         sessions_root_picker(&app).visible_current().unwrap().value,
@@ -10525,7 +11272,7 @@ fn conflict_cancel_preserves_attempted_provisional_selection() {
         ),
     );
     refreshed.root_total = 3;
-    app.apply(Update::Sessions(Catalog::Ready(refreshed)));
+    app.apply(Update::Sessions(Ok(refreshed)));
     press(&mut app, KeyCode::Esc);
     assert!(matches!(app.modal, Some(Modal::Sessions(_))));
     assert_eq!(
@@ -10547,7 +11294,7 @@ fn sessions_view_for_pending(app: &App) -> &SessionsModal {
 }
 
 #[test]
-fn partial_root_eviction_drops_child_view_and_cached_children() {
+fn ready_root_eviction_drops_child_view() {
     let previous = SessionCatalog {
         entries: vec![
             se(
@@ -10585,25 +11332,20 @@ fn partial_root_eviction_drops_child_view_and_cached_children() {
             )
         })
         .collect();
-    let partial = SessionCatalog {
+    let refreshed = SessionCatalog {
         entries: incoming,
         root_total: 250,
         delegated_total: 0,
     };
-    let merged = merge_partial_catalog(&previous, partial.clone());
-    assert_eq!(merged.shown_roots(), 200);
-    assert_eq!(merged.shown_delegated(), 0);
-    assert!(
-        !merged.entries.iter().any(|entry| entry.id == "child-a"),
-        "a cached child of a displaced root must not consume the display window"
-    );
-
     let mut app = app_with_catalog(previous);
     app.open_sessions_picker();
     chord(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     assert!(sessions_view(&app).child.is_some());
-    app.apply(Update::Sessions(Catalog::Partial(partial)));
+    app.apply(Update::Sessions(Ok(refreshed)));
     assert!(sessions_view(&app).child.is_none());
+    assert_eq!(app.sessions.shown_roots(), 200);
+    assert_eq!(app.sessions.shown_delegated(), 0);
+    assert_eq!(app.sessions.root_total, 250);
     assert!(
         app.toast
             .as_ref()
@@ -10658,7 +11400,7 @@ fn sessions_picker_initial_highlight_toggles_previous_and_never_steals_focus() {
         session: "root-a".into(),
     });
     app.apply(Update::Ready);
-    app.apply(Update::Sessions(Catalog::Ready(session_fixture())));
+    app.apply(Update::Sessions(Ok(session_fixture())));
     // Previous none: first listed non-current root.
     open_sessions_test(&mut app);
     assert_eq!(
@@ -10710,7 +11452,7 @@ fn sessions_picker_initial_highlight_toggles_previous_and_never_steals_focus() {
     only_current.entries.retain(|entry| entry.id == "root-a");
     only_current.root_total = 1;
     only_current.delegated_total = 2;
-    app.apply(Update::Sessions(Catalog::Ready(only_current)));
+    app.apply(Update::Sessions(Ok(only_current)));
     open_sessions_test(&mut app);
     assert_eq!(
         sessions_root_picker(&app).current().unwrap().value,
@@ -10728,7 +11470,7 @@ fn sessions_picker_initial_highlight_toggles_previous_and_never_steals_focus() {
         session: "root-a".into(),
     });
     app.apply(Update::Ready);
-    app.apply(Update::Sessions(Catalog::Ready(session_fixture())));
+    app.apply(Update::Sessions(Ok(session_fixture())));
     open_sessions_test(&mut app);
     // Initial highlight is root-b (first non-current); move to root-a.
     assert_eq!(
@@ -10755,7 +11497,7 @@ fn sessions_picker_initial_highlight_toggles_previous_and_never_steals_focus() {
         ),
     );
     refreshed.root_total = 3;
-    app.apply(Update::Sessions(Catalog::Ready(refreshed)));
+    app.apply(Update::Sessions(Ok(refreshed)));
     assert_eq!(
         sessions_root_picker(&app).current().unwrap().value,
         "root-a"
@@ -10768,7 +11510,7 @@ fn sessions_picker_initial_highlight_toggles_previous_and_never_steals_focus() {
         session: "root-a".into(),
     });
     app.apply(Update::Ready);
-    app.apply(Update::Sessions(Catalog::Ready(session_fixture())));
+    app.apply(Update::Sessions(Ok(session_fixture())));
     open_sessions_test(&mut app);
     assert_eq!(
         press(&mut app, KeyCode::Enter),
@@ -10830,7 +11572,7 @@ fn sessions_picker_badges_truncation_copy_and_narrow_rendering() {
         root_total: 3,
         delegated_total: 251,
     };
-    app.apply(Update::Sessions(Catalog::Ready(catalog)));
+    app.apply(Update::Sessions(Ok(catalog)));
     open_sessions_test(&mut app);
     let root = sessions_root_picker(&app);
     assert_eq!(
@@ -10918,7 +11660,7 @@ fn sessions_picker_badges_truncation_copy_and_narrow_rendering() {
         root_total: 2,
         delegated_total: 251,
     };
-    app.apply(Update::Sessions(Catalog::Ready(zero_catalog)));
+    app.apply(Update::Sessions(Ok(zero_catalog)));
     open_sessions_test(&mut app);
     press(&mut app, KeyCode::Tab);
     assert_eq!(
@@ -10987,8 +11729,8 @@ fn bare_resume_unavailable_bridge_gives_exact_id_guidance() {
         picker.empty
     );
 
-    app.apply(Update::Sessions(Catalog::Failed(
-        "Harness bridge is not connected".into(),
+    app.apply(Update::Sessions(Err(
+        "Harness bridge is not connected".into()
     )));
     let picker = sessions_active_picker(&app);
     assert!(picker.hint.contains("/resume <ID>"), "{}", picker.hint);
@@ -13636,7 +14378,7 @@ fn sessions_usage_and_skills() {
         press(&mut app, KeyCode::Enter),
         Some(Effect::Control(Control::Sessions))
     );
-    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![
             SessionEntry {
                 id: "s1".into(),
@@ -13646,6 +14388,7 @@ fn sessions_usage_and_skills() {
                 live: true,
                 delegated: false,
                 title_unavailable: false,
+                title_loaded: true,
                 resume_id: Some("s1".into()),
             },
             SessionEntry {
@@ -13656,6 +14399,7 @@ fn sessions_usage_and_skills() {
                 live: false,
                 delegated: false,
                 title_unavailable: false,
+                title_loaded: true,
                 resume_id: Some("old".into()),
             },
         ],
@@ -17185,6 +17929,7 @@ fn continue_opens_the_session_last_used_here() {
         live: false,
         delegated,
         title_unavailable: false,
+        title_loaded: true,
         resume_id: None,
     };
     let resumed = |last: Option<(&str, u64)>, cwd: &str| {
@@ -17202,7 +17947,7 @@ fn continue_opens_the_session_last_used_here() {
             app.take_effects()
                 .contains(&Effect::Control(Control::Sessions))
         );
-        app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+        app.apply(Update::Sessions(Ok(SessionCatalog {
             entries: vec![
                 entry("old", "/w", 10, false),
                 entry("new", "/w", 20, false),
@@ -18335,6 +19080,357 @@ fn ctrl_c_stops_a_shell_command_from_the_subagent_list() {
         control(&mut app, 'c'),
         Some(Effect::Control(Control::StopShell { run }))
     );
+}
+
+fn prefetch_app(now: Instant) -> App {
+    let mut app = app();
+    app.apply_at(Update::Bridge(true), now);
+    app.take_effects();
+    app
+}
+
+fn catalog_with_roots(ids: &[&str]) -> SessionCatalog {
+    SessionCatalog {
+        entries: ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                se(
+                    id,
+                    Some(id),
+                    false,
+                    Some(id),
+                    false,
+                    None,
+                    1000 - index as u64,
+                )
+            })
+            .collect(),
+        root_total: ids.len(),
+        delegated_total: 0,
+    }
+}
+
+#[test]
+fn session_prefetch_waits_for_first_frame_ready_bridge_and_idle_window() {
+    let start = Instant::now();
+    let idle = SESSIONS_PREFETCH_IDLE;
+    let mut first = prefetch_app(start);
+    assert_eq!(first.deadline(start), None, "no first frame yet");
+    first.apply_at(Update::Notice("still idle".into()), start);
+    assert_eq!(first.deadline(start), None);
+
+    first.first_frame_submitted(start);
+    assert_eq!(first.deadline(start), Some(start + idle));
+    assert!(!first.tick(start + idle - Duration::from_millis(1)));
+    assert!(first.take_effects().is_empty());
+    first.tick(start + idle);
+    assert_eq!(first.take_effects(), [Effect::Control(Control::Sessions)]);
+    assert!(first.sessions_refreshing);
+
+    // Ready is required even after the first frame and bridge are present.
+    let mut connecting = App::new(Info::default());
+    connecting.bridge = true;
+    connecting.first_frame_submitted(start);
+    assert_eq!(connecting.deadline(start), None);
+    let ready_at = start + Duration::from_millis(200);
+    connecting.apply_at(Update::Ready, ready_at);
+    connecting.take_effects();
+    assert_eq!(connecting.deadline(ready_at), Some(ready_at + idle));
+    assert!(!connecting.tick(ready_at + idle - Duration::from_millis(1)));
+    connecting.tick(ready_at + idle);
+    assert_eq!(
+        connecting.take_effects(),
+        [Effect::Control(Control::Sessions)]
+    );
+
+    // Bridge is required too; Ready alone leaves the prefetch unarmed.
+    let mut no_bridge = app();
+    no_bridge.first_frame_submitted(start);
+    assert_eq!(no_bridge.deadline(start), None);
+    let bridge_at = start + Duration::from_millis(150);
+    no_bridge.apply_at(Update::Bridge(true), bridge_at);
+    assert_eq!(no_bridge.deadline(bridge_at), Some(bridge_at + idle));
+}
+
+#[test]
+fn session_prefetch_resets_its_quiet_window_on_input_and_applied_updates() {
+    let start = Instant::now();
+    let idle = SESSIONS_PREFETCH_IDLE;
+
+    let mut input = prefetch_app(start);
+    input.first_frame_submitted(start);
+    let input_at = start + Duration::from_millis(400);
+    input.key_at(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        input_at,
+    );
+    assert_eq!(input.deadline(input_at), Some(input_at + idle));
+    assert!(!input.tick(start + idle));
+    assert!(input.take_effects().is_empty());
+    input.tick(input_at + idle);
+    assert_eq!(input.take_effects(), [Effect::Control(Control::Sessions)]);
+
+    let mut updated = prefetch_app(start);
+    updated.first_frame_submitted(start);
+    let update_at = start + Duration::from_millis(650);
+    updated.apply_at(Update::Notice("quiet update".into()), update_at);
+    assert_eq!(updated.deadline(update_at), Some(update_at + idle));
+    assert!(!updated.tick(start + idle));
+    assert!(updated.take_effects().is_empty());
+    updated.tick(update_at + idle);
+    assert_eq!(updated.take_effects(), [Effect::Control(Control::Sessions)]);
+}
+
+#[test]
+fn session_prefetch_skips_launch_pending_prompt_modal_busy_and_replay() {
+    let start = Instant::now();
+    let idle = SESSIONS_PREFETCH_IDLE;
+
+    for resume in [
+        LaunchResume::Pick,
+        LaunchResume::Latest {
+            cwd: "~".into(),
+            last: None,
+        },
+    ] {
+        let mut app = prefetch_app(start);
+        app.set_launch(Launch {
+            prompt: None,
+            resume,
+        });
+        app.first_frame_submitted(start);
+        assert_eq!(app.deadline(start), None);
+        assert!(!app.tick(start + idle));
+        assert!(app.take_effects().is_empty());
+    }
+
+    let mut prompt = prefetch_app(start);
+    prompt.set_launch(Launch {
+        prompt: Some("fix".into()),
+        resume: LaunchResume::No,
+    });
+    prompt.first_frame_submitted(start);
+    assert_eq!(prompt.deadline(start), None);
+    assert!(!prompt.tick(start + idle));
+    assert!(prompt.take_effects().is_empty());
+
+    let mut pending = prefetch_app(start);
+    pending.draft.paste_text("pending");
+    assert!(matches!(
+        pending.key_at(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), start),
+        Some(Effect::Submit(_))
+    ));
+    assert!(pending.admitting);
+    pending.first_frame_submitted(start);
+    assert_eq!(pending.deadline(start), None);
+    assert!(!pending.tick(start + idle));
+    assert!(pending.take_effects().is_empty());
+
+    let mut modal = prefetch_app(start);
+    modal.modal = Some(Modal::Help);
+    modal.first_frame_submitted(start);
+    assert_eq!(modal.deadline(start), None);
+    assert!(!modal.tick(start + idle));
+    assert!(modal.take_effects().is_empty());
+
+    let mut busy = prefetch_app(start);
+    busy.apply_at(Update::Running(true), start);
+    busy.take_effects();
+    assert!(busy.busy());
+    busy.first_frame_submitted(start);
+    assert_eq!(busy.deadline(start), None);
+    assert!(!busy.tick(start + idle));
+    assert!(busy.take_effects().is_empty());
+
+    let mut replay = prefetch_app(start);
+    replay.apply_at(Update::HistoryStart, start);
+    replay.take_effects();
+    assert!(replay.replaying);
+    replay.first_frame_submitted(start);
+    assert_eq!(replay.deadline(start), None);
+    assert!(!replay.tick(start + idle));
+    assert!(replay.take_effects().is_empty());
+
+    let mut voice = prefetch_app(start);
+    voice.voice_state = crate::voice::State::Recording;
+    voice.first_frame_submitted(start);
+    assert_eq!(voice.deadline(start), None);
+    assert!(!voice.tick(start + idle));
+    assert!(voice.take_effects().is_empty());
+}
+
+#[test]
+fn foreground_session_listing_failure_never_retries_as_background_prefetch() {
+    let start = Instant::now();
+    let idle = SESSIONS_PREFETCH_IDLE;
+    let mut app = prefetch_app(start);
+    app.first_frame_submitted(start);
+    let failed_at = start + Duration::from_millis(200);
+    app.apply_at(
+        Update::Sessions(Err("foreground listing failed".into())),
+        failed_at,
+    );
+    assert!(matches!(app.sessions_feed, SessionsFeed::Failed(_)));
+    assert_eq!(app.deadline(failed_at), None);
+    let later = failed_at + Duration::from_secs(2);
+    app.apply_at(Update::Notice("idle again".into()), later);
+    assert_eq!(app.deadline(later), None);
+    assert!(!app.tick(later + idle));
+    assert!(app.take_effects().is_empty());
+}
+
+#[test]
+fn session_prefetch_cancels_when_eligibility_is_lost_before_firing() {
+    let start = Instant::now();
+    let idle = SESSIONS_PREFETCH_IDLE;
+    let mut app = prefetch_app(start);
+    app.first_frame_submitted(start);
+
+    let lost_at = start + Duration::from_millis(300);
+    app.modal = Some(Modal::Help);
+    app.refresh_sessions_prefetch(lost_at);
+    assert_eq!(app.deadline(lost_at), None);
+    assert!(!app.tick(start + idle));
+    assert!(app.take_effects().is_empty());
+
+    app.modal = None;
+    app.refresh_sessions_prefetch(lost_at);
+    assert_eq!(app.deadline(lost_at), Some(lost_at + idle));
+    assert!(!app.tick(start + idle));
+    app.tick(lost_at + idle);
+    assert_eq!(app.take_effects(), [Effect::Control(Control::Sessions)]);
+
+    let mut complete = prefetch_app(start);
+    complete.apply_at(Update::Sessions(Ok(catalog_with_roots(&["cached"]))), start);
+    complete.take_effects();
+    assert!(complete.sessions_complete);
+    complete.first_frame_submitted(start);
+    assert_eq!(complete.deadline(start), None);
+
+    let mut in_flight = prefetch_app(start);
+    in_flight.sessions_refreshing = true;
+    in_flight.first_frame_submitted(start);
+    assert_eq!(in_flight.deadline(start), None);
+}
+
+#[test]
+fn session_prefetch_is_one_shot_and_failure_is_silent_without_retry() {
+    let start = Instant::now();
+    let idle = SESSIONS_PREFETCH_IDLE;
+    let mut app = prefetch_app(start);
+    app.first_frame_submitted(start);
+    let due = start + idle;
+    app.tick(due);
+    assert_eq!(app.take_effects(), [Effect::Control(Control::Sessions)]);
+    assert!(app.sessions_refreshing);
+
+    // A triggered attempt never re-arms.
+    assert_eq!(app.deadline(due), None);
+    assert!(!app.tick(due + idle));
+    assert!(app.take_effects().is_empty());
+
+    let failed_at = due + Duration::from_millis(50);
+    app.apply_at(
+        Update::Sessions(Err("background scan failed".into())),
+        failed_at,
+    );
+    assert!(app.toast.is_none(), "prefetch failure must not toast");
+    assert!(!app.sessions_refreshing);
+    assert!(!app.sessions_complete);
+    assert!(matches!(app.sessions_feed, SessionsFeed::Failed(_)));
+    // Eligibility is back, yet the failed background attempt does not retry.
+    assert_eq!(app.deadline(failed_at), None);
+    let later = failed_at + Duration::from_millis(500);
+    app.apply_at(Update::Notice("idle again".into()), later);
+    assert_eq!(app.deadline(later), None);
+    app.tick(later + idle + Duration::from_secs(5));
+    assert!(app.take_effects().is_empty());
+
+    // A user open still works normally after the silent failure.
+    assert_eq!(
+        app.open_sessions_picker(),
+        Some(Effect::Control(Control::Sessions))
+    );
+    app.apply_at(
+        Update::Sessions(Ok(catalog_with_roots(&["fresh"]))),
+        later + Duration::from_secs(6),
+    );
+    assert!(app.sessions_complete);
+    assert!(!app.sessions_refreshing);
+    assert_eq!(sessions_root_picker(&app).items.len(), 1);
+}
+
+#[test]
+fn session_prefetch_coalesces_with_picker_open_without_prefetching_titles() {
+    let start = Instant::now();
+    let idle = SESSIONS_PREFETCH_IDLE;
+    let mut app = prefetch_app(start);
+    app.first_frame_submitted(start);
+    app.tick(start + idle);
+    assert_eq!(app.take_effects(), [Effect::Control(Control::Sessions)]);
+    assert!(app.sessions_refreshing);
+    assert!(
+        app.demand_visible_session_titles().is_none(),
+        "no picker means no title demand"
+    );
+
+    // Opening while the prefetch is in flight joins the same listing
+    // generation; the SDK coalesces the duplicate effect.
+    assert_eq!(
+        open_sessions_test(&mut app),
+        Some(Effect::Control(Control::Sessions))
+    );
+    assert!(app.sessions_refreshing);
+    assert!(matches!(app.modal, Some(Modal::Sessions(_))));
+    assert!(app.demand_visible_session_titles().is_none());
+
+    let catalog = SessionCatalog {
+        entries: vec![unloaded_root("root-a", 100), unloaded_root("root-b", 90)],
+        root_total: 2,
+        delegated_total: 0,
+    };
+    app.apply_at(
+        Update::Sessions(Ok(catalog)),
+        start + idle + Duration::from_millis(50),
+    );
+    assert!(app.sessions_complete);
+    assert!(!app.sessions_refreshing);
+    assert_eq!(sessions_root_picker(&app).items.len(), 2);
+
+    // Titles are requested only now, for rows the open picker draws.
+    render_modal(&mut app, 120, 40);
+    assert!(matches!(
+        app.demand_visible_session_titles(),
+        Some(Effect::Control(Control::SessionTitles { .. }))
+    ));
+}
+
+#[test]
+fn completed_session_prefetch_makes_the_first_picker_open_show_cached_rows() {
+    let start = Instant::now();
+    let idle = SESSIONS_PREFETCH_IDLE;
+    let mut app = prefetch_app(start);
+    app.first_frame_submitted(start);
+    app.tick(start + idle);
+    assert_eq!(app.take_effects(), [Effect::Control(Control::Sessions)]);
+
+    let listed_at = start + idle + Duration::from_millis(10);
+    app.apply_at(
+        Update::Sessions(Ok(catalog_with_roots(&["root-a", "root-b"]))),
+        listed_at,
+    );
+    assert!(app.sessions_complete);
+    assert!(app.modal.is_none());
+
+    assert_eq!(
+        open_sessions_test(&mut app),
+        Some(Effect::Control(Control::Sessions))
+    );
+    assert!(matches!(app.sessions_feed, SessionsFeed::Ready));
+    assert!(app.sessions_refreshing);
+    assert_eq!(sessions_root_picker(&app).items.len(), 2);
+    assert_eq!(app.deadline(listed_at), None);
 }
 
 mod agents;

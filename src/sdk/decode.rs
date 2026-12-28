@@ -2,7 +2,7 @@
 
 use crate::transport::{
     AppliedDiffs, FileDiff, PermissionList, PermissionPreset, ProviderModels, SessionCatalog,
-    SessionEntry, SessionInfo, SessionUsage, Todo, TodoStatus, Update,
+    SessionEntry, SessionInfo, SessionTitle, SessionUsage, Todo, TodoStatus, Update,
 };
 use serde_json::Value;
 
@@ -109,18 +109,23 @@ pub(super) fn session_catalog(result: &Value) -> SessionCatalog {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|entry| SessionEntry {
-            id: text(&entry["id"]).unwrap_or_default(),
-            title: text(&entry["title"]).filter(|title| !title.is_empty()),
-            opened_ms: entry["openedAt"]
-                .as_u64()
-                .or_else(|| entry["createdAt"].as_u64())
-                .unwrap_or(0),
-            cwd: text(&entry["cwd"]),
-            live: entry["live"].as_bool().unwrap_or(false),
-            delegated: entry["delegated"].as_bool().unwrap_or(false),
-            title_unavailable: entry["titleUnavailable"].as_bool().unwrap_or(false),
-            resume_id: text(&entry["resumeId"]),
+        .map(|entry| {
+            let title = text(&entry["title"]).filter(|title| !title.is_empty());
+            let title_unavailable = entry["titleUnavailable"].as_bool().unwrap_or(false);
+            SessionEntry {
+                id: text(&entry["id"]).unwrap_or_default(),
+                title_loaded: title.is_some() || title_unavailable,
+                title,
+                opened_ms: entry["openedAt"]
+                    .as_u64()
+                    .or_else(|| entry["createdAt"].as_u64())
+                    .unwrap_or(0),
+                cwd: text(&entry["cwd"]),
+                live: entry["live"].as_bool().unwrap_or(false),
+                delegated: entry["delegated"].as_bool().unwrap_or(false),
+                title_unavailable,
+                resume_id: text(&entry["resumeId"]),
+            }
         })
         .collect();
     // Totals come from the bridge; fall back to the shown counts so a
@@ -135,6 +140,28 @@ pub(super) fn session_catalog(result: &Value) -> SessionCatalog {
             .map_or_else(|| shown(true), |total| (total as usize).max(shown(true))),
         entries,
     }
+}
+
+/// Decodes the exact-title reply for requested session rows. A malformed
+/// payload is refused so the frontend keeps the rows it already has.
+pub(super) fn session_titles(result: &Value) -> Option<Vec<SessionTitle>> {
+    result["sessions"]
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            let id = entry["id"].as_str().filter(|id| !id.is_empty())?;
+            let title = entry["title"]
+                .as_str()
+                .filter(|title| !title.is_empty())
+                .map(str::to_owned);
+            Some(SessionTitle {
+                id: id.to_owned(),
+                unavailable: title.is_none()
+                    && entry["titleUnavailable"].as_bool().unwrap_or(false),
+                title,
+            })
+        })
+        .collect()
 }
 
 /// Hunks one tool result may carry into presentation; more are counted, not kept.

@@ -3,7 +3,7 @@
 use super::{
     BridgeCall, PendingCall, SdkSession, auth_id, command_done,
     controls::{FileQuery, skill_rows},
-    model_catalog, permission_list, session_catalog, session_info, valid_route,
+    model_catalog, permission_list, session_catalog, session_info, session_titles, valid_route,
 };
 use crate::{
     attachments::Image,
@@ -149,22 +149,14 @@ impl SdkSession {
             }
             return Ok(());
         }
-        if let Some(method @ ("models/progress" | "sessions/progress")) = frame["method"].as_str() {
+        if frame["method"] == "models/progress" {
             let params = &frame["params"];
             let request = params["id"]
                 .as_u64()
                 .and_then(|id| self.bridge_calls.get(&id))
                 .map(|pending| &pending.call);
-            match (method, request) {
-                ("models/progress", Some(BridgeCall::Models)) => {
-                    self.emit(Update::Models(Catalog::Partial(model_catalog(params))));
-                }
-                ("sessions/progress", Some(BridgeCall::Sessions { generation }))
-                    if *generation == self.sessions_generation =>
-                {
-                    self.emit(Update::Sessions(Catalog::Partial(session_catalog(params))));
-                }
-                _ => {}
+            if let Some(BridgeCall::Models) = request {
+                self.emit(Update::Models(Catalog::Partial(model_catalog(params))));
             }
             return Ok(());
         }
@@ -369,10 +361,21 @@ impl SdkSession {
             (BridgeCall::Sessions { generation }, error) => {
                 if generation == self.sessions_generation {
                     self.emit(Update::Sessions(match error {
-                        Some(error) => Catalog::Failed(error.to_owned()),
-                        None => Catalog::Ready(session_catalog(result)),
+                        Some(error) => Err(error.to_owned()),
+                        None => Ok(session_catalog(result)),
                     }));
                 }
+            }
+            (BridgeCall::SessionTitles { request_id }, error) => {
+                self.emit(Update::SessionTitles {
+                    request_id,
+                    result: match error {
+                        Some(error) => Err(error.to_owned()),
+                        None => session_titles(result).ok_or_else(|| {
+                            "Harness sent an unreadable session titles reply".into()
+                        }),
+                    },
+                });
             }
             (BridgeCall::Skills, None) => self.emit(Update::Skills(skill_rows(result))),
             (BridgeCall::CompleteSkills, error) => self.emit(Update::SkillMatches(match error {
