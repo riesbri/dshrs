@@ -376,6 +376,10 @@ impl Transport for SdkSession {
                 self.request_sessions();
                 return Ok(());
             }
+            Operation::SessionTitles { request_id, ids } => {
+                self.request_session_titles(request_id, ids);
+                return Ok(());
+            }
             Operation::Skills => {
                 if !self.bridge.as_ref().is_some_and(Bridge::connected) {
                     self.emit(Update::Failed(

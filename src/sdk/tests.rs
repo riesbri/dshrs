@@ -14,8 +14,8 @@ use crate::{
     transport::{
         AppliedDiffs, Approval, AuthPrompt, Catalog, Compaction, CompactionOutcome,
         Control as Operation, FileDiff, Inbound, ModelChange, Outcome, QueueClear, Queued, Reply,
-        Secret, SessionInfo, SessionUsage, SignInOutcome, Stream, SubagentOutcome, Todo,
-        TodoStatus,
+        Secret, SessionInfo, SessionTitle, SessionUsage, SignInOutcome, Stream, SubagentOutcome,
+        Todo, TodoStatus,
     },
     work::model as work,
 };
@@ -488,7 +488,7 @@ fn mock_provider_bridge(sdk: &mut SdkSession) -> BufReader<std::os::unix::net::U
     let mut peer = BufReader::new(peer);
     send_bridge_frame(
         &mut peer,
-        json!({"method": "bridge/ready", "params": {"version": 4}}),
+        json!({"method": "bridge/ready", "params": {"version": 5}}),
     );
     assert_eq!(wait_for_update(sdk), Update::Bridge(true));
     peer
@@ -6231,7 +6231,7 @@ fn resume_waits_for_a_late_bridge_and_reads_the_route_once() {
     assert!(sdk.resume.is_none(), "resume waits for the saved route");
     send_bridge_frame(
         &mut peer,
-        json!({"method": "bridge/ready", "params": {"version": 4}}),
+        json!({"method": "bridge/ready", "params": {"version": 5}}),
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     while sdk
@@ -6954,6 +6954,8 @@ fn session_catalog_carries_bridge_totals_and_falls_back_to_shown() {
     assert_eq!(with_totals.root_total, 205);
     assert_eq!(with_totals.delegated_total, 251);
     assert!(with_totals.roots_truncated() && with_totals.delegated_truncated());
+    assert!(!with_totals.entries[0].title_loaded);
+    assert!(!with_totals.entries[1].title_loaded);
 
     // A reply without totals reports what is shown, never less.
     let without = session_catalog(&json!({
@@ -6965,6 +6967,16 @@ fn session_catalog_carries_bridge_totals_and_falls_back_to_shown() {
     assert_eq!(without.root_total, 1);
     assert_eq!(without.delegated_total, 1);
     assert!(!without.roots_truncated() && !without.delegated_truncated());
+
+    let titled = session_catalog(&json!({
+        "sessions": [
+            {"id": "with-title", "title": "Named"},
+            {"id": "unavailable", "titleUnavailable": true},
+        ],
+    }));
+    assert!(titled.entries.iter().all(|entry| entry.title_loaded));
+    assert_eq!(titled.entries[0].title.as_deref(), Some("Named"));
+    assert!(titled.entries[1].title_unavailable);
 }
 
 #[test]
@@ -8086,6 +8098,7 @@ fn pending_kinds(sdk: &SdkSession) -> Vec<&'static str> {
             BridgeCall::Permissions { .. } => "permissions",
             BridgeCall::ApplyPermission => "apply-permission",
             BridgeCall::Sessions { .. } => "sessions",
+            BridgeCall::SessionTitles { .. } => "session-titles",
             BridgeCall::Skills => "skills",
             BridgeCall::CompleteSkills => "complete-skills",
             BridgeCall::CompleteFiles(_) => "complete-files",
@@ -8963,7 +8976,7 @@ fn bridge_disconnect_fails_every_pending_call() {
             "sessions",
             updates
                 .iter()
-                .any(|update| matches!(update, Update::Sessions(Catalog::Failed(_)))),
+                .any(|update| matches!(update, Update::Sessions(Err(_)))),
         ),
         (
             "action",
@@ -9032,11 +9045,106 @@ fn complete_session_listing(
             update => break update,
         }
     };
-    assert!(
-        matches!(listed, Update::Sessions(Catalog::Ready(_))),
-        "{listed:?}"
-    );
+    assert!(matches!(listed, Update::Sessions(Ok(_))), "{listed:?}");
     request
+}
+
+#[test]
+fn session_titles_request_decodes_rows_and_rejects_malformed_replies() {
+    let mut sdk = session();
+    sdk.admission = None;
+    let mut peer = mock_provider_bridge(&mut sdk);
+    sdk.control(Operation::SessionTitles {
+        request_id: 9,
+        ids: vec!["a".into(), "b".into()],
+    })
+    .unwrap();
+    let request = next_bridge_request(&mut peer);
+    assert_eq!(request["method"], "sessions/titles");
+    assert_eq!(request["params"], json!({"ids": ["a", "b"]}));
+    sdk.bridge_frame(&json!({"id": request["id"], "result": {"sessions": [
+        {"id": "a", "title": "Named"},
+        {"id": "b", "titleUnavailable": true},
+    ]}}))
+    .unwrap();
+    assert_eq!(
+        drain_poll(&mut sdk),
+        [Update::SessionTitles {
+            request_id: 9,
+            result: Ok(vec![
+                SessionTitle {
+                    id: "a".into(),
+                    title: Some("Named".into()),
+                    unavailable: false,
+                },
+                SessionTitle {
+                    id: "b".into(),
+                    title: None,
+                    unavailable: true,
+                },
+            ]),
+        }]
+    );
+
+    sdk.control(Operation::SessionTitles {
+        request_id: 10,
+        ids: vec!["c".into()],
+    })
+    .unwrap();
+    let request = next_bridge_request(&mut peer);
+    sdk.bridge_frame(&json!({"id": request["id"], "result": {"bad": true}}))
+        .unwrap();
+    assert_eq!(
+        drain_poll(&mut sdk),
+        [Update::SessionTitles {
+            request_id: 10,
+            result: Err("Harness sent an unreadable session titles reply".into()),
+        }]
+    );
+}
+
+#[test]
+fn session_titles_end_at_their_deadline_or_an_attachment_change() {
+    let mut sdk = session();
+    sdk.admission = None;
+    let mut peer = mock_provider_bridge(&mut sdk);
+    sdk.control(Operation::SessionTitles {
+        request_id: 1,
+        ids: vec!["a".into()],
+    })
+    .unwrap();
+    assert!(
+        sdk.deadline().is_some(),
+        "a pending title read has its own deadline"
+    );
+    // A lost title reply fails at its deadline with the request id intact.
+    let request = next_bridge_request(&mut peer);
+    let id = request["id"].as_u64().unwrap();
+    sdk.bridge_calls.get_mut(&id).unwrap().deadline = Some(Instant::now());
+    assert_eq!(
+        drain_poll(&mut sdk),
+        [Update::SessionTitles {
+            request_id: 1,
+            result: Err("Timed out waiting for session titles.".into()),
+        }]
+    );
+
+    // An attachment change drops the batch and ignores its late reply.
+    sdk.control(Operation::SessionTitles {
+        request_id: 2,
+        ids: vec!["b".into()],
+    })
+    .unwrap();
+    let id = next_bridge_request(&mut peer)["id"].clone();
+    sdk.attach("other".into(), false).unwrap();
+    assert!(!pending_kinds(&sdk).contains(&"session-titles"));
+    sdk.bridge_frame(&json!({"id": id, "result": {"sessions": [{"id": "b", "title": "Late"}]}}))
+        .unwrap();
+    assert!(
+        !drain_poll(&mut sdk)
+            .iter()
+            .any(|update| matches!(update, Update::SessionTitles { .. }))
+    );
 }
 
 #[test]
@@ -9105,7 +9213,7 @@ fn lost_session_list_reply_times_out_and_allows_a_retry() {
     sdk.bridge_calls.get_mut(&lost).unwrap().deadline = Some(Instant::now());
     assert_eq!(
         drain_poll(&mut sdk),
-        [Update::Sessions(Catalog::Failed(
+        [Update::Sessions(Err(
             "Timed out waiting for the session list.".into()
         ))]
     );
@@ -9140,7 +9248,7 @@ fn start_session_listing(
 /// The problem ordering: `/sessions` starts a profile-wide listing, `/new`
 /// or a resume changes the attachment, and `/sessions` reopens. The fresh
 /// request must be sent rather than dropped behind the old one; the old
-/// listing's progress, Ready and failure must never reach the app, which
+/// listing's Ready and failure must never reach the app, which
 /// would clear its newer refresh guard with a stale catalog.
 #[test]
 fn attachment_switch_suppresses_obsolete_session_listing_and_sends_fresh_one() {
@@ -9162,11 +9270,7 @@ fn attachment_switch_suppresses_obsolete_session_listing_and_sends_fresh_one() {
     assert_ne!(current_id, old_id);
     assert_eq!(session_listing_ids(&sdk), [current_id]);
 
-    // Late progress, Ready and failure for the old generation are ignored.
-    sdk.bridge_frame(&json!({"method": "sessions/progress", "params": {
-        "id": old_id, "sessions": [{"id": "stale"}], "rootTotal": 1, "delegatedTotal": 0
-    }}))
-    .unwrap();
+    // Late Ready and failure for the old generation are ignored.
     sdk.bridge_frame(&json!({"id": old_id, "result": {
         "sessions": [{"id": "stale"}], "rootTotal": 1, "delegatedTotal": 0
     }}))
@@ -9182,7 +9286,7 @@ fn attachment_switch_suppresses_obsolete_session_listing_and_sends_fresh_one() {
     .unwrap();
     let updates = drain_poll(&mut sdk);
     assert_eq!(updates.len(), 1, "{updates:?}");
-    let Update::Sessions(Catalog::Ready(catalog)) = &updates[0] else {
+    let Update::Sessions(Ok(catalog)) = &updates[0] else {
         panic!("expected Ready: {updates:?}");
     };
     assert_eq!(catalog.entries.len(), 1);
@@ -9214,63 +9318,138 @@ fn attachment_switch_suppresses_obsolete_listing_failure() {
         .unwrap();
     assert_eq!(
         drain_poll(&mut sdk),
-        [Update::Sessions(Catalog::Failed("new failed".into()))]
+        [Update::Sessions(Err("new failed".into()))]
     );
     // No duplicate terminal update arrives afterwards.
     assert!(drain_poll(&mut sdk).is_empty());
 }
 
-/// A newer `/sessions` while a listing is pending supersedes the old one:
-/// the newer request is sent fresh, stale progress/Ready/failure are
-/// ignored, and only the latest generation reaches the frontend.
+/// Repeated `/sessions` while a listing is pending coalesces onto that
+/// request: one bridge request and one Ready. Once answered, a later request
+/// starts fresh.
 #[test]
-fn newer_session_listing_supersedes_pending_listing_latest_wins() {
+fn repeated_session_listing_while_pending_coalesces_to_one_request_and_ready() {
     let mut sdk = session();
     sdk.admission = None;
     let mut peer = mock_provider_bridge(&mut sdk);
     let first_id = start_session_listing(&mut sdk, &mut peer);
-    let second_id = start_session_listing(&mut sdk, &mut peer);
-    assert_ne!(first_id, second_id);
-    assert_eq!(session_listing_ids(&sdk), [second_id]);
 
-    // Stale progress and Ready for the superseded listing emit nothing.
-    sdk.bridge_frame(&json!({"method": "sessions/progress", "params": {
-        "id": first_id, "sessions": [{"id": "stale"}], "rootTotal": 1, "delegatedTotal": 0
-    }}))
-    .unwrap();
+    sdk.control(Operation::Sessions).unwrap();
+    assert_eq!(session_listing_ids(&sdk), [first_id]);
+    sdk.control(Operation::Sessions).unwrap();
+    assert_eq!(session_listing_ids(&sdk), [first_id]);
+
     sdk.bridge_frame(&json!({"id": first_id, "result": {
-        "sessions": [{"id": "stale"}], "rootTotal": 1, "delegatedTotal": 0
-    }}))
-    .unwrap();
-    assert!(drain_poll(&mut sdk).is_empty());
-
-    // Progress for the current generation still streams.
-    sdk.bridge_frame(&json!({"method": "sessions/progress", "params": {
-        "id": second_id, "sessions": [{"id": "fresh"}], "rootTotal": 1, "delegatedTotal": 0
-    }}))
-    .unwrap();
-    let partial = drain_poll(&mut sdk);
-    assert!(
-        matches!(partial.as_slice(), [Update::Sessions(Catalog::Partial(catalog))]
-                if catalog.entries.len() == 1 && catalog.entries[0].id == "fresh"),
-        "{partial:?}"
-    );
-
-    // The fresh reply delivers Ready exactly once; the old failure is late.
-    sdk.bridge_frame(&json!({"id": second_id, "result": {
         "sessions": [{"id": "fresh", "openedAt": 2}], "rootTotal": 1, "delegatedTotal": 0
     }}))
     .unwrap();
-    sdk.bridge_frame(&json!({"id": first_id, "error": {"message": "late failure"}}))
-        .unwrap();
     let updates = drain_poll(&mut sdk);
     assert_eq!(updates.len(), 1, "{updates:?}");
     assert!(
-        matches!(&updates[0], Update::Sessions(Catalog::Ready(catalog))
+        matches!(&updates[0], Update::Sessions(Ok(catalog))
                 if catalog.entries.len() == 1 && catalog.entries[0].id == "fresh"),
         "{updates:?}"
     );
     assert!(session_listing_ids(&sdk).is_empty());
+
+    let next_id = start_session_listing(&mut sdk, &mut peer);
+    assert_ne!(next_id, first_id);
+}
+
+/// A coalesced listing request keeps the current generation and its pending
+/// title batch intact.
+#[test]
+fn coalesced_session_listing_keeps_pending_title_batch() {
+    let mut sdk = session();
+    sdk.admission = None;
+    let mut peer = mock_provider_bridge(&mut sdk);
+    let listing_id = start_session_listing(&mut sdk, &mut peer);
+    sdk.control(Operation::SessionTitles {
+        request_id: 7,
+        ids: vec!["a".into()],
+    })
+    .unwrap();
+    let title_request = next_bridge_request(&mut peer);
+    assert_eq!(title_request["method"], "sessions/titles");
+
+    sdk.control(Operation::Sessions).unwrap();
+    assert_eq!(session_listing_ids(&sdk), [listing_id]);
+    assert!(
+        pending_kinds(&sdk).contains(&"session-titles"),
+        "a coalesced listing must not retire its title batch: {:?}",
+        pending_kinds(&sdk)
+    );
+    sdk.bridge_frame(&json!({"id": title_request["id"], "result": {
+        "sessions": [{"id": "a", "title": "Named"}]
+    }}))
+    .unwrap();
+    assert_eq!(
+        drain_poll(&mut sdk),
+        [Update::SessionTitles {
+            request_id: 7,
+            result: Ok(vec![SessionTitle {
+                id: "a".into(),
+                title: Some("Named".into()),
+                unavailable: false,
+            }]),
+        }]
+    );
+    assert_eq!(session_listing_ids(&sdk), [listing_id]);
+}
+
+/// A new listing leaves the title batch alone, sent or already answered: the
+/// frontend may still wait for it, and would never ask for those rows again.
+#[test]
+fn a_new_session_listing_keeps_the_title_batch() {
+    let mut sdk = session();
+    sdk.admission = None;
+    let mut peer = mock_provider_bridge(&mut sdk);
+    let listing_id = start_session_listing(&mut sdk, &mut peer);
+    sdk.control(Operation::SessionTitles {
+        request_id: 7,
+        ids: vec!["a".into()],
+    })
+    .unwrap();
+    let titles_id = next_bridge_request(&mut peer)["id"].clone();
+    // Answered, but not applied when the picker is opened again.
+    sdk.bridge_frame(&json!({"id": listing_id, "result": {"sessions": [{"id": "a"}]}}))
+        .unwrap();
+    start_session_listing(&mut sdk, &mut peer);
+    sdk.bridge_frame(&json!({"id": titles_id, "result": {
+        "sessions": [{"id": "a", "title": "Named"}]
+    }}))
+    .unwrap();
+    // Nor may another listing withdraw the queued titles.
+    sdk.invalidate_sessions_listing();
+    let updates = drain_poll(&mut sdk);
+    assert!(
+        matches!(
+            updates.as_slice(),
+            [Update::SessionTitles { request_id: 7, result: Ok(rows) }] if rows.len() == 1
+        ),
+        "{updates:?}"
+    );
+}
+
+/// A bridge error reply removes the pending listing, so the next `/sessions`
+/// sends a fresh request.
+#[test]
+fn failed_session_listing_reply_allows_retry() {
+    let mut sdk = session();
+    sdk.admission = None;
+    let mut peer = mock_provider_bridge(&mut sdk);
+    let first_id = start_session_listing(&mut sdk, &mut peer);
+    sdk.bridge_frame(&json!({"id": first_id, "error": {"message": "listing failed"}}))
+        .unwrap();
+    assert_eq!(
+        drain_poll(&mut sdk),
+        [Update::Sessions(Err("listing failed".into()))]
+    );
+    assert!(session_listing_ids(&sdk).is_empty());
+
+    let second_id = start_session_listing(&mut sdk, &mut peer);
+    assert_ne!(second_id, first_id);
+    assert_eq!(session_listing_ids(&sdk), [second_id]);
 }
 
 /// A failure already queued for an older generation must be retired when
@@ -9293,7 +9472,7 @@ fn superseding_session_listing_retires_queued_obsolete_session_updates() {
     );
     assert!(matches!(
         sdk.pending.front(),
-        Some(Update::Sessions(Catalog::Failed(_)))
+        Some(Update::Sessions(Err(_)))
     ));
 
     let current_id = start_session_listing(&mut sdk, &mut peer);
@@ -9309,7 +9488,7 @@ fn superseding_session_listing_retires_queued_obsolete_session_updates() {
     let updates = drain_poll(&mut sdk);
     assert_eq!(updates.len(), 1, "{updates:?}");
     assert!(
-        matches!(&updates[0], Update::Sessions(Catalog::Ready(catalog))
+        matches!(&updates[0], Update::Sessions(Ok(catalog))
                 if catalog.entries.len() == 1 && catalog.entries[0].id == "fresh"),
         "{updates:?}"
     );
@@ -9327,7 +9506,12 @@ fn obsolete_session_listing_timeout_is_suppressed_and_latest_fails_once() {
         Some(BridgeCall::Sessions { generation }) => *generation,
         _ => panic!("first listing should be pending"),
     };
+    // Changing the attachment obsoletes the first listing's generation.
+    sdk.attach("resumed".into(), false).unwrap();
+    assert!(session_listing_ids(&sdk).is_empty());
+    sdk.pending.clear();
     let current_id = start_session_listing(&mut sdk, &mut peer);
+    assert_ne!(current_id, first_id);
 
     // Even an explicit terminal failure for the obsolete generation is
     // suppressed rather than reported for the newer refresh.
@@ -9343,7 +9527,7 @@ fn obsolete_session_listing_timeout_is_suppressed_and_latest_fails_once() {
     sdk.bridge_calls.get_mut(&current_id).unwrap().deadline = Some(Instant::now());
     assert_eq!(
         drain_poll(&mut sdk),
-        [Update::Sessions(Catalog::Failed(
+        [Update::Sessions(Err(
             "Timed out waiting for the session list.".into()
         ))]
     );
@@ -9361,15 +9545,19 @@ fn obsolete_session_listing_timeout_is_suppressed_and_latest_fails_once() {
     assert!(session_listing_ids(&sdk).is_empty());
 }
 
-/// A dead bridge resolves only the latest listing with `Catalog::Failed`
+/// A dead bridge resolves only the latest listing with an error
 /// (not the superseded one) and emits no duplicate terminal update.
 #[test]
 fn bridge_loss_fails_only_latest_session_listing_once() {
     let mut sdk = session();
     sdk.admission = None;
     let mut peer = mock_provider_bridge(&mut sdk);
-    start_session_listing(&mut sdk, &mut peer);
-    start_session_listing(&mut sdk, &mut peer);
+    let old_id = start_session_listing(&mut sdk, &mut peer);
+    sdk.attach("resumed".into(), false).unwrap();
+    assert!(session_listing_ids(&sdk).is_empty());
+    sdk.pending.clear();
+    let current_id = start_session_listing(&mut sdk, &mut peer);
+    assert_ne!(current_id, old_id);
     hang_up(peer);
     let updates = poll_until(&mut sdk, "bridge loss", |updates| {
         updates.contains(&Update::Bridge(false))
@@ -9377,14 +9565,14 @@ fn bridge_loss_fails_only_latest_session_listing_once() {
     assert_eq!(
         count(&updates, |update| matches!(
             update,
-            Update::Sessions(Catalog::Failed(_))
+            Update::Sessions(Err(_))
         )),
         1,
         "{updates:?}"
     );
     assert!(
         updates.iter().any(|update| matches!(update,
-                Update::Sessions(Catalog::Failed(message))
+                Update::Sessions(Err(message))
                     if message.contains("Harness bridge"))),
         "{updates:?}"
     );
@@ -9401,7 +9589,7 @@ fn unavailable_bridge_fails_session_listing_terminal() {
     sdk.control(Operation::Sessions).unwrap();
     assert_eq!(
         drain_poll(&mut sdk),
-        [Update::Sessions(Catalog::Failed(
+        [Update::Sessions(Err(
             "Harness bridge is not connected".into()
         ))]
     );

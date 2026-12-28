@@ -268,10 +268,13 @@ impl App {
 
     /// The external editor's result: the new draft, or why it is unchanged.
     pub fn edited(&mut self, result: Result<String, String>) {
+        let now = Instant::now();
         if let Some(serial) = self.editing_paste.take() {
-            return self.paste_edited(serial, result);
+            self.paste_edited(serial, result);
+        } else {
+            self.on_page(|app| app.draft_edited(result));
         }
-        self.on_page(|app| app.draft_edited(result));
+        self.refresh_sessions_prefetch(now);
     }
 
     fn draft_edited(&mut self, result: Result<String, String>) {

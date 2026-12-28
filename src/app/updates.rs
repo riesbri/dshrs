@@ -46,6 +46,7 @@ impl App {
         self.advance_shell();
         self.track_verb(now);
         self.hold_waiting_calls(now);
+        self.refresh_sessions_prefetch(now);
     }
 
     fn apply_update(&mut self, update: Update, now: Instant) {
@@ -166,7 +167,10 @@ impl App {
                 }
                 self.set_running(running);
             }
-            Update::Title(title) => self.title = safe_text_owned(title),
+            Update::Title(title) => {
+                self.note_session_title(&title);
+                self.title = safe_text_owned(title);
+            }
             Update::Model(model) => self.set_route(model, RouteSource::Event),
             Update::RouteCorrected { route, effort } => self.route_corrected(route, effort),
             Update::ModelChange(change) => self.model_changed(change),
@@ -214,6 +218,9 @@ impl App {
             }
             Update::SessionInfo { request_id, result } => self.session_info(request_id, result),
             Update::Sessions(catalog) => self.sessions_listed(catalog),
+            Update::SessionTitles { request_id, result } => {
+                self.session_titles_loaded(request_id, result);
+            }
             Update::SkillMatches(result) => self.skills_matched(result),
             Update::FileMatches { request_id, result } => {
                 self.on_page(|app| app.file_matches(request_id, result));
@@ -673,6 +680,7 @@ impl App {
             self.sessions_complete = false;
             self.sessions_refreshing = false;
             self.sessions_feed = SessionsFeed::Unavailable;
+            self.sessions_titles_pending = None;
             let error = "Harness bridge disconnected";
             self.update_catalog_picker(PickerKind::Models, Some(Vec::new()), error, error);
             let _ = self.project_open_sessions(true);

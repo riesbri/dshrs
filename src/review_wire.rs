@@ -103,6 +103,7 @@ pub fn search(result: &Value) -> SearchPage {
                         live: hit["live"] == true,
                         delegated: false,
                         title_unavailable: false,
+                        title_loaded: true,
                         resume_id: None,
                     },
                     seq: hit["seq"].as_u64()?,

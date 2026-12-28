@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 const PROVIDER_READ_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// Longer than the bridge's own deadline on one title batch, so its per-row
+/// answer normally arrives first.
+const TITLE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The only deadline for Work dashboard reads and controls: the dashboard has
 /// no timer of its own and reports the outcome `fail_call` gives.
 pub(super) const WORK_CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -109,6 +113,10 @@ pub(super) enum BridgeCall {
     /// for it. Only the newest generation may reach the frontend.
     Sessions {
         generation: u64,
+    },
+    /// Exact titles for visible session rows.
+    SessionTitles {
+        request_id: u64,
     },
     Skills,
     /// Skills for the slash menu.
@@ -237,6 +245,7 @@ impl BridgeCall {
             | Self::SessionInfo { .. }
             | Self::RouteRead { .. }
             | Self::Permissions { .. } => Some(PROVIDER_READ_TIMEOUT),
+            Self::SessionTitles { .. } => Some(TITLE_READ_TIMEOUT),
             Self::ResumeRoute { .. } => Some(ROUTE_LOOKUP_TIMEOUT),
             Self::RestoreModel { .. } => Some(MODEL_SELECT_TIMEOUT),
             Self::Steer
@@ -604,10 +613,12 @@ impl SdkSession {
                 if generation != self.sessions_generation {
                     return;
                 }
-                Update::Sessions(Catalog::Failed(reason(
-                    "Timed out waiting for the session list.",
-                )))
+                Update::Sessions(Err(reason("Timed out waiting for the session list.")))
             }
+            BridgeCall::SessionTitles { request_id } => Update::SessionTitles {
+                request_id,
+                result: Err(reason("Timed out waiting for session titles.")),
+            },
             BridgeCall::Skills => Update::Failed(reason(TIMED_OUT)),
             BridgeCall::CompleteSkills => Update::SkillMatches(Err(reason(TIMED_OUT))),
             BridgeCall::CompleteFiles(read) => read.failed(reason(TIMED_OUT)),
@@ -710,10 +721,28 @@ impl SdkSession {
             .retain(|update| !matches!(update, Update::Sessions(_)));
     }
 
-    /// Starts a new session-listing generation. Any older in-flight listing
-    /// becomes obsolete, while the newest request is always sent (or fails as
-    /// unavailable) instead of being absorbed by the pending older one.
+    /// Drops title batches asked for by the previous attachment.
+    pub(super) fn retire_session_titles(&mut self) {
+        self.bridge_calls
+            .retain(|_, pending| !matches!(pending.call, BridgeCall::SessionTitles { .. }));
+        self.pending
+            .retain(|update| !matches!(update, Update::SessionTitles { .. }));
+    }
+
+    /// Reuses an in-flight listing for the current generation, so repeated
+    /// `/sessions` opens share one `sessions/list`. Otherwise starts a new
+    /// generation: older listings become obsolete before the fresh request is
+    /// sent (or fails unavailable). Title batches are left alone: the frontend
+    /// matches them by request id, and may still be waiting for one.
     pub(super) fn request_sessions(&mut self) {
+        if self.bridge_calls.values().any(|pending| {
+            matches!(
+                pending.call,
+                BridgeCall::Sessions { generation } if generation == self.sessions_generation
+            )
+        }) {
+            return;
+        }
         self.invalidate_sessions_listing();
         let generation = self.sessions_generation;
         let mut params = json!({});
@@ -726,6 +755,15 @@ impl SdkSession {
             );
         }
         self.bridge_call("sessions/list", params, BridgeCall::Sessions { generation });
+    }
+
+    /// Requests exact titles for rows the picker is about to show.
+    pub(super) fn request_session_titles(&mut self, request_id: u64, ids: Vec<String>) {
+        self.bridge_call(
+            "sessions/titles",
+            json!({ "ids": ids }),
+            BridgeCall::SessionTitles { request_id },
+        );
     }
 
     pub(super) fn request_providers(&mut self, request_id: u64) {
@@ -766,8 +804,8 @@ impl SdkSession {
     /// failed write is reported through the call, never returned to the loop.
     pub(super) fn bridge_call(&mut self, method: &str, params: Value, call: BridgeCall) {
         // Models keeps its deduplication: a repeat open joins the pending read.
-        // Session listings are sent fresh by `request_sessions`, which first
-        // supersedes the older generation instead of absorbing the newer one.
+        // Session listings coalesce in `request_sessions`, before any
+        // invalidation, so a repeat joins the current generation.
         if matches!(call, BridgeCall::Models)
             && self
                 .bridge_calls

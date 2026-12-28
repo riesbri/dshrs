@@ -18,6 +18,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Faster `/sessions`:** the session list prefetches in the background once startup is idle, so opening the picker shows rows immediately. Visible titles load on demand (and as you scroll or filter) instead of reading every session's log up front, and repeated opens share an in-flight refresh.
 - **Recalled prompts** come back as they looked, with pasted blocks still collapsed. Your draft and any edits to a recalled prompt survive moving through history, and ↑ and ↓ keep browsing when a recalled prompt is a command.
 - **Live line:** the last line of a running tool run stays below its diffs, and follows a thought while it is written instead of showing its first line.
 - **Pastes** of at most three lines and 800 characters stay inline. Tabs and line endings are sent exactly as pasted, and Ctrl+G leaves blocks you do not touch collapsed.

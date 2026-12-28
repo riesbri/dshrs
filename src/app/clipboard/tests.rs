@@ -434,7 +434,7 @@ fn a_late_clipboard_stays_with_the_prompt_it_was_asked_in() {
 fn a_paste_moves_with_the_prompt_into_the_session_continued_at_startup() {
     use crate::{
         app::{Launch, LaunchResume},
-        transport::{Catalog, SessionCatalog, SessionEntry},
+        transport::{SessionCatalog, SessionEntry},
     };
     let mut app = App::new(app().info.clone());
     app.set_launch(Launch {
@@ -447,7 +447,7 @@ fn a_paste_moves_with_the_prompt_into_the_session_continued_at_startup() {
     app.apply(Update::Bridge(true));
     app.apply(Update::Ready);
     control(&mut app, 'v');
-    app.apply(Update::Sessions(Catalog::Ready(SessionCatalog {
+    app.apply(Update::Sessions(Ok(SessionCatalog {
         entries: vec![SessionEntry {
             id: "last".into(),
             title: None,
@@ -456,6 +456,7 @@ fn a_paste_moves_with_the_prompt_into_the_session_continued_at_startup() {
             live: false,
             delegated: false,
             title_unavailable: false,
+            title_loaded: true,
             resume_id: None,
         }],
         root_total: 1,

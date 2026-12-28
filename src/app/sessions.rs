@@ -11,19 +11,24 @@ use crate::{
     review_ui::Review,
     transcript::Cell,
     transport::{
-        Catalog, Control, DELEGATED_SESSION_LIMIT, ModelChange, SESSION_ROOT_LIMIT, SessionCatalog,
-        SessionEntry,
+        Control, DELEGATED_SESSION_LIMIT, ModelChange, SESSION_ROOT_LIMIT, SessionCatalog,
+        SessionEntry, SessionTitle,
     },
+    voice,
     whale::Whale,
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(super) const SESSION_PICKER_HINT: &str = "Enter switch · Ctrl+S subagents · Esc close";
 
 pub(super) const SESSION_REFRESH_HINT: &str = "Refreshing sessions… · ↓ to choose · Esc close";
 
 pub(super) const SESSION_REFRESH_WAIT_HINT: &str = "Refreshing sessions… · Esc close";
+
+/// Quiet time after the last input or applied update before a background
+/// `/sessions` listing may start.
+pub(super) const SESSIONS_PREFETCH_IDLE: Duration = Duration::from_secs(1);
 
 const SESSION_CHILD_HINT: &str = "Enter opens root · Ctrl+S roots · Esc back";
 
@@ -36,6 +41,10 @@ const SESSION_CHILD_FILTER_HINT: &str = "Filter subagents…";
 const SESSION_PICKER_MAX_WIDTH: u16 = 120;
 
 const SESSION_ID_PREVIEW_CHARS: usize = 8;
+
+/// Rows per lazy exact-title request. A filter over the whole list hydrates
+/// in successive batches so one slow log cannot hold every title back.
+const SESSION_TITLE_BATCH: usize = 20;
 
 /// One session's unsent composer state, retained in memory only.
 ///
@@ -61,14 +70,22 @@ pub(super) enum SessionsFeed {
     Idle,
     /// A request was sent while opening the picker.
     Loading,
-    /// Headers arrived while titles hydrate.
-    Partial,
     /// A complete successful listing.
     Ready,
     /// The latest refresh failed; cached rows remain if any.
     Failed(String),
     /// The Harness bridge is unavailable.
     Unavailable,
+}
+
+/// One-shot background `/sessions` listing state. Once attempted it stays
+/// `Done` for this process so a failed background read never repeats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SessionsPrefetch {
+    #[default]
+    Idle,
+    Scheduled(Instant),
+    Done,
 }
 
 /// Enforce the presentation caps independently of the transport, preserving
@@ -102,83 +119,26 @@ pub(super) fn bound_session_catalog(catalog: SessionCatalog) -> SessionCatalog {
     }
 }
 
-/// Merge a streaming partial session catalog over cached rows within the same
-/// caps. Incoming rows are authoritative for lineage, liveness and identity
-/// immediately; only missing cached rows with spare capacity are preserved,
-/// and their titles survive a title-less progress frame.
-pub(super) fn merge_partial_catalog(
-    previous: &SessionCatalog,
-    partial: SessionCatalog,
-) -> SessionCatalog {
-    let mut partial = bound_session_catalog(partial);
-    let root_total = partial.root_total;
-    let delegated_total = partial.delegated_total;
-    let mut roots = 0;
-    let mut delegated = 0;
-    let mut entries = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for incoming in partial.entries.drain(..) {
-        let entry = match previous.entries.iter().find(|old| old.id == incoming.id) {
-            Some(old) => {
-                let mut entry = incoming;
-                if entry.title.is_none() {
-                    entry.title = old.title.clone();
-                }
-                entry.title_unavailable = entry.title_unavailable && entry.title.is_none();
-                entry
-            }
-            None => incoming,
-        };
-        if entry.delegated {
-            delegated += 1;
-        } else {
-            roots += 1;
-        }
-        seen.insert(entry.id.clone());
-        entries.push(entry);
+/// A refreshed row without a title keeps the cached title it had, and whether
+/// that title was read since the picker opened. An explicit failure from the
+/// new listing wins over a cached title.
+fn carry_cached_title(old: &SessionEntry, entry: &mut SessionEntry) {
+    if entry.title.is_none() && !entry.title_unavailable {
+        entry.title.clone_from(&old.title);
+        entry.title_unavailable = old.title_unavailable;
+        entry.title_loaded = old.title_loaded;
     }
-    // Fill missing cached rows within the same caps, roots first so a
-    // cached child is retained only while its root remains displayed.
-    let mut displayed_roots: std::collections::HashSet<String> = entries
-        .iter()
-        .filter(|entry| !entry.delegated)
-        .map(|entry| entry.id.clone())
-        .collect();
-    for old in &previous.entries {
-        if old.delegated || seen.contains(&old.id) {
-            continue;
+}
+
+/// Replace a complete listing while preserving titles already cached by row
+/// identity. Membership, order and totals stay the new listing's authority.
+fn merge_ready_catalog(previous: &SessionCatalog, mut catalog: SessionCatalog) -> SessionCatalog {
+    for entry in &mut catalog.entries {
+        if let Some(old) = previous.entries.iter().find(|old| old.id == entry.id) {
+            carry_cached_title(old, entry);
         }
-        if roots >= SESSION_ROOT_LIMIT {
-            break;
-        }
-        roots += 1;
-        displayed_roots.insert(old.id.clone());
-        seen.insert(old.id.clone());
-        entries.push(old.clone());
     }
-    for old in &previous.entries {
-        if !old.delegated || seen.contains(&old.id) {
-            continue;
-        }
-        if delegated >= DELEGATED_SESSION_LIMIT {
-            break;
-        }
-        if !old
-            .resume_id
-            .as_deref()
-            .is_some_and(|root| displayed_roots.contains(root))
-        {
-            continue;
-        }
-        delegated += 1;
-        seen.insert(old.id.clone());
-        entries.push(old.clone());
-    }
-    SessionCatalog {
-        entries,
-        root_total: root_total.max(roots),
-        delegated_total: delegated_total.max(delegated),
-    }
+    bound_session_catalog(catalog)
 }
 
 pub(super) fn ago(created_ms: u64) -> String {
@@ -407,15 +367,21 @@ impl App {
         .then_some(self.info.session.as_str())
     }
 
+    /// A row with no title to show or filter by until it is read.
+    fn awaits_title(session: &SessionEntry) -> bool {
+        session.title.is_none() && !session.title_loaded
+    }
+
     fn session_label(session: &SessionEntry) -> String {
-        session.title.clone().unwrap_or_else(|| {
-            if session.title_unavailable {
-                "(title unavailable)"
-            } else {
-                "(untitled)"
-            }
-            .into()
-        })
+        if let Some(title) = &session.title {
+            title.clone()
+        } else if session.title_unavailable {
+            "(title unavailable)".into()
+        } else if Self::awaits_title(session) {
+            "(loading title)".into()
+        } else {
+            "(untitled)".into()
+        }
     }
 
     fn short_session_id(id: &str) -> &str {
@@ -539,7 +505,13 @@ impl App {
     /// Root no-match copy only mentions root truncation; delegated truncation
     /// says nothing about whether an unshown root matches.
     fn sessions_root_no_matches(&self, catalog: &SessionCatalog) -> String {
-        if catalog.roots_truncated() {
+        if catalog
+            .entries
+            .iter()
+            .any(|entry| !entry.delegated && Self::awaits_title(entry))
+        {
+            "Loading session titles…".to_owned()
+        } else if catalog.roots_truncated() {
             "No match in the shown sessions — older sessions may not be listed. \
              Try /sessions <text> or /resume <ID>."
                 .to_owned()
@@ -567,9 +539,7 @@ impl App {
                 "No sessions in this Harness profile yet".into()
             }
             SessionsFeed::Ready => String::new(),
-            SessionsFeed::Idle | SessionsFeed::Loading | SessionsFeed::Partial => {
-                "Loading sessions from Harness…".into()
-            }
+            SessionsFeed::Idle | SessionsFeed::Loading => "Loading sessions from Harness…".into(),
         }
     }
 
@@ -577,7 +547,6 @@ impl App {
         let back = if child { "Esc back" } else { "Esc close" };
         match &self.sessions_feed {
             SessionsFeed::Loading => "Refreshing sessions from Harness…".into(),
-            SessionsFeed::Partial => "Loading session titles…".into(),
             SessionsFeed::Failed(error) => {
                 format!("{} · /resume <ID> exact ID · {back}", safe_text(error))
             }
@@ -636,9 +605,7 @@ impl App {
         match &self.sessions_feed {
             SessionsFeed::Failed(error) => Self::session_failure_empty(error),
             SessionsFeed::Unavailable => Self::session_unavailable_empty().into(),
-            SessionsFeed::Loading | SessionsFeed::Partial | SessionsFeed::Idle => {
-                "Loading sessions from Harness…".into()
-            }
+            SessionsFeed::Loading | SessionsFeed::Idle => "Loading sessions from Harness…".into(),
             SessionsFeed::Ready if catalog.delegated_truncated() => format!(
                 "0 shown · subagent list limited ({} of {} in list)\n{} may have older subagents; Harness returned only the newest subagents.",
                 catalog.shown_delegated(),
@@ -652,8 +619,14 @@ impl App {
         }
     }
 
-    fn child_sessions_no_matches(&self, catalog: &SessionCatalog) -> String {
-        if catalog.delegated_truncated() {
+    fn child_sessions_no_matches(&self, catalog: &SessionCatalog, root_id: &str) -> String {
+        if catalog.entries.iter().any(|entry| {
+            entry.delegated
+                && entry.resume_id.as_deref() == Some(root_id)
+                && Self::awaits_title(entry)
+        }) {
+            "Loading session titles…".into()
+        } else if catalog.delegated_truncated() {
             format!(
                 "No match in the shown subagents · subagent list limited ({} of {} in list)",
                 catalog.shown_delegated(),
@@ -735,11 +708,10 @@ impl App {
         roots.first().map(|entry| entry.id.clone())
     }
 
-    /// One projection drives first open, streamed progress/refresh and return
-    /// from conflict. Complete successful listings reconcile by stable ID and
-    /// may invalidate a vanished deliberate selection; partial updates carry
-    /// authoritative lineage within the display caps, and a provisional
-    /// highlight follows refreshed data until the user moves or filters.
+    /// One projection drives first open, refresh and return from conflict.
+    /// Complete successful listings reconcile by stable ID and may invalidate
+    /// a vanished deliberate selection; a provisional highlight follows
+    /// refreshed data until the user moves or filters.
     fn project_session_view(&self, view: &mut SessionsModal, complete: bool) -> Option<String> {
         let catalog = &self.sessions;
         let mut notice = None;
@@ -791,7 +763,7 @@ impl App {
                 child.picker.title = self.child_sessions_title(catalog, &child.root_id, shown);
                 child.picker.hint = self.session_feed_hint(true);
                 child.picker.empty = self.child_sessions_empty(catalog, &child.root_id);
-                child.picker.no_matches = self.child_sessions_no_matches(catalog);
+                child.picker.no_matches = self.child_sessions_no_matches(catalog, &child.root_id);
                 view.child = Some(child);
             }
         }
@@ -820,6 +792,73 @@ impl App {
         }
     }
 
+    /// Whether a background listing may be armed or sent now.
+    fn sessions_prefetch_eligible(&self) -> bool {
+        self.first_frame
+            && self.bridge
+            && self.connection == Connection::Ready
+            && self.launch.is_none()
+            && self.modal.is_none()
+            && self.interactions.is_empty()
+            && !self.replaying
+            && !self.busy()
+            && self.compacting.is_none()
+            && !self.shell_running()
+            && !matches!(
+                self.voice_state,
+                voice::State::Recording | voice::State::Finalizing
+            )
+            && !self.sessions_complete
+            && !self.sessions_refreshing
+    }
+
+    /// Rearms the one-shot prefetch after input or an applied update. Once it
+    /// was attempted, nothing re-arms it; losing eligibility cancels a due
+    /// time before it fires.
+    pub(super) fn refresh_sessions_prefetch(&mut self, now: Instant) {
+        if self.sessions_prefetch == SessionsPrefetch::Done {
+            return;
+        }
+        self.sessions_prefetch = if self.sessions_prefetch_eligible() {
+            SessionsPrefetch::Scheduled(now + SESSIONS_PREFETCH_IDLE)
+        } else {
+            SessionsPrefetch::Idle
+        };
+    }
+
+    /// Records the first submitted frame; prefetch waits for it so boot and
+    /// the first draw are untouched.
+    pub fn first_frame_submitted(&mut self, now: Instant) {
+        self.first_frame = true;
+        self.refresh_sessions_prefetch(now);
+    }
+
+    pub(super) fn sessions_prefetch_deadline(&self) -> Option<Instant> {
+        match self.sessions_prefetch {
+            SessionsPrefetch::Scheduled(at) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Fires the background listing once its quiet window has passed. The
+    /// ordinary listing path populates the cache and coalesces with a picker
+    /// opened while it is in flight.
+    pub(super) fn sessions_prefetch_tick(&mut self, now: Instant) {
+        let SessionsPrefetch::Scheduled(at) = self.sessions_prefetch else {
+            return;
+        };
+        if now < at {
+            return;
+        }
+        if !self.sessions_prefetch_eligible() {
+            self.sessions_prefetch = SessionsPrefetch::Idle;
+            return;
+        }
+        self.sessions_prefetch = SessionsPrefetch::Done;
+        self.sessions_refreshing = true;
+        self.effects.push(Effect::Control(Control::Sessions));
+    }
+
     pub(super) fn open_sessions_picker(&mut self) -> Option<Effect> {
         self.sessions_feed = if self.sessions_complete {
             // Cached rows are usable immediately; the refresh updates them.
@@ -841,6 +880,17 @@ impl App {
         self.cancel_selection();
         self.tool_inspector = None;
         self.modal = Some(Modal::Sessions(Box::new(SessionsModal::new(picker))));
+        if !self.sessions_refreshing {
+            // This open rereads titles, so an older batch no longer counts.
+            // An open that joins a refresh in flight also keeps its batch.
+            self.sessions_titles_pending = None;
+            // Another window may have retitled a session since it was read, so
+            // cached titles stay on screen but are read again as rows show.
+            for entry in &mut self.sessions.entries {
+                entry.title_loaded = false;
+                entry.title_unavailable = false;
+            }
+        }
         self.sessions_refreshing = true;
         let complete = self.sessions_view_complete();
         if let Some(notice) = self.project_open_sessions(complete) {
@@ -904,6 +954,9 @@ impl App {
         self.cancel_selection();
         self.voice_cancel();
         self.pending_session_view = None;
+        // The transport retired both with the old attachment.
+        self.sessions_refreshing = false;
+        self.sessions_titles_pending = None;
         self.find = None;
         let outgoing = std::mem::take(&mut self.info.session);
         if self.session_attached && !outgoing.is_empty() && outgoing != session {
@@ -1272,18 +1325,10 @@ impl App {
         self.viewport.follow_tail();
     }
 
-    pub(super) fn sessions_listed(&mut self, catalog: Catalog<SessionCatalog>) {
-        match catalog {
-            Catalog::Partial(sessions) => {
-                self.sessions = merge_partial_catalog(&self.sessions, sessions);
-                self.sessions_complete = false;
-                self.sessions_feed = SessionsFeed::Partial;
-                if let Some(notice) = self.project_open_sessions(false) {
-                    self.notify(notice, Tone::Warning);
-                }
-            }
-            Catalog::Ready(sessions) => {
-                self.sessions = bound_session_catalog(sessions);
+    pub(super) fn sessions_listed(&mut self, result: Result<SessionCatalog, String>) {
+        match result {
+            Ok(sessions) => {
+                self.sessions = merge_ready_catalog(&self.sessions, sessions);
                 self.sessions_complete = true;
                 self.sessions_refreshing = false;
                 self.sessions_feed = SessionsFeed::Ready;
@@ -1292,7 +1337,10 @@ impl App {
                 }
                 self.continue_latest();
             }
-            Catalog::Failed(error) => {
+            Err(error) => {
+                // A foreground failure was already attempted; never retry it
+                // later as a silent background prefetch.
+                self.sessions_prefetch = SessionsPrefetch::Done;
                 if self.launch.as_ref().is_some_and(|launch| launch.listing) {
                     self.launch = None;
                     self.notify_failure(&format!("Could not find the latest session: {error}"));
@@ -1302,6 +1350,122 @@ impl App {
                 if let Some(notice) = self.project_open_sessions(false) {
                     self.notify(notice, Tone::Warning);
                 }
+            }
+        }
+    }
+
+    /// Asks the bridge for exact titles of the rows the picker will show next.
+    /// The visibility demand comes from the frame that was just drawn; a
+    /// non-empty filter asks for every unloaded row in the active view so
+    /// filtering by title can still find rows whose title is not loaded yet.
+    pub(crate) fn demand_visible_session_titles(&mut self) -> Option<Effect> {
+        if !self.bridge || self.sessions_titles_pending.is_some() {
+            return None;
+        }
+        let Some(Modal::Sessions(view)) = &self.modal else {
+            return None;
+        };
+        let picker = view.active();
+        let candidates = if picker.query.text().is_empty() {
+            picker.rendered_values()
+        } else {
+            picker.items.iter().map(|item| item.value.clone()).collect()
+        };
+        let mut ids = Vec::new();
+        for id in candidates {
+            if ids.len() >= SESSION_TITLE_BATCH {
+                break;
+            }
+            if ids.contains(&id) {
+                continue;
+            }
+            let Some(entry) = self.sessions.entries.iter().find(|entry| entry.id == id) else {
+                continue;
+            };
+            if entry.title_loaded {
+                continue;
+            }
+            ids.push(id);
+        }
+        if ids.is_empty() {
+            return None;
+        }
+        self.sessions_title_request = self.sessions_title_request.wrapping_add(1);
+        let request_id = self.sessions_title_request;
+        self.sessions_titles_pending = Some((request_id, ids.clone()));
+        Some(Effect::Control(Control::SessionTitles { request_id, ids }))
+    }
+
+    pub(super) fn session_titles_loaded(
+        &mut self,
+        request_id: u64,
+        result: Result<Vec<SessionTitle>, String>,
+    ) {
+        let Some((pending, ids)) = self.sessions_titles_pending.take() else {
+            return;
+        };
+        if pending != request_id {
+            self.sessions_titles_pending = Some((pending, ids));
+            return;
+        }
+        let rows = result.unwrap_or_default();
+        let mut changed = false;
+        for id in &ids {
+            let Some(entry) = self
+                .sessions
+                .entries
+                .iter_mut()
+                .find(|entry| entry.id == *id && !entry.title_loaded)
+            else {
+                continue;
+            };
+            match rows.iter().find(|row| row.id == *id) {
+                Some(row) if !row.unavailable => {
+                    entry.title = row.title.clone().filter(|title| !title.is_empty());
+                    entry.title_unavailable = false;
+                }
+                // A failed recheck keeps the title the row already shows.
+                _ => entry.title_unavailable = entry.title.is_none(),
+            }
+            entry.title_loaded = true;
+            changed = true;
+        }
+        if changed {
+            let complete = self.sessions_view_complete();
+            if let Some(notice) = self.project_open_sessions(complete) {
+                self.notify(notice, Tone::Warning);
+            }
+        }
+    }
+
+    /// Keeps a cached picker row current when Harness reports the attached
+    /// session's live title change. Replayed history can carry older title
+    /// events, so only live non-empty titles update the transient catalog.
+    pub(super) fn note_session_title(&mut self, title: &str) {
+        if self.replaying || title.is_empty() {
+            return;
+        }
+        let id = &self.info.session;
+        let title = Some(title.to_owned());
+        let changed = {
+            let Some(entry) = self
+                .sessions
+                .entries
+                .iter_mut()
+                .find(|entry| entry.id == *id)
+            else {
+                return;
+            };
+            let changed = entry.title != title || entry.title_unavailable || !entry.title_loaded;
+            entry.title_unavailable = false;
+            entry.title_loaded = true;
+            entry.title = title;
+            changed
+        };
+        if changed {
+            let complete = self.sessions_view_complete();
+            if let Some(notice) = self.project_open_sessions(complete) {
+                self.notify(notice, Tone::Warning);
             }
         }
     }

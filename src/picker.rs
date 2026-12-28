@@ -7,7 +7,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::Paragraph,
 };
-use std::{borrow::Cow, cell::Cell};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+};
 use unicode_width::UnicodeWidthStr;
 
 /// One choice in a [`Picker`].
@@ -88,6 +91,8 @@ pub struct Picker {
     top: Cell<Option<u32>>,
     /// First row last drawn, and the last one that still fills the list.
     drawn: Cell<(u32, u32)>,
+    /// Indices into `items` drawn on the last frame, for lazy metadata reads.
+    rendered: RefCell<Vec<usize>>,
 }
 
 pub enum Choice {
@@ -122,6 +127,7 @@ impl Picker {
             docked: false,
             top: Cell::new(None),
             drawn: Cell::new((0, 0)),
+            rendered: RefCell::new(Vec::new()),
         }
     }
 
@@ -167,6 +173,7 @@ impl Picker {
 
     pub fn set_stacked(&mut self, stacked: bool) {
         self.stacked = stacked;
+        self.rendered.borrow_mut().clear();
     }
 
     /// New page, not a refresh of the list the filter/selection belonged to.
@@ -175,12 +182,14 @@ impl Picker {
         self.selected = Focus::Row(0);
         self.top.set(None);
         self.items = items;
+        self.rendered.borrow_mut().clear();
     }
 
     /// Replaces the items, keeping the filter and the selected value if present.
     pub fn set_items(&mut self, items: Vec<Item>) {
         let previous = self.current().map(|item| item.value.clone());
         self.items = items;
+        self.rendered.borrow_mut().clear();
         self.selected = Focus::Row(
             previous
                 .and_then(|value| self.visible().position(|item| item.value == value))
@@ -196,6 +205,7 @@ impl Picker {
     pub fn refresh_items(&mut self, items: Vec<Item>) {
         let previous = self.current().map(|item| item.value.clone());
         self.items = items;
+        self.rendered.borrow_mut().clear();
         if let Some(value) = previous {
             self.selected = if let Some(index) = self.visible().position(|item| item.value == value)
             {
@@ -270,6 +280,17 @@ impl Picker {
             Focus::Row(index) => self.visible().nth(*index),
             Focus::Hidden(_) | Focus::Lost => None,
         }
+    }
+
+    /// Values of the rows drawn on the last frame, in display order. Owners
+    /// use this to fetch details lazily for only what is on screen.
+    pub fn rendered_values(&self) -> Vec<String> {
+        self.rendered
+            .borrow()
+            .iter()
+            .filter_map(|&index| self.items.get(index))
+            .map(|item| item.value.clone())
+            .collect()
     }
 
     fn selected_row(&self) -> Option<usize> {
@@ -380,6 +401,8 @@ impl Picker {
     /// transcript's area; one too short for it falls back to the centre.
     pub fn render_in(&self, frame: &mut Frame, dock: Rect) {
         let t = theme::get();
+        let mut drawn = std::mem::take(&mut *self.rendered.borrow_mut());
+        drawn.clear();
         let docked = self.docked && dock.height >= Self::MIN_DOCK;
         if !self.docked {
             crate::dialog::backdrop(frame);
@@ -589,6 +612,7 @@ impl Picker {
                 if remaining == 0 {
                     break;
                 }
+                drawn.push(visible[index]);
                 clickable(index, budget - remaining, remaining.min(2));
                 let chosen = selected == Some(index);
                 let marker = if chosen {
@@ -688,7 +712,9 @@ impl Picker {
                 .unwrap_or(0)
                 .saturating_sub(budget.saturating_sub(1));
             let start = scrolled(start, budget);
-            for (index, item) in visible_items.iter().enumerate().skip(start).take(budget) {
+            let count = visible_items.len().saturating_sub(start).min(budget);
+            drawn.extend(visible.iter().skip(start).take(count).copied());
+            for (index, item) in visible_items.iter().enumerate().skip(start).take(count) {
                 clickable(index, index - start, 1);
                 let chosen = selected == Some(index);
                 let label = truncate(&item.label, labels);
@@ -756,6 +782,7 @@ impl Picker {
                 rows.push(Line::from(spans));
             }
         }
+        *self.rendered.borrow_mut() = drawn;
         if notes > 0
             && let Some(item) = selected.and_then(|index| visible_items.get(index))
         {

@@ -67,7 +67,7 @@ class Bridge:
         self.handlers = handlers or {}
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.socket.connect(str(Path(argv[-1]).with_name("bridge.sock")))
-        self.send({"method": "bridge/ready", "params": {"version": 4}})
+        self.send({"method": "bridge/ready", "params": {"version": 5}})
         threading.Thread(target=self._serve, daemon=True).start()
 
     def send(self, frame):

@@ -273,6 +273,7 @@ impl App {
         } else {
             self.on_page(|app| app.paste(text));
         }
+        self.refresh_sessions_prefetch(Instant::now());
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -341,7 +342,9 @@ impl App {
     }
 
     pub(super) fn handle_key_with_voice(&mut self, key: KeyEvent, now: Instant) -> Option<Effect> {
-        self.on_page(|app| app.page_key(key, now))
+        let effect = self.on_page(|app| app.page_key(key, now));
+        self.refresh_sessions_prefetch(now);
+        effect
     }
 
     fn page_key(&mut self, mut key: KeyEvent, now: Instant) -> Option<Effect> {

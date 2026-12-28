@@ -30,7 +30,7 @@ use pointer::WordClick;
 use providers::{ADD_CUSTOM_PROVIDER, AuthAttempt, ProviderRead, derived_reference};
 use routing::{REASONING_FLASH, ReasoningCycle, RouteSource, effort_items, next_effort};
 use session_info::{ContextSample, InfoFor, REFRESHING_CONTEXT};
-use sessions::{SessionStash, SessionsFeed};
+use sessions::{SessionStash, SessionsFeed, SessionsPrefetch};
 use submission::UncertainSubmission;
 use tool_inspector::ToolInspectorKey;
 use updates::display_todos;
@@ -520,6 +520,16 @@ pub struct App {
     sessions_refreshing: bool,
     /// How the latest session listing read stands, for picker copy.
     sessions_feed: SessionsFeed,
+    /// One-shot background `/sessions` prefetch, armed after the first frame
+    /// and a quiet idle window.
+    sessions_prefetch: SessionsPrefetch,
+    /// Whether the first frame has been submitted. A background prefetch
+    /// waits for it so boot and the first draw stay untouched.
+    first_frame: bool,
+    /// Next request id for lazily hydrated session titles.
+    sessions_title_request: u64,
+    /// The one in-flight exact-title batch and the row ids it covers.
+    sessions_titles_pending: Option<(u64, Vec<String>)>,
     /// Previous really-attached session ID, for the next picker's initial
     /// highlight. In memory only; failed/conflicted switches never set it.
     previous_session: Option<String>,
@@ -720,6 +730,10 @@ impl App {
             sessions_complete: false,
             sessions_refreshing: false,
             sessions_feed: SessionsFeed::default(),
+            sessions_prefetch: SessionsPrefetch::default(),
+            first_frame: false,
+            sessions_title_request: 0,
+            sessions_titles_pending: None,
             previous_session: None,
             session_attached: false,
             signing_in: None,
@@ -1344,6 +1358,7 @@ impl App {
             },
             self.work_deadline(),
             self.stop_confirm.deadline(),
+            self.sessions_prefetch_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -1361,6 +1376,7 @@ impl App {
     pub fn tick(&mut self, now: Instant) -> bool {
         let mut redraw = self.work_tick(now);
         self.stop_confirm.tick(now);
+        self.sessions_prefetch_tick(now);
         if let Some(Modal::Work(ui)) = &mut self.modal
             && ui.deadline(now).is_some_and(|at| now >= at)
         {

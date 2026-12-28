@@ -312,6 +312,7 @@ impl SdkSession {
         // A listing asked for by the previous attachment must not complete a
         // refresh after this switch.
         self.invalidate_sessions_listing();
+        self.retire_session_titles();
         self.admission = None;
         self.admission_abandoned = false;
         self.admission_native = false;

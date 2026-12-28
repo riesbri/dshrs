@@ -124,7 +124,7 @@ async function openBridge(t, services) {
   ;[peer] = await connected
   const lines = createInterface({ input: peer })[Symbol.asyncIterator]()
   const ready = JSON.parse((await lines.next()).value)
-  assert.deepEqual(ready.params, { version: 4 })
+  assert.deepEqual(ready.params, { version: 5 })
   let id = 0
   return async (method, params) => {
     peer.write(JSON.stringify({ id: ++id, method, params }) + '\n')
