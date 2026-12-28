@@ -145,7 +145,7 @@ impl App {
             // An open dashboard shows the previous route's detail; re-read it
             // whether or not the footer meter is on. Its newer sequence
             // supersedes older reads, and the meter follows it.
-            if matches!(self.modal, Some(Modal::Context { .. }))
+            if self.modal.as_mut().and_then(Modal::main_context).is_some()
                 && self.bridge
                 && self.connection == Connection::Ready
             {
@@ -156,7 +156,7 @@ impl App {
                     cache_seq,
                     verified: self.context_verified,
                 }) {
-                    if let Some(Modal::Context { view, .. }) = &mut self.modal {
+                    if let Some(view) = self.modal.as_mut().and_then(Modal::main_context) {
                         view.note_first_once(REFRESHING_CONTEXT);
                     }
                     self.effects.push(effect);
@@ -177,7 +177,7 @@ impl App {
                 InfoFor::Context { .. } | InfoFor::ContextMeter { .. }
             )
         });
-        if matches!(self.modal, Some(Modal::Context { .. })) {
+        if self.modal.as_mut().and_then(Modal::main_context).is_some() {
             self.modal = None;
         }
         if cancelled_context {

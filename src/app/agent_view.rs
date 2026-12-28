@@ -6,8 +6,8 @@
 //! selection, find and editing work on whichever conversation is on screen.
 
 use super::{
-    App, Browsing, Committing, Effect, LiveLayout, SteerPresentation, Tone, WordClick,
-    submission::prompt_text,
+    App, Browsing, Committing, Effect, InfoFor, LiveLayout, SteerPresentation, Tone, WordClick,
+    agent_facts::Facts, submission::prompt_text,
 };
 use crate::{
     attachments::Image,
@@ -182,7 +182,7 @@ pub struct AgentView {
     entered: bool,
     messages: Vec<Message>,
     early: Vec<EarlyRead>,
-    model: Option<String>,
+    pub(super) facts: Facts,
     /// The user stepped in, so the end of its turn is worth a word.
     stepped_in: bool,
 }
@@ -196,9 +196,8 @@ impl AgentView {
         &self.status
     }
 
-    /// The model it runs on, once Harness said.
-    pub fn model(&self) -> Option<&str> {
-        self.model.as_deref()
+    pub(super) fn facts(&self) -> &Facts {
+        &self.facts
     }
 }
 
@@ -298,6 +297,10 @@ impl App {
         }
         self.shelve_agent_view();
         self.leave_prompt();
+        // The main agent's picker must not open over a subagent, where a
+        // choice in it would seem to be the subagent's.
+        self.info_for
+            .retain(|_, purpose| *purpose != InfoFor::Reasoning);
         let desk = self.desks.take(&target.child_id);
         let child_id = target.child_id.clone();
         self.view = Some(Box::new(AgentView {
@@ -308,7 +311,7 @@ impl App {
             entered: false,
             messages: desk.messages,
             early: Vec::new(),
-            model: None,
+            facts: Facts::default(),
             stepped_in: false,
         }));
         // Harness follows conversations only for a watch that is active.
@@ -317,6 +320,7 @@ impl App {
             child_id,
             active: true,
         }]);
+        self.read_agent_meters();
     }
 
     /// Back to the main agent's conversation. The subagent goes on, and its
@@ -340,6 +344,7 @@ impl App {
     pub(super) fn shelve_agent_view(&mut self) -> Option<String> {
         self.turn_page(false);
         let view = *self.view.take()?;
+        self.leave_agent_facts();
         let child_id = view.target.child_id;
         let desk = Desk {
             // A recalled prompt covered the draft.
@@ -379,8 +384,8 @@ impl App {
             }
             return self.run_with(input.command, input.argument.to_owned());
         }
-        if self.names_skill() {
-            self.refuse_beside_agent("Skills run in");
+        if let Some(what) = self.agent_changing() {
+            self.notify(format!("Changing the {what} · draft kept"), Tone::Warning);
             return None;
         }
         let (text, _) = prompt_text(&self.draft);
@@ -530,7 +535,6 @@ impl App {
                 truncated,
                 inherited,
                 running,
-                model,
                 unfinished,
             } => {
                 self.cancel_transcript_selection();
@@ -539,7 +543,6 @@ impl App {
                 if let Some(view) = &mut self.view {
                     // The log says what arrived, better than a lost answer.
                     view.messages.retain(|message| !message.uncertain);
-                    view.model = model.map(safe_text_owned);
                     let heading = Cell::Subagent(safe_text(&view.target.name));
                     self.push(heading);
                 }
@@ -562,7 +565,14 @@ impl App {
                 self.seen = self.transcript.arrivals();
                 self.viewport.follow_tail();
             }
-            ConversationUpdate::Steps(steps) => self.follow_steps(steps, Some(now)),
+            ConversationUpdate::Steps(steps) => {
+                let used = |step: &Step| matches!(step, Step::Committed | Step::TurnEnded(_));
+                let used = steps.iter().any(used);
+                self.follow_steps(steps, Some(now));
+                if used {
+                    self.read_agent_meters();
+                }
+            }
             ConversationUpdate::Stream(stream) => self.stream(stream, now),
             ConversationUpdate::Failed(reason) => {
                 self.clear_live();

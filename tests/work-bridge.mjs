@@ -138,7 +138,7 @@ test('work watch scopes one session and reports absent capabilities', { timeout:
     available: false,
     capabilities: {
       jobs: false, subagents: false, workflows: false,
-      interrupt: false, jobStop: false, message: false, conversations: false, schedules: false,
+      interrupt: false, jobStop: false, message: false, conversations: false, facts: false, selectModel: false, schedules: false,
     },
     counts: { workflows: 0, subagents: 0, jobs: 0, schedules: 0 },
   })
@@ -481,7 +481,7 @@ test('workflow ownership is durable, member childId joins once, and claims relea
   const watched = await bridge.call('work/watch', { sessionId: 's', active: true })
   assert.deepEqual(watched.result.capabilities, {
     jobs: true, subagents: true, workflows: true,
-    interrupt: true, jobStop: true, message: false, conversations: false, schedules: false,
+    interrupt: true, jobStop: true, message: false, conversations: false, facts: false, selectModel: false, schedules: false,
   })
   assert.equal(ctx.listenerCount('workflow/start'), 0)
   assert.equal(ctx.listenerCount('workflow/agent-end'), 0)
@@ -650,6 +650,87 @@ test('a message goes only to this session\'s continuable subagents, and a refusa
   refusal = Object.assign(new Error('x'), { code: 'subagent/delivery-unavailable' })
   assert.match((await send('child'))[1], /Try again when one has finished/)
   assert.equal(sent.length, 1)
+})
+
+test('a subagent\'s facts come from its agent, or from its log once it is unloaded', { timeout: 5000 }, async t => {
+  const tokenUsage = { uncachedInputTokens: 1, cacheReadTokens: 2, cacheWriteTokens: 0, outputTokens: 3 }
+  let inheritedEventCount = 0
+  const values = {
+    tokenUsage, modelSelection: { lastUsed: { provider: 'p', model: 'old' }, next: { provider: 'p', model: 'new', reasoningEffort: 'high' } },
+    contextPressure: { projectedTokens: 50, contextWindow: 100 }, workingDirectory: '/w', permissions: { currentValue: 'custom' },
+  }
+  const child = { session: { id: 'child', seq: 0 }, model: { current: () => ({ provider: 'p', model: 'old' }) }, status: 'running', ctx: fakeContext() }
+  const agents = new Map([['s', { session: { id: 's' } }], ['child', child]])
+  let disposed = 0
+  let lookups = 0
+  const ctx = fakeContext({ agents, services: {
+    llm: { resolveModelInfo: async () => { lookups += 1; return { context: { contextWindow: 200 }, reasoning: { efforts: [{ id: 'high' }] } } } },
+    sessionProjections: { getProjections: session => ({ values: session.id === 'child' ? values : {} }) },
+    sessionQuery: { observeSession: async (id, { projectionMode }) => {
+      assert.deepEqual([id, projectionMode], ['child', 'all'])
+      return { inheritedEventCount, projections: { values }, [Symbol.dispose]: () => { disposed += 1 } }
+    } },
+    subagents: { listDescendants: async () => [
+      { kind: 'child', id: 'child', depth: 1, mode: 'continuable' }, { kind: 'child', id: 'ext', depth: 1, mode: 'external' },
+    ] },
+  } })
+  const bridge = await openBridge(t, ctx)
+  assert.equal((await bridge.call('work/watch', { sessionId: 's', active: true })).result.capabilities.facts, true)
+  const read = async (childId, includeModel = true) => {
+    const { result, error } = await bridge.call('work/facts', { sessionId: 's', childId, includeModel })
+    return error?.message ?? result
+  }
+  const live = await read('child')
+  assert.equal(live.current.model, 'old')
+  assert.deepEqual([live.contextPressure.contextWindow, live.model.contextWindow, live.workingDirectory], [100, 200, '/w'])
+  assert.equal((await read('child', false)).model, undefined)
+  assert.equal(lookups, 1, 'a read after a step asks no provider')
+  assert.deepEqual(live.tokenUsage, tokenUsage)
+  child.session.inheritedEventCount = 4
+  assert.equal((await read('child')).tokenUsage, undefined, 'its parent used some of it')
+  agents.delete('child')
+  const stored = await read('child')
+  assert.deepEqual(stored.tokenUsage, tokenUsage)
+  assert.equal(stored.current.model, 'new', 'the choice, not what ran last')
+  assert.deepEqual(stored.contextPressure, { projectedTokens: 50 }, 'the window is the old model\'s')
+  assert.deepEqual([live.requestWindow, stored.requestWindow], [100, 100], 'which its context may still fill')
+  assert.equal(disposed, 1)
+  inheritedEventCount = 4
+  const forked = await read('child')
+  assert.equal(forked.tokenUsage, undefined)
+  assert.equal(forked.contextPressure.projectedTokens, 50, 'its context holds the copy too')
+  assert.match(await read('stranger'), /does not belong/)
+  assert.match(await read('ext'), /outside Harness/)
+})
+
+test('a model is chosen only for this session\'s continuable subagents', { timeout: 5000 }, async t => {
+  const chosen = []
+  let refusal
+  const ctx = fakeContext({ agents: new Map([['s', { session: { id: 's' } }]]), services: { subagents: {
+    listDescendants: async () => [
+      { kind: 'child', id: 'child', depth: 1, mode: 'continuable' }, { kind: 'child', id: 'once', depth: 1, mode: 'one-shot' },
+    ],
+    async selectModelByUser(request, signal) {
+      assert.ok(signal instanceof AbortSignal)
+      if (refusal !== undefined) throw refusal
+      chosen.push(request)
+    },
+  } } })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  const choose = async (childId, more = {}) => {
+    const { result } = await bridge.call('work/select-model', { sessionId: 's', childId, provider: 'p', model: 'm', ...more })
+    return [result.status, result.message]
+  }
+  assert.equal((await choose('child', { reasoningEffort: 'high' }))[0], 'requested')
+  assert.equal((await choose('child'))[0], 'requested')
+  assert.deepEqual(chosen, [
+    { childSessionId: 'child', provider: 'p', model: 'm', reasoningEffort: 'high' }, { childSessionId: 'child', provider: 'p', model: 'm' },
+  ])
+  assert.match((await choose('once')).join(), /^unsupported,.*one task/)
+  assert.match((await choose('stranger')).join(), /^unsupported,.*does not belong/)
+  refusal = new Error('no such model')
+  assert.deepEqual(await choose('child'), ['failed', 'no such model'])
 })
 
 test('a finished subagent keeps its outcome, task and reply until it runs again', { timeout: 5000 }, async t => {

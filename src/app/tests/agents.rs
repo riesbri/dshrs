@@ -5,25 +5,25 @@ use super::*;
 use crate::work::{conversation::ConversationUpdate, model::ActionStatus};
 use serde_json::{Value, json};
 
-fn conversation(app: &mut App, child: &str, method: &str, mut params: Value) {
+pub(super) fn conversation(app: &mut App, child: &str, method: &str, mut params: Value) {
     params["sessionId"] = json!("s1");
     params["childId"] = json!(child);
     let event = crate::work::model::notification(method, &params, "s1").expect("an update");
     app.apply(Update::Work(event));
 }
 
-fn told(id: &str, text: &str) -> Value {
+pub(super) fn told(id: &str, text: &str) -> Value {
     json!({"event": {"type": "user/message",
         "data": {"id": id, "content": [{"type": "text", "text": text}]}}})
 }
 
-fn said(text: &str) -> Value {
+pub(super) fn said(text: &str) -> Value {
     json!({"event": {"type": "assistant/message",
         "data": {"message": {"content": [{"type": "text", "text": text}]}}}})
 }
 
 /// `agent 1` of `count` is on screen, running, with `replies` so far.
-fn viewing(count: usize, replies: usize) -> App {
+pub(super) fn viewing(count: usize, replies: usize) -> App {
     let mut app = agents_app(count, 0);
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
@@ -40,7 +40,7 @@ fn viewing(count: usize, replies: usize) -> App {
     app
 }
 
-fn sent(effect: Option<Effect>) -> (u64, String, String) {
+pub(super) fn sent(effect: Option<Effect>) -> (u64, String, String) {
     match effect {
         Some(Effect::Control(Control::Work(WorkCall::Message {
             request_id,
@@ -52,7 +52,12 @@ fn sent(effect: Option<Effect>) -> (u64, String, String) {
     }
 }
 
-fn answer(app: &mut App, request_id: u64, status: ActionStatus, message_id: Option<&str>) {
+pub(super) fn answer(
+    app: &mut App,
+    request_id: u64,
+    status: ActionStatus,
+    message_id: Option<&str>,
+) {
     app.apply(Update::Work(crate::work::model::WorkEvent::Action {
         session: "s1".into(),
         request_id,
@@ -62,7 +67,7 @@ fn answer(app: &mut App, request_id: u64, status: ActionStatus, message_id: Opti
     }));
 }
 
-fn toast(app: &App) -> String {
+pub(super) fn toast(app: &App) -> String {
     let toast = app.toast.as_ref();
     toast.map(|(text, ..)| text.clone()).unwrap_or_default()
 }
@@ -539,7 +544,7 @@ fn a_file_lookup_does_not_follow_to_another_prompt() {
 }
 
 #[test]
-fn the_models_name_shows_and_its_footer_items_are_the_main_agents() {
+fn the_model_of_its_log_never_stands_in_for_the_one_in_force() {
     let mut app = viewing(1, 0);
     let opened = json!({"events": [], "running": true,
         "route": {"provider": "deepseek", "model": "v4", "reasoningEffort": "high"}});
@@ -547,23 +552,20 @@ fn the_models_name_shows_and_its_footer_items_are_the_main_agents() {
     let rows = screen_rows(&mut app, 100, 24);
     assert_eq!(rows[0].trim(), "◈ Subagent agent 1", "the prompt has it");
     let border = rows.iter().find(|row| row.contains("main › agent 1"));
-    assert!(border.unwrap().contains("deepseek/v4 · high"), "{rows:#?}");
-    use crate::mouse::{Chip, Target};
-    for chip in [
-        Chip::Model,
-        Chip::Reasoning,
-        Chip::Permissions,
-        Chip::Context,
-        Chip::Cache,
-    ] {
-        app.toast = None;
-        app.on_page(|app| app.click(Target::Open(chip), Instant::now()));
-        assert!(app.modal.is_none(), "{chip:?}");
-        assert!(
-            toast(&app).contains("applies to the main agent"),
-            "{chip:?}"
-        );
-    }
+    assert!(
+        border.is_some_and(|row| !row.contains("deepseek")),
+        "{rows:#?}"
+    );
+    let click = |app: &mut App, chip| {
+        app.on_page(|app| app.click(crate::mouse::Target::Open(chip), Instant::now()));
+    };
+    click(&mut app, crate::mouse::Chip::Permissions);
+    assert!(app.modal.is_none());
+    assert!(
+        toast(&app).contains("/permission applies to the main agent"),
+        "{}",
+        toast(&app)
+    );
 }
 
 #[test]
@@ -576,26 +578,23 @@ fn only_these_commands_work_beside_a_subagent() {
         .collect();
     assert_eq!(
         names.join(" "),
-        "/help /usage /history /find /work /voice /view /thinking /diffs /theme /enter \
-         /settings /quit /quit"
+        "/model /reasoning /help /session /usage /context /cache /todos /history /find /work \
+         /skills /voice /view /thinking /diffs /theme /enter /model /settings /quit /quit"
     );
 }
 
 #[test]
-fn a_skill_is_refused_beside_a_subagent_with_the_draft_kept() {
+fn a_skill_is_offered_and_sent_to_the_subagent_on_screen() {
     let mut app = viewing(1, 0);
     app.apply(Update::SkillMatches(Ok(vec![(
         "review".into(),
         "Reads a change".into(),
     )])));
-    type_text(&mut app, "/review the parser");
-    assert_eq!(press(&mut app, KeyCode::Enter), None);
-    assert!(
-        toast(&app).contains("Skills run in the main agent"),
-        "{}",
-        toast(&app)
-    );
-    assert_eq!(app.shown_draft().text(), "/review the parser");
+    type_text(&mut app, "/rev");
+    let offered = app.on_page(|app| app.suggestions());
+    assert_eq!(offered[0].label, "/review");
+    let (_, child, text) = sent(press(&mut app, KeyCode::Enter));
+    assert_eq!((child.as_str(), text.as_str()), ("child-1", "/review"));
 }
 
 #[test]

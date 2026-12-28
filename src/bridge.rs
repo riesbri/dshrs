@@ -26,7 +26,7 @@ use std::{
 
 pub const COMPATIBILITY_ID: &str = "harness-0.3.0-rc.5-bridge-v5";
 /// Protocol version embedded in `bridge/ready`; additive Work methods are v2,
-/// subagent conversations v4 and lazy session titles v5.
+/// subagent conversations v4, and lazy session titles and what a subagent runs on v5.
 pub const PROTOCOL_VERSION: u64 = 5;
 
 const PLUGIN: &str = include_str!("bridge/dshrs-bridge.mjs");

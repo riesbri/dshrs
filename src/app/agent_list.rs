@@ -38,15 +38,25 @@ impl App {
         );
     }
 
-    /// Lists what is known now, and asks Harness for live work only while
-    /// something shows it. Call this whenever either may have changed.
+    /// Lists what is known now, and watches it while something needs it. Call
+    /// this whenever either may have changed.
     pub(super) fn sync_work(&mut self, now: Instant) {
         let viewed = self.view.as_ref().map(|view| view.target());
         self.agent_list.sync(&self.work, viewed, now);
+        self.sync_watch(now);
+    }
+
+    /// Asks Harness for live work only while something needs it. Enough where
+    /// the list is as it was.
+    fn sync_watch(&mut self, now: Instant) {
         let dashboard = matches!(self.modal, Some(Modal::Work(_)));
-        let shown =
-            dashboard || self.view.is_some() || self.agent_list.wants(self.work.summary.counts);
-        let active = self.bridge && shown;
+        // Harness answers about subagents only while it is watched, and a
+        // change is confirmed also after its conversation is left.
+        let needed = dashboard
+            || self.view.is_some()
+            || self.agent_change.is_some()
+            || self.agent_list.wants(self.work.summary.counts);
+        let active = self.bridge && needed;
         if active != self.work_watched {
             self.work_watched = active;
             self.queue_work_calls([WorkCall::Watch { active }]);
@@ -62,6 +72,7 @@ impl App {
     /// The attachment is gone, and its watch with it.
     pub(super) fn reset_work(&mut self) {
         self.shelve_agent_view();
+        self.agent_change = None;
         self.work = Default::default();
         self.work_watched = false;
         self.agent_list.clear();
@@ -81,6 +92,16 @@ impl App {
             WorkEvent::Conversation {
                 child_id, update, ..
             } => return self.conversation_changed(&child_id, update, now),
+            WorkEvent::Facts {
+                request_id,
+                child_id,
+                result,
+                ..
+            } => {
+                // It changes no row, but may have been what the watch was for.
+                self.agent_facts_read(request_id, &child_id, result, now);
+                return self.sync_watch(now);
+            }
             WorkEvent::Action {
                 request_id,
                 status,
@@ -95,6 +116,9 @@ impl App {
                         self.sync_work(now);
                     }
                     return self.stop_answered(status, message);
+                }
+                if self.agent_selection_answered(request_id, status, message) {
+                    return self.sync_watch(now);
                 }
                 if self.agent_message_answered(request_id, status, message, message_id.as_deref()) {
                     return;

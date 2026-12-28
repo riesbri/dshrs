@@ -20,11 +20,13 @@ import pexpect
 import pyte
 
 ENTER, ESC, DOWN, UP = "\r", "\x1b", "\x1b[B", "\x1b[A"
+SHIFT_TAB = "\x1b[Z"
 
 
 class Model(http.server.BaseHTTPRequestHandler):
     """Replies by the last ROLE:<name> in the prompts."""
 
+    asked = []
     release = {"scout": threading.Event(), "critic": threading.Event()}
 
     def log_message(self, *_):
@@ -37,6 +39,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         messages = body["messages"]
         marked = [i for i, m in enumerate(messages) if m["role"] == "user" and "ROLE:" in text(m)]
         role = re.findall(r"ROLE:(\w+)", text(messages[marked[-1]]))[-1] if marked else ""
+        self.asked.append((role, body["model"]))
         answered = any(m["role"] == "tool" for m in messages[marked[-1] if marked else 0:])
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
@@ -143,7 +146,9 @@ def run(binary):
             {"id": "llm-pi-ai", "config": {"providers": {"mock-gw": {
                 "api": "openai-completions", "baseURL": f"http://127.0.0.1:{server.server_port}/v1",
                 "apiKeyEnv": "MOCK_KEY",
-                "models": [{"id": "mock/alpha", "contextWindow": 200000, "maxTokens": 4096}],
+                "models": [{"id": name, "contextWindow": 200000, "maxTokens": 4096,
+                            "reasoningEfforts": {"low": "low", "high": "high"}}
+                           for name in ("mock/alpha", "mock/beta")],
             }}}}]))
         env = {
             "PATH": os.environ["PATH"], "TERM": "xterm-kitty", "LC_ALL": "C.UTF-8",
@@ -177,6 +182,22 @@ def run(binary):
             tui.shows("main › scout", "● scout", "Esc main agent", "Find every caller.",
                       "The callers may be in the middleware.", "Ran 1 shell command",
                       "scout weighs the first half", absent=("second half", "main draft", "ROLE:root"))
+            # Shift+Tab, the title and the footer are about it, not about main.
+            tui.shows("mock-gw/mock/alpha ╮", "ctx ~")
+            tui.send(SHIFT_TAB)
+            tui.shows("mock/alpha · low", "Reasoning: low")
+            tui.send(SHIFT_TAB)
+            tui.shows("mock/alpha · high")
+            tui.send("/usage" + ENTER)
+            tui.shows("Usage this session", "output ")
+            tui.send(ESC)
+            tui.shows("main › scout", absent=("Usage this session",))
+            tui.send("/model" + ENTER)
+            tui.shows("mock-gw/mock/beta", "current")
+            tui.send("beta" + ENTER)
+            tui.shows("Model: mock-gw/mock/beta", "main › scout")
+            tui.send(SHIFT_TAB)
+            tui.shows("mock/beta · ")
             snap(tui, "live")
             # Another one from the list, and back to the main agent.
             tui.send(DOWN)
@@ -187,7 +208,8 @@ def run(binary):
             tui.send(DOWN)
             tui.shows("x stop", "Esc main agent")
             tui.send(ESC)
-            tui.shows("main draft", "ROLE:root go", "● scout", "Enter send", absent=("main › critic",))
+            tui.shows("main draft", "ROLE:root go", "● scout", "Enter send", "mock/alpha",
+                      absent=("main › critic", "mock/beta", "alpha · "))
             # /work has the same two, and opens them in the chat.
             tui.send("\x15/work" + ENTER)
             tui.shows("Running", "2 running", "scout", "critic", "x stop")
@@ -197,11 +219,31 @@ def run(binary):
             tui.shows("main › scout", "scout weighs the first half", absent=("Running",))
             Model.release["scout"].set()
             # Finished steps fold as they do in the main conversation.
-            tui.shows("● scout is done.", "Finished", "main › scout", absent=("Thinking",))
+            # The other one may still think, and says so in the list.
+            tui.shows("● scout is done.", "Finished •", "main › scout", absent=("Thinking •", "✻ Thinking"))
             # A message goes to it, and it answers in the same conversation.
-            tui.send("ROLE:again And the lexer?" + ENTER)
+            # A change goes on after its conversation is left.
+            tui.send(SHIFT_TAB)
+            tui.shows("mock/beta · high")
+            tui.send("/reasoning low" + ENTER + ESC)
+            tui.shows("ROLE:root go", "scout: Reasoning: low", absent=("main › scout",))
+            tui.send("/work" + ENTER)
+            tui.shows("Running", "scout")
+            select(tui, "scout")
+            tui.send(ENTER)
+            tui.shows("main › scout", "mock/beta · low")
+            # Sent in one go with Shift+Tab, it waits for the new effort.
+            tui.shows("mock/beta · low")
+            tui.send(SHIFT_TAB + "ROLE:again And the lexer?" + ENTER)
+            tui.shows("mock/beta · high", "│ › ROLE:again And the lexer?")
+            assert all(role != "again" for role, _ in Model.asked), Model.asked
+            tui.send(ENTER)
             tui.shows("› ROLE:again And the lexer?", "The lexer is fine too.", "main › scout")
             assert tui.text().count("And the lexer?") == 1, tui.text()
+            # Its next turn ran on the model chosen for it.
+            tui.shows("mock/beta")
+            assert any(model == "mock/beta" and role == "again" for role, model in Model.asked), Model.asked
+            assert all(model == "mock/alpha" for role, model in Model.asked if role in ("root", "critic", "")), Model.asked
             snap(tui, "messaged")
             tui.send(ESC)
             tui.shows("● critic", absent=("The lexer is fine", "main › scout"))

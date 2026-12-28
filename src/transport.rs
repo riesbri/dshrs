@@ -639,6 +639,9 @@ pub struct SessionInfo {
     pub permission: Option<String>,
     /// Capacity from the newest recorded request context, if known.
     pub context_window: Option<u64>,
+    /// What the model of the last request holds, also when another is selected
+    /// now; only known of subagents.
+    pub request_window: Option<u64>,
     /// Capacity advertised by the currently selected model; a separate observation.
     pub model_window: Option<u64>,
     /// Effort ids, names and descriptions the current route accepts.

@@ -31,3 +31,4 @@ Decisions that are durable, not obvious and expensive to reverse. Numbers are no
 - 0032 [One tree of subagents for the list and `/work`](0032-one-tree-of-subagents.md)
 - 0033 [Session titles hydrate lazily for what the picker shows](0033-lazy-session-titles.md)
 - 0034 [The session list prefetches after idle](0034-session-list-prefetch.md)
+- 0035 [The view is about the subagent on screen](0035-the-view-is-about-the-subagent-on-screen.md)

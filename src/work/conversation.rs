@@ -34,8 +34,6 @@ pub enum ConversationUpdate {
         /// It began as a copy of its parent's conversation, which is left out.
         inherited: bool,
         running: bool,
-        /// The model it runs on, with its effort.
-        model: Option<String>,
         /// Reasoning and text of the step in progress.
         unfinished: Option<(String, String)>,
     },
@@ -57,7 +55,6 @@ impl ConversationUpdate {
                 truncated: params["truncated"] == true,
                 inherited: params["inherited"] == true,
                 running: params["running"] == true,
-                model: super::model::parse_route(&params["route"]).map(|route| route.described()),
                 unfinished: params["unfinished"]
                     .as_object()
                     .map(|step| (text(&step["reasoning"]), text(&step["text"]))),

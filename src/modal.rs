@@ -218,6 +218,8 @@ pub enum Modal {
     /// Read-only context estimate and composition with its transient scroll
     /// and last rendered viewport height (for page keys).
     Context {
+        /// The read that fills it when it is about a subagent.
+        agent_request_id: Option<u64>,
         view: ContextView,
         scroll: usize,
         page: usize,
@@ -225,6 +227,8 @@ pub enum Modal {
     /// Read-only cumulative prompt-cache usage with its transient scroll and
     /// last rendered viewport height (for page keys).
     Cache {
+        /// As for `Context`.
+        agent_request_id: Option<u64>,
         view: ContextView,
         scroll: usize,
         page: usize,
@@ -277,6 +281,13 @@ pub enum PickerKind {
     Context,
     Cache,
     Efforts,
+    /// The models a subagent could run on, by its session id.
+    AgentModels(String),
+    /// The efforts of the model a subagent runs on.
+    AgentEfforts {
+        child_id: String,
+        route: String,
+    },
     ThinkingModes,
     DisplayModes,
     Skills,
@@ -370,6 +381,76 @@ impl Modal {
         Self::History {
             query: Composer::default(),
             selected: 0,
+        }
+    }
+
+    /// The main agent's `/context`. Its reads and model changes reach the
+    /// dialog only through this, so a subagent's is left alone.
+    pub fn main_context(&mut self) -> Option<&mut ContextView> {
+        match self {
+            Self::Context {
+                agent_request_id: None,
+                view,
+                ..
+            } => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The main agent's `/cache`, as `main_context`.
+    pub fn main_cache(&mut self) -> Option<&mut ContextView> {
+        match self {
+            Self::Cache {
+                agent_request_id: None,
+                view,
+                ..
+            } => Some(view),
+            _ => None,
+        }
+    }
+
+    pub fn is_main_cache(&self) -> bool {
+        matches!(
+            self,
+            Self::Cache {
+                agent_request_id: None,
+                ..
+            }
+        )
+    }
+
+    /// The `/context` or `/cache` of a subagent that `request` fills.
+    pub fn agent_dashboard(&mut self, request: u64) -> Option<&mut ContextView> {
+        match self {
+            Self::Context {
+                agent_request_id,
+                view,
+                ..
+            }
+            | Self::Cache {
+                agent_request_id,
+                view,
+                ..
+            } if *agent_request_id == Some(request) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// Whether this is about a subagent, and goes with its conversation.
+    pub fn about_agent(&self) -> bool {
+        match self {
+            Self::Context {
+                agent_request_id, ..
+            }
+            | Self::Cache {
+                agent_request_id, ..
+            } => agent_request_id.is_some(),
+            Self::Inspection(panel) => panel.about_agent(),
+            Self::Picker { kind, .. } => matches!(
+                kind,
+                PickerKind::AgentModels(_) | PickerKind::AgentEfforts { .. }
+            ),
+            _ => false,
         }
     }
 
@@ -554,11 +635,15 @@ impl Modal {
         let standard = match self {
             // `App`'s work store has what they show.
             Self::Work(_) => return,
-            Self::Context { view, scroll, page } => {
+            Self::Context {
+                view, scroll, page, ..
+            } => {
                 render_dashboard(frame, " Context ", view, scroll, page);
                 return;
             }
-            Self::Cache { view, scroll, page } => {
+            Self::Cache {
+                view, scroll, page, ..
+            } => {
                 render_dashboard(frame, " Cache ", view, scroll, page);
                 return;
             }

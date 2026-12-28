@@ -252,7 +252,18 @@ impl App {
                 self.notify(format!("Theme: {}", crate::theme::get().name), Tone::Info);
                 None
             }
-            PickerKind::Models if value.is_empty() => None,
+            PickerKind::Models | PickerKind::AgentModels(_) if value.is_empty() => None,
+            PickerKind::AgentModels(child_id) => {
+                self.modal = None;
+                self.select_agent_model(&child_id, &value, None);
+                None
+            }
+            PickerKind::AgentEfforts { child_id, route } => {
+                self.modal = None;
+                let effort = (value != "default").then_some(value);
+                self.select_agent_model(&child_id, &route, effort);
+                None
+            }
             PickerKind::Models => {
                 self.modal = None;
                 self.supersede_reasoning_cycle();
@@ -680,11 +691,16 @@ impl App {
             if key.kind != KeyEventKind::Press {
                 return None;
             }
+            let cycle = key.code == KeyCode::BackTab || (key.code == KeyCode::Tab && shift);
             if self.viewing() {
-                self.notify("That applies to the main agent · esc returns", Tone::Info);
+                if cycle {
+                    self.cycle_agent_reasoning();
+                } else {
+                    self.notify("That applies to the main agent · esc returns", Tone::Info);
+                }
                 return None;
             }
-            if key.code == KeyCode::BackTab || (key.code == KeyCode::Tab && shift) {
+            if cycle {
                 return self.cycle_reasoning();
             }
             if plan_chord {

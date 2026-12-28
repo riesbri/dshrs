@@ -112,7 +112,9 @@ Two features need an optional Harness plugin, which you load with `--patch FILE`
 
 While subagents or workflows run, they are listed under the prompt, as a tree below `main`. `(+2)` after a name counts the running subagents it started itself, or for a workflow those its agents started; open it to list them. A dot pulses in colour while a subagent thinks, writes or uses a tool. It is grey while it waits for the model, and hollow while it waits for its own subagents. One that finished leaves the list after 5 seconds, one that failed or was stopped after 30; `x` removes it at once. Press ↓ to enter the list and Enter to open one, or click it. Its conversation takes the place of the main one and is followed live, while the prompt and the list stay. It begins with the task the main agent gave it, under **From main**; `›` marks what you wrote. Esc, or `main` in the list, returns to the main agent. Enter on a workflow lists its agents.
 
-With a subagent open, the prompt goes to it. If it is running, it reads the message at its next step; if it has finished, it continues. Each subagent keeps its own draft. Harness still reports its result to the agent that started it, so the main agent may start a turn when it ends.
+With a subagent open, the prompt goes to it. If it is running, it reads the message at its next step; if it has finished, it continues. Each subagent keeps its own draft. The title, the footer and `/context`, `/cache`, `/usage`, `/todos` and `/session` are about it too. Shift+Tab, `/reasoning` and `/model` change what it runs on from its next step, and skills work as usual. The main agent keeps its own model. `/permission`, `/compact`, `/plan`, `/goal` and `!` stay with the main agent: Esc first.
+
+Harness still reports its result to the agent that started it, so the main agent may start a turn when it ends.
 
 To stop a subagent, select it in the list and press `x` twice. Subagents it started itself keep running. Esc in the main conversation stops only the main agent: its subagents go on, and each one that ends starts a new turn with its result.
 
