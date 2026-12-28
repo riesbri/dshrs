@@ -13,22 +13,26 @@ pub struct Interface {
     /// Rows per wheel report.
     pub scroll_rows: u8,
     pub whale: bool,
+    /// Running subagents are listed under the prompt.
+    pub agents: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Preference {
     Mouse,
     Scroll,
+    Agents,
     Whale,
 }
 
 impl Preference {
-    const ALL: [Self; 3] = [Self::Mouse, Self::Scroll, Self::Whale];
+    const ALL: [Self; 4] = [Self::Mouse, Self::Scroll, Self::Agents, Self::Whale];
 
     fn name(self) -> &'static str {
         match self {
             Self::Mouse => "Mouse",
             Self::Scroll => "Scroll speed",
+            Self::Agents => "Subagent list",
             Self::Whale => "Welcome whale",
         }
     }
@@ -40,6 +44,9 @@ impl Preference {
             }
             Self::Scroll => {
                 "Transcript and composer rows per wheel report. Most terminals already send several reports per notch."
+            }
+            Self::Agents => {
+                "List running subagents and workflows below the prompt. /work shows them either way."
             }
             Self::Whale => {
                 "Show the whale animation once on an empty launch or /new, never on resume."
@@ -56,6 +63,7 @@ impl Preference {
             },
             Self::Scroll if values.scroll_rows == 1 => "1 row".into(),
             Self::Scroll => format!("{} rows", values.scroll_rows),
+            Self::Agents => if values.agents { "On" } else { "Off" }.into(),
             Self::Whale => if values.whale { "On" } else { "Off" }.into(),
         }
     }
@@ -90,6 +98,7 @@ impl SettingsUi {
                 }
             }
             Preference::Scroll => values.scroll_rows = values.scroll_rows % 3 + 1,
+            Preference::Agents => values.agents = !values.agents,
             Preference::Whale => values.whale = !values.whale,
         }
         self.notice = None;

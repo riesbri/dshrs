@@ -1,5 +1,6 @@
 mod activity;
 mod agent_list;
+mod agent_view;
 mod clipboard;
 mod command;
 mod dictation;
@@ -20,6 +21,9 @@ mod updates;
 
 use activity::Finished;
 pub use activity::Verb;
+pub use agent_view::AgentView;
+use agent_view::Desks;
+pub use keys::takes_key;
 use live::{Committing, LiveLayout};
 use permissions::PermissionChange;
 use pointer::WordClick;
@@ -58,12 +62,7 @@ use crate::{
     viewport::Viewport,
     voice,
     whale::Whale,
-    work::{
-        conversation::Target as WorkTarget,
-        list::AgentList,
-        model::{WorkCall, WorkSummary},
-        ui::WorkUi,
-    },
+    work::{confirm::Confirm, list::AgentList, model::WorkCall, store::WorkStore, ui::WorkUi},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -74,6 +73,8 @@ pub use crate::steer::PendingSteerState;
 
 const MODEL_PICKER_HINT: &str = "Enter switch model · Esc close";
 const HISTORY: usize = 100;
+/// Newest cells a conversation keeps on screen.
+const TRANSCRIPT_CELLS: usize = 512;
 const TOAST: Duration = Duration::from_secs(3);
 /// Shown instead of a launch path until a reopened session reports its cwd.
 const CWD_UNCONFIRMED: &str = "cwd unconfirmed";
@@ -154,6 +155,17 @@ struct FileLookup {
     completing: bool,
     /// A failure is reported once, not on every key.
     warned: bool,
+}
+
+impl FileLookup {
+    /// The prompt it was for is gone. Ids go on, so an answer still to come
+    /// matches no later lookup.
+    fn cancel(&mut self) {
+        *self = Self {
+            last_id: self.last_id,
+            ..Self::default()
+        };
+    }
 }
 
 /// What the command line asked for, carried out once a session is ready.
@@ -516,17 +528,19 @@ pub struct App {
     signing_in: Option<AuthAttempt>,
     /// Never reuse an attempt id, even across session changes.
     auth_sequence: u64,
-    /// Cheap authoritative counts and capability state for `/work` and its footer.
-    pub work_summary: WorkSummary,
+    /// What Harness last said about subagents and other work.
+    pub work: WorkStore,
     /// The running subagents under the prompt.
     pub agent_list: AgentList,
-    /// The list has something to show.
-    agents_listed: bool,
+    /// The subagent whose conversation takes the main one's place.
+    view: Option<Box<AgentView>>,
+    /// Drafts and unread messages of the subagents not on screen.
+    desks: Desks,
+    /// A stop asked for in the list, until Harness answers.
+    stop_requested: Option<(u64, String)>,
+    stop_confirm: Confirm,
     /// Harness was asked for live Work of this attachment.
     work_watched: bool,
-    /// The session and subagent whose conversation an interaction closed, and
-    /// whether Esc in it leaves Work.
-    parked_conversation: Option<(String, WorkTarget, bool)>,
     /// Follow-up effects raised while applying updates.
     effects: Vec<Effect>,
     /// Harness requests waiting for the user, oldest first.
@@ -568,7 +582,7 @@ pub struct App {
 
 impl App {
     pub fn new(info: Info) -> Self {
-        let mut transcript = Transcript::new(512);
+        let mut transcript = Transcript::new(TRANSCRIPT_CELLS);
         transcript.push(Cell::Header(info.clone()));
         Self {
             launch_cwd: info.cwd.clone(),
@@ -710,11 +724,13 @@ impl App {
             session_attached: false,
             signing_in: None,
             auth_sequence: 0,
-            work_summary: WorkSummary::default(),
+            work: WorkStore::default(),
             agent_list: AgentList::default(),
-            agents_listed: false,
+            view: None,
+            desks: Desks::default(),
+            stop_requested: None,
+            stop_confirm: Confirm::default(),
             work_watched: false,
-            parked_conversation: None,
             effects: Vec::new(),
             bridge: false,
             replaying: false,
@@ -1066,26 +1082,20 @@ impl App {
             return None;
         }
         self.cancel_selection();
-        let mut ui = if self.bridge {
-            WorkUi::new(self.info.session.clone(), self.work_summary, now)
-        } else {
-            WorkUi::no_bridge(self.info.session.clone())
-        };
-        let calls = if self.bridge {
-            ui.open_calls(now);
-            ui.take_calls()
-        } else {
-            Vec::new()
-        };
-        self.modal = Some(Modal::Work(Box::new(ui)));
+        self.modal = Some(Modal::Work(Box::new(WorkUi::new(self.bridge, now))));
         // Work is a modal surface: capture must not keep writing into (or
         // listening for) a composer that is not on screen. The focus check
         // only sees the modal after it is installed.
         self.voice_sync_focus();
         // The transport already watches the session for footer counts; this
         // raises the same watch to live-activity mode.
-        self.sync_work_watch(now);
-        self.queue_work_calls(calls);
+        self.work.read_costs(true, now);
+        self.sync_work(now);
+        if let Some(Modal::Work(ui)) = &mut self.modal {
+            ui.follow_selection(&self.work, now);
+            let calls = ui.take_calls();
+            self.queue_work_calls(calls);
+        }
         None
     }
 
@@ -1093,10 +1103,12 @@ impl App {
         let Some(Modal::Work(mut ui)) = self.modal.take() else {
             return None;
         };
-        ui.close_calls();
+        ui.close();
         let calls = ui.take_calls();
         self.queue_work_calls(calls);
-        self.sync_work_watch(now);
+        self.work.read_costs(false, now);
+        self.work.read_whole_workflows(&Default::default(), now);
+        self.sync_work(now);
         None
     }
 
@@ -1110,37 +1122,10 @@ impl App {
     /// through its teardown path, not left observing the bridge behind a
     /// hidden modal.
     fn dismiss_for_interaction(&mut self) {
-        if let Some(Modal::Work(ui)) = &self.modal {
-            self.parked_conversation = ui
-                .conversation_target()
-                .map(|target| (self.info.session.clone(), target, ui.direct()));
+        if matches!(self.modal, Some(Modal::Work(_))) {
             self.close_work(Instant::now());
         } else {
             self.dismiss_modal();
-        }
-    }
-
-    /// Returns to the subagent conversation an interaction closed, once the
-    /// last one is answered and nothing else was opened.
-    fn restore_conversation(&mut self, now: Instant) {
-        if self.parked_conversation.is_none() || !self.interactions.is_empty() {
-            return;
-        }
-        let Some((session, target, direct)) = self.parked_conversation.take() else {
-            return;
-        };
-        if session != self.info.session
-            || self.modal.is_some()
-            || !self.bridge
-            || self.connection != Connection::Ready
-        {
-            return;
-        }
-        self.open_work(now);
-        if let Some(Modal::Work(ui)) = &mut self.modal {
-            ui.show_conversation(target, direct, now);
-            let calls = ui.take_calls();
-            self.queue_work_calls(calls);
         }
     }
 
@@ -1237,6 +1222,7 @@ impl App {
             let top = self.viewport.displayed_top();
             self.anchor = self.transcript.anchor(top);
         }
+        self.keep_other_place();
     }
 
     /// Arrivals since the user last followed the live tail.
@@ -1266,9 +1252,11 @@ impl App {
     }
 
     /// Everything waiting above the composer: first what Harness has queued,
-    /// then the shell commands and prompts waiting here.
+    /// then the shell commands and prompts waiting here. With a subagent on
+    /// screen, the messages it has not read.
     pub fn waiting(&self) -> impl Iterator<Item = &str> {
-        self.queued().chain(self.shell.waiting())
+        let main = (!self.viewing()).then(|| self.queued().chain(self.shell.waiting()));
+        self.agent_messages().chain(main.into_iter().flatten())
     }
 
     pub fn busy(&self) -> bool {
@@ -1320,7 +1308,7 @@ impl App {
 
     /// A page glide is in flight.
     pub fn gliding(&self) -> bool {
-        self.viewport.animating()
+        self.shown_viewport().animating()
     }
 
     /// The footer token counter is catching up with confirmed output usage.
@@ -1336,7 +1324,7 @@ impl App {
 
     pub fn work_frame_cadence(&self) -> Option<Duration> {
         match &self.modal {
-            Some(Modal::Work(ui)) if self.interactions.is_empty() => ui.frame_cadence(),
+            Some(Modal::Work(ui)) if self.interactions.is_empty() => ui.frame_cadence(&self.work),
             _ => None,
         }
     }
@@ -1354,7 +1342,8 @@ impl App {
                 Some(Modal::Work(ui)) => ui.deadline(now),
                 _ => None,
             },
-            self.agent_list_deadline(),
+            self.work_deadline(),
+            self.stop_confirm.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -1370,13 +1359,13 @@ impl App {
     }
 
     pub fn tick(&mut self, now: Instant) -> bool {
-        let mut redraw = false;
-        self.agent_list_tick(now);
+        let mut redraw = self.work_tick(now);
+        self.stop_confirm.tick(now);
         if let Some(Modal::Work(ui)) = &mut self.modal
             && ui.deadline(now).is_some_and(|at| now >= at)
         {
             redraw = true;
-            ui.tick(now);
+            ui.tick(&self.work, now);
             let calls = ui.take_calls();
             self.queue_work_calls(calls);
         }
@@ -1423,15 +1412,19 @@ impl App {
             return Vec::new();
         }
         if self.draft.is_visible_single_line() {
+            let viewing = self.viewing();
             let mut found: Vec<_> = commands::suggestions(self.draft.text())
                 .into_iter()
+                .filter(|(command, ..)| !viewing || command.works_beside_agents())
                 .map(|(command, name, detail)| Suggestion {
                     accept: Accept::Command(command),
                     label: name.into(),
                     detail: detail.into(),
                 })
                 .collect();
-            self.add_skills(&mut found);
+            if !viewing {
+                self.add_skills(&mut found);
+            }
             if !found.is_empty() {
                 return found;
             }
@@ -1472,6 +1465,14 @@ impl App {
             let exact = found.remove(index);
             found.insert(0, exact);
         }
+    }
+
+    /// Whether the draft starts with the name of a skill.
+    fn names_skill(&self) -> bool {
+        let first = self.draft.text().split_whitespace().next();
+        first
+            .and_then(|word| word.strip_prefix('/'))
+            .is_some_and(|name| self.skills.rows.iter().any(|(skill, _)| skill == name))
     }
 
     fn file_mention(&self) -> Option<Mention> {

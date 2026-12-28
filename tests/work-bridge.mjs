@@ -138,7 +138,7 @@ test('work watch scopes one session and reports absent capabilities', { timeout:
     available: false,
     capabilities: {
       jobs: false, subagents: false, workflows: false,
-      interrupt: false, jobStop: false, conversations: false, schedules: false,
+      interrupt: false, jobStop: false, message: false, conversations: false, schedules: false,
     },
     counts: { workflows: 0, subagents: 0, jobs: 0, schedules: 0 },
   })
@@ -257,7 +257,8 @@ test('subagent epochs stay keyed by runId and only resolved local agents get act
   assert.equal(rows.get('run-ext').local, false)
   assert.equal(rows.get('run-ext').mode, 'external')
   assert.equal(rows.get('run-ext').interruptible, true)
-  assert.equal(rows.get('run-ext').busy, false)
+  // Harness says nothing of what it does, so its open run counts as work.
+  assert.equal(rows.get('run-ext').busy, true)
   assert.equal(rows.get('run-ext').activity, undefined)
   assert.equal('residency' in rows.get('run-ext'), false)
   assert.equal('hasChildren' in rows.get('run-ext'), false)
@@ -480,7 +481,7 @@ test('workflow ownership is durable, member childId joins once, and claims relea
   const watched = await bridge.call('work/watch', { sessionId: 's', active: true })
   assert.deepEqual(watched.result.capabilities, {
     jobs: true, subagents: true, workflows: true,
-    interrupt: true, jobStop: true, conversations: false, schedules: false,
+    interrupt: true, jobStop: true, message: false, conversations: false, schedules: false,
   })
   assert.equal(ctx.listenerCount('workflow/start'), 0)
   assert.equal(ctx.listenerCount('workflow/agent-end'), 0)
@@ -507,13 +508,15 @@ test('workflow ownership is durable, member childId joins once, and claims relea
   snapshot = (await bridge.call('work/snapshot', { sessionId: 's' })).result
   assert.deepEqual(snapshot.counts, { workflows: 1, subagents: 0, jobs: 1, schedules: 0 })
   assert.equal(snapshot.workflows.length, 1)
-  // A workflow-as-job is a separate authority and is deliberately not deduped.
+  // Harness did not register this job for the run, so it stays a job of its own.
   assert.deepEqual(snapshot.jobs.map(row => [row.id, row.kind]), [['workflow-job', 'workflow']])
-  assert.deepEqual(snapshot.workflows[0], {
-    id: 'w1', label: 'audit', startedAt: 100, state: 'running',
+  const [{ members: roster, ...audit }] = snapshot.workflows
+  assert.deepEqual(audit, {
+    id: 'w1', label: 'audit', startedAt: 100, state: 'running', stoppable: false,
     phase: 'Verification', log: 'scanning', membersStarted: 1, membersActive: 1,
-    membersExecuting: 0,
+    membersExecuting: 1, description: 'audit all',
   })
+  assert.deepEqual(roster.map(member => [member.childId, member.subagent.runId]), [['child-1', 'r1']])
   assert.deepEqual(snapshot.subagents, [])
 
   const workflowDetail = (await bridge.call('work/detail', { sessionId: 's', kind: 'workflow', id: 'w1' })).result
@@ -572,7 +575,208 @@ test('workflow ownership is durable, member childId joins once, and claims relea
   snapshot = (await bridge.call('work/snapshot', { sessionId: 's' })).result
   assert.deepEqual(snapshot.workflows, [])
   assert.deepEqual(snapshot.counts, { workflows: 0, subagents: 3, jobs: 1, schedules: 0 })
-  assert.equal((await bridge.call('work/detail', { sessionId: 's', kind: 'workflow', id: 'w1' })).result.found, false)
+  assert.deepEqual(snapshot.endedWorkflows.map(run => [run.id, run.state, run.endedAt, run.members[0].outcome]),
+    [['w1', 'completed', 103, 'completed']])
+  assert.equal((await bridge.call('work/detail', { sessionId: 's', kind: 'workflow', id: 'w1' })).result.item.state, 'completed')
+})
+
+test('a background workflow is listed once and cancelled through its own job', { timeout: 5000 }, async t => {
+  const root = { id: 's' }
+  let registered
+  const views = [], kills = []
+  const jobs = {
+    list: () => views, get: id => views.find(view => view.id === id), readAt: () => undefined,
+    kill: (...call) => { kills.push(call); return 'requested' },
+    events: { subscribe: (_, listener) => { registered = listener; return () => {} } },
+  }
+  const ctx = fakeContext({ services: { workflowEngine: {}, jobs }, agents: new Map([['s', { session: root }]]) })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  const start = runId => ctx.emit('session/event', root, { time: 1, type: 'tool-workflow/run-start', data: { runId, name: 'audit' } })
+  const register = (id, kind) => {
+    views.push({ id, kind, label: 'audit', status: 'running', startedAt: 1, owner: 's', output: { total: 0 } })
+    registered({ type: 'registered', job: views.at(-1) })
+  }
+  // One the main agent waits for has no job; a later one must not lend it its own.
+  start('waited')
+  await bridge.settle()
+  start('background')
+  register('workflow-1', 'workflow')
+  register('bash-1', 'bash')
+  const snapshot = (await bridge.call('work/snapshot', { sessionId: 's' })).result
+  assert.deepEqual(snapshot.workflows.map(run => [run.id, run.stoppable]), [['waited', false], ['background', true]])
+  assert.deepEqual(snapshot.jobs.map(job => job.id), ['bash-1'])
+  assert.deepEqual(snapshot.counts, { workflows: 2, subagents: 0, jobs: 1, schedules: 0 })
+  const stop = async runId => (await bridge.call('work/stop-workflow', { sessionId: 's', runId })).result
+  assert.equal((await stop('waited')).status, 'unsupported')
+  assert.deepEqual(await stop('background'), { sessionId: 's', runId: 'background', status: 'requested', message: 'Stop requested.' })
+  assert.deepEqual(kills, [['workflow-1', 's', 'cancelled by the user']])
+  assert.match((await stop('gone')).message, /already finished/)
+})
+
+test('a message goes only to this session\'s continuable subagents, and a refusal says why', { timeout: 5000 }, async t => {
+  const sent = []
+  let refusal
+  const ctx = fakeContext({
+    agents: new Map([['s', { session: { id: 's' } }]]),
+    services: { subagents: {
+      listDescendants: async () => [
+        { kind: 'child', id: 'child', depth: 1, mode: 'continuable' },
+        { kind: 'child', id: 'ext', depth: 1, mode: 'external' },
+        { kind: 'child', id: 'once', depth: 1, mode: 'one-shot' },
+      ],
+      async prompt({ requestId, ...request }, signal) {
+        assert.ok(requestId !== '' && signal instanceof AbortSignal)
+        if (refusal !== undefined) throw refusal
+        sent.push(request)
+        return { messageId: 'm1' }
+      },
+    } },
+  })
+  const bridge = await openBridge(t, ctx)
+  assert.equal((await bridge.call('work/watch', { sessionId: 's', active: true })).result.capabilities.message, true)
+  const send = async (childId, delivery = 'steer') => {
+    const { result, error } = await bridge.call('work/message', { sessionId: 's', childId, text: 'and the tests?', delivery })
+    return error?.message ?? [result.status, result.message, result.messageId]
+  }
+  assert.deepEqual(await send('child'), ['requested', 'Sent.', 'm1'])
+  assert.deepEqual(sent, [{ childSessionId: 'child', delivery: 'steer', content: [{ type: 'text', text: 'and the tests?' }] }])
+  for (const [childId, reason] of [['ext', /outside Harness/], ['once', /one task/], ['stranger', /does not belong/]]) {
+    const [status, message] = await send(childId)
+    assert.equal(status, 'unsupported')
+    assert.match(message, reason)
+  }
+  assert.match(await send('child', 'later'), /delivery must be/)
+  refusal = Object.assign(new Error('x'), { code: 'subagent/delivery-unavailable' })
+  assert.match((await send('child'))[1], /Try again when one has finished/)
+  assert.equal(sent.length, 1)
+})
+
+test('a finished subagent keeps its outcome, task and reply until it runs again', { timeout: 5000 }, async t => {
+  const log = [
+    { type: 'user/message', seq: 0, data: { source: { kind: 'context' }, content: 'injected' } },
+    { type: 'user/message', seq: 1, data: { source: { kind: 'agent-message' }, content: 'Find every caller' } },
+  ]
+  const child = { session: { id: 'child', seq: 2, inheritedEventCount: 0, eventAt: seq => log[seq] }, status: 'running', ctx: fakeContext() }
+  const ctx = fakeContext({
+    agents: new Map([['s', { session: { id: 's' } }], ['child', child]]),
+    services: { subagents: {
+      listDescendants: async () => [{ kind: 'child', id: 'child', parentId: 's', depth: 1, mode: 'continuable', label: 'scout', activity: 'inactive' }],
+      capacityOf: () => ({ running: 1, limit: 8 }),
+    } },
+  })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  const info = { runId: 'r1', provider: 'spawn', parentSessionId: 's', id: 'child', local: true }
+  const snapshot = async () => {
+    await bridge.settle()
+    return (await bridge.call('work/snapshot', { sessionId: 's' })).result
+  }
+  ctx.emit('subagent/start', info)
+  ctx.emit('session/event', child.session, log[1])
+  assert.deepEqual((await snapshot()).slots, { running: 1, limit: 8 })
+  assert.equal((await bridge.call('work/detail', { sessionId: 's', kind: 'subagent', id: 'r1' })).result.item.task, 'Find every caller')
+  ctx.emit('subagent/end', { ...info, stopReason: 'aborted', lastAssistantMessage: [{ type: 'text', text: 'Halfway.' }] })
+  const [{ startedAt, endedAt, ...ended }] = (await snapshot()).others
+  assert.ok(startedAt <= endedAt)
+  assert.deepEqual(ended, {
+    id: 'child', label: 'scout', parentId: 's', mode: 'continuable', depth: 1, running: false,
+    runId: 'r1', outcome: 'stopped', task: 'Find every caller', result: 'Halfway.',
+  })
+  ctx.emit('subagent/start', { ...info, runId: 'r2' })
+  ctx.emit('subagent/end', { ...info, runId: 'r2', stopReason: 'max-tokens' })
+  const [again] = (await snapshot()).others
+  assert.deepEqual([again.outcome, again.task], ['failed', 'Find every caller'])
+})
+
+test('a subagent started by another subagent keeps its outcome too', { timeout: 5000 }, async t => {
+  const ctx = fakeContext({
+    agents: new Map([['s', { session: { id: 's' } }]]),
+    services: { subagents: {
+      listDescendants: async () => [
+        { kind: 'child', id: 'child', parentId: 's', depth: 1, mode: 'continuable', label: 'scout', activity: 'running' },
+        { kind: 'child', id: 'deep', parentId: 'child', depth: 2, mode: 'continuable', label: 'digger', activity: 'inactive' },
+      ],
+    } },
+  })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  ctx.emit('subagent/start', { runId: 'r1', provider: 'spawn', parentSessionId: 's', id: 'child', local: true })
+  const nested = { runId: 'r2', provider: 'spawn', parentSessionId: 'child', id: 'deep', local: true }
+  const stranger = { runId: 'r3', provider: 'spawn', parentSessionId: 'elsewhere', id: 'other', local: true }
+  for (const info of [nested, stranger]) ctx.emit('subagent/start', info)
+  const task = { type: 'user/message', seq: 0, data: { source: { kind: 'agent-message' }, content: 'Dig here' } }
+  ctx.emit('session/event', { id: 'deep', seq: 1, inheritedEventCount: 0, eventAt: () => task }, task)
+  const said = [{ type: 'text', text: 'Found it.' }]
+  for (const info of [nested, stranger]) ctx.emit('subagent/end', { ...info, stopReason: 'completed', lastAssistantMessage: said })
+  await bridge.settle()
+  const { others, subagents } = (await bridge.call('work/snapshot', { sessionId: 's' })).result
+  assert.deepEqual(subagents.map(item => item.id), ['child'], 'the nested one is not a run of this session')
+  const [deep, ...rest] = others.filter(other => other.id !== 'child')
+  assert.deepEqual(rest, [])
+  assert.deepEqual([deep.id, deep.outcome, deep.task, deep.result], ['deep', 'completed', 'Dig here', 'Found it.'])
+})
+
+test('a nested subagent runs until its run ends, not while it is loaded', { timeout: 5000 }, async t => {
+  // Harness lists a session as running for as long as it is in memory.
+  const child = { session: { id: 'child', seq: 0 }, status: 'running', ctx: fakeContext() }
+  const deep = { session: { id: 'deep', seq: 0 }, status: 'running', ctx: fakeContext() }
+  const entry = (id, parentId, depth) => ({ kind: 'child', id, parentId, depth, mode: 'continuable', label: id, activity })
+  let activity = 'running'
+  const ctx = fakeContext({
+    agents: new Map([['s', { session: { id: 's' } }], ['child', child], ['deep', deep]]),
+    services: { subagents: {
+      listDescendants: async () => [entry('child', 's', 1), entry('deep', 'child', 2)],
+      capacityOf: () => ({ running: 1, limit: 8 }),
+    } },
+  })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  ctx.emit('subagent/start', { runId: 'r1', provider: 'spawn', parentSessionId: 's', id: 'child', local: true })
+  await bridge.settle()
+  const nested = { runId: 'r2', provider: 'spawn', parentSessionId: 'child', id: 'deep', local: true }
+  ctx.emit('subagent/start', nested)
+  const read = async () => {
+    await bridge.settle()
+    const { others } = (await bridge.call('work/snapshot', { sessionId: 's' })).result
+    return others.find(other => other.id === 'deep')
+  }
+  const state = async () => {
+    const { running, busy } = await read()
+    return [running, busy]
+  }
+  const word = async () => (await read()).activity?.word
+  assert.deepEqual(await state(), [true, true])
+  const listed = (await bridge.call('work/snapshot', { sessionId: 's' })).result
+  assert.ok(Math.abs(listed.now - listed.others.find(other => other.id === 'deep').startedAt) < 5000)
+  assert.equal(await word(), 'waiting', 'for the model')
+  deep.ctx.emit('agent/assistant-stream', { agent: deep, frame: { type: 'start', attemptId: 'a' } })
+  deep.ctx.emit('agent/assistant-stream', { agent: deep, frame: { type: 'chunk', attemptId: 'a', chunk: { type: 'reasoning-delta', text: 'hm' } } })
+  assert.equal(await word(), 'thinking')
+  deep.status = 'idle'
+  assert.deepEqual(await state(), [true, undefined], 'its run is open: it waits')
+  ctx.emit('subagent/end', { ...nested, stopReason: 'completed' })
+  assert.deepEqual(await state(), [false, undefined], 'still loaded, but it has ended')
+  activity = 'stored'
+  ctx.emit('subagent/start', { ...nested, runId: 'r3' })
+  assert.deepEqual(await state(), [true, undefined], 'its run is open, whatever the list says')
+})
+
+test('a workflow lists every finished agent once it is asked for', { timeout: 5000 }, async t => {
+  const session = { id: 's' }
+  const ctx = fakeContext({ agents: new Map([['s', { session }]]) })
+  const bridge = await openBridge(t, ctx)
+  await bridge.call('work/watch', { sessionId: 's', active: true })
+  const emit = (type, data) => ctx.emit('session/event', session, { type, data: { runId: 'w', ...data } })
+  emit('tool-workflow/run-start', { name: 'Audit' })
+  for (let seq = 1; seq <= 60; seq += 1) {
+    emit('tool-workflow/agent-start', { seq, label: `a${seq}`, childId: `c${seq}` })
+    emit('tool-workflow/agent-end', { seq, outcome: 'completed' })
+  }
+  const listed = async params => (await bridge.call('work/snapshot', { sessionId: 's', ...params })).result.workflows[0].members.length
+  assert.equal(await listed({}), 50)
+  assert.equal(await listed({ wholeWorkflows: ['w'] }), 60)
+  assert.match((await bridge.call('work/snapshot', { sessionId: 's', wholeWorkflows: 'w' })).error.message, /list of workflow ids/)
 })
 
 test('jobs are active-only, progress updates while active, and stop revalidates', { timeout: 5000 }, async t => {
@@ -581,7 +785,7 @@ test('jobs are active-only, progress updates while active, and stop revalidates'
   const views = [
     { id: 'j1', kind: 'bash', label: 'test', status: 'running', startedAt: 10, owner: 's', output: { total: 0 } },
     { id: 'j2', kind: 'bash', label: 'stop', status: 'stopping', startedAt: 20, owner: 's', output: { total: 0 } },
-    { id: 'j3', kind: 'bash', label: 'done', status: 'completed', startedAt: 30, owner: 's', output: { total: 0 } },
+    { id: 'j3', kind: 'bash', label: 'done', status: 'completed', startedAt: 30, finishedAt: 35, exitCode: 1, owner: 's', output: { total: 0 } },
     { id: 'j4', kind: 'bash', label: 'shared', status: 'running', startedAt: 40, output: { total: 0 } },
   ]
   let killResult = 'requested'
@@ -630,7 +834,8 @@ test('jobs are active-only, progress updates while active, and stop revalidates'
   assert.equal(snapshot.jobs[2].ownership, 'unowned')
   assert.deepEqual(snapshot.counts, { workflows: 0, subagents: 0, jobs: 3, schedules: 0 })
   assert.deepEqual(subscriptions.map(([filter]) => filter), [{ owner: 's' }])
-  assert.equal((await bridge.call('work/detail', { sessionId: 's', kind: 'job', id: 'j3' })).result.found, false)
+  assert.deepEqual(snapshot.finishedJobs.map(row => [row.id, row.state, row.endedAt, row.exitCode]), [['j3', 'completed', 35, 1]])
+  assert.equal((await bridge.call('work/detail', { sessionId: 's', kind: 'job', id: 'j3' })).result.item.state, 'completed')
   assert.equal((await bridge.call('work/detail', { sessionId: 's', kind: 'job', id: 'j1' })).result.item.label, 'test')
 
   views[0] = { ...views[0], progress: '3/10' }
@@ -1223,7 +1428,7 @@ async function openConversations(t, { listed, reading } = {}) {
     done: { inheritedEventCount: 0, events: [{ type: 'turn/start', seq: 0, data: {} }, { type: 'turn/end', seq: 1, data: { reason: { kind: 'completed' } } }] },
     fork: { inheritedEventCount: 1, events: [{ type: 'turn/start', seq: 0, data: {} }, { type: 'tool/call', seq: 1, data: { callId: 'own', name: 'read', arguments: '{}' } }] },
   }
-  const agent = { session: child }
+  const agent = { status: 'running', session: child }
   const observed = []
   const ctx = fakeContext({
     agents: new Map([['s', { session: { id: 's' } }], ['child', agent]]),
@@ -1297,13 +1502,28 @@ test('a conversation opened mid-step has everything once, in order', { timeout: 
   assert.equal(await bridge.expectNoNotice('work/conversation-event'), undefined)
 })
 
+test('a message in a conversation names the agent that wrote it', { timeout: 5000 }, async t => {
+  const { bridge, commit } = await openConversations(t)
+  await bridge.call('work/conversation', { sessionId: 's', childId: 'child', active: true })
+  const from = async source => {
+    bridge.drain()
+    commit({ type: 'user/message', data: { source, content: 'go on' } })
+    return (await bridge.notice('work/conversation-event')).params.event.data.from
+  }
+  const agent = senderSessionId => ({ kind: 'agent-message', senderSessionId })
+  assert.equal(await from(agent('s')), 'main')
+  assert.equal(await from(agent('done')), 'Done')
+  assert.equal(await from(agent('stranger')), 'another agent')
+  assert.equal(await from({ kind: 'user' }), undefined)
+})
+
 test('finished conversations are read from storage, without the inherited part', { timeout: 5000 }, async t => {
   const { bridge, observed } = await openConversations(t)
   const snapshot = (await bridge.call('work/snapshot', { sessionId: 's' })).result
   assert.deepEqual(snapshot.others, [
-    { id: 'fork', label: 'forked', depth: 2, running: false },
-    { id: 'done', label: 'Done', depth: 1, running: false },
-    { id: 'child', label: 'Live', depth: 1, running: true },
+    { id: 'fork', label: 'forked', mode: 'continuable', depth: 2, running: false },
+    { id: 'done', label: 'Done', mode: 'continuable', depth: 1, running: false },
+    { id: 'child', label: 'Live', mode: 'continuable', depth: 1, running: true, busy: true },
   ])
   assert.equal(snapshot.capabilities.conversations, true)
   await bridge.call('work/conversation', { sessionId: 's', childId: 'done', active: true })

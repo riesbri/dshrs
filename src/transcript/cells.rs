@@ -1,9 +1,9 @@
 //! Renders one committed cell: prompts, replies, reasoning, notices and subagents.
 
 use super::{
-    Cell, FindField, FindMatch, Hit, Info, Level, Presentation, RenderedContent, Thinking, Toggle,
-    ToolFacts, preview_row, render_tool, row_has_highlight, shell::render_shell, thought_level,
-    truncate, window_text,
+    Cell, FindField, FindMatch, Hit, Info, Level, Presentation, RenderedContent, Started, Thinking,
+    Toggle, ToolFacts, preview_row, render_tool, row_has_highlight, shell::render_shell,
+    thought_level, truncate, window_text,
 };
 use crate::{
     attachments, highlight, markdown,
@@ -197,9 +197,11 @@ impl Cell {
     /// worth spreading across threads.
     pub(super) fn source_bytes(&self) -> usize {
         match self {
-            Cell::User(text) | Cell::Assistant(text) | Cell::Notice(text) | Cell::Error(text) => {
-                text.len()
-            }
+            Cell::User(text)
+            | Cell::Told { text, .. }
+            | Cell::Assistant(text)
+            | Cell::Notice(text)
+            | Cell::Error(text) => text.len(),
             Cell::Thinking(thought) => thought.text.len(),
             Cell::Tool(tool) => tool.arguments.len() + tool.output.as_ref().map_or(0, String::len),
             Cell::Shell(shell) => match &shell.state {
@@ -208,7 +210,8 @@ impl Cell {
                 State::Failed(_) => 0,
             },
             Cell::SubagentSettled { summary, .. } => summary.len(),
-            Cell::Header(_) | Cell::Todos(_) | Cell::SubagentStarted { .. } => 0,
+            Cell::Subagent(name) => name.len(),
+            Cell::Header(_) | Cell::Todos(_) | Cell::SubagentsStarted(_) => 0,
         }
     }
 
@@ -244,7 +247,8 @@ impl Cell {
                 }
                 content
             }
-            Cell::User(text) => user_rows(text, width, presentation.reveal),
+            Cell::User(text) => user_rows(text, None, width, presentation.reveal),
+            Cell::Told { from, text } => user_rows(text, Some(from), width, presentation.reveal),
             Cell::Assistant(text) => {
                 let reveal = presentation.reveal.filter(|m| m.field == FindField::Reply);
                 let (lines, copy) = match reveal {
@@ -345,9 +349,14 @@ impl Cell {
                 false,
                 width,
             ),
-            Cell::SubagentStarted {
-                name, label, model, ..
-            } => subagent_started_rows(name, model.as_deref(), label.as_deref(), width),
+            Cell::Subagent(name) => {
+                let heading = t.accent().add_modifier(Modifier::BOLD);
+                let mark = Span::styled("◈ ", heading);
+                led_rows(&format!("Subagent {name}"), heading, mark, true, width)
+            }
+            Cell::SubagentsStarted(started) => {
+                subagents_started_rows(started, presentation.joined, width)
+            }
             Cell::SubagentSettled { summary, outcome } => {
                 subagent_settled_rows(summary, *outcome, width)
             }
@@ -412,80 +421,37 @@ fn led_rows(
     content
 }
 
-/// Columns a label needs after its indent before it continues under the
-/// name; with less, words would wrap a few characters at a time.
-const LABEL_ROOM: usize = 20;
-
-/// The hanging indent of narrow rows: the same two columns every other cell
-/// uses after its mark.
-const NARROW_GUTTER: usize = 2;
-
-/// A subagent start: `◈ Subagent <name>` in bold accent (bold alone in
-/// Plain), then ` · <model>` subdued and ` · <label>` in body text, each when
-/// known. The heading never wraps: a name that does not fit is truncated with
-/// `…`. What does not fit after it wraps under the name, or after a two-column gutter when that would
-/// leave too little room. The heading is part of the copied text.
-fn subagent_started_rows(
-    name: &str,
-    model: Option<&str>,
-    label: Option<&str>,
-    width: usize,
-) -> RenderedContent {
-    const PREFIX: &str = "◈ Subagent";
+/// Subagents started together: how many, then their names on rows that wrap.
+/// `joined` ones stand under the calls that started them, which count them. The
+/// model is named once if they share it.
+fn subagents_started_rows(started: &[Started], joined: bool, width: usize) -> RenderedContent {
     let t = theme::get();
-    let heading = t.accent().add_modifier(Modifier::BOLD);
-    let full = if name.is_empty() {
-        PREFIX.to_owned()
-    } else {
-        format!("{PREFIX} {name}")
-    };
-    let head = if width <= 2 {
-        truncate("◈", width)
-    } else {
-        truncate(&full, width)
-    };
-    let under_name = PREFIX.width() + 1;
-    let indent = if width >= under_name + LABEL_ROOM {
-        under_name
-    } else {
-        NARROW_GUTTER.min(width.saturating_sub(1))
-    };
-    let gutter = [Span::raw(" ".repeat(indent))];
-    let heading_row = |content: &mut RenderedContent| {
-        content
-            .lines
-            .push(Line::from(Span::styled(head.clone(), heading)));
-        content.copy.push(RowCopy::text(head.clone(), 0));
-    };
+    let model = started.first().and_then(|of| of.model.as_ref());
+    let same = started.iter().all(|of| of.model.as_ref() == model);
     let mut content = RenderedContent::new();
-    let mut facts = Vec::new();
-    for (fact, style) in [(model, t.subdued()), (label, t.text())] {
-        if let Some(fact) = fact {
-            facts.push(Span::styled(" · ", t.muted()));
-            facts.push(Span::styled(fact.to_owned(), style));
+    if !joined {
+        let heading = match started.len() {
+            1 => "Started 1 subagent".to_owned(),
+            count => format!("Started {count} subagents"),
+        };
+        let mark = Span::styled("◈ ", t.accent().add_modifier(Modifier::BOLD));
+        content.append(led_rows(&heading, t.subdued(), mark, true, width));
+    }
+    let mut names = Vec::new();
+    for (index, of) in started.iter().enumerate() {
+        if index > 0 {
+            names.push(Span::styled(" · ", t.muted()));
+        }
+        names.push(Span::styled(of.title.clone(), t.text()));
+        if let Some(model) = of.model.as_ref().filter(|_| !same) {
+            names.push(Span::styled(format!(" ({model})"), t.muted()));
         }
     }
-    let Some(first) = model.or(label) else {
-        heading_row(&mut content);
-        return content;
-    };
-    let first_word = first.split(' ').next().unwrap_or_default().width();
-    if head == full && head.width() + 3 + first_word <= width {
-        let mut rows = wrap_rows(
-            &facts,
-            width,
-            &[Span::styled(head.clone(), heading)],
-            &gutter,
-        );
-        if let Some(row) = rows.first_mut() {
-            row.copy.text.insert_str(0, &head);
-            row.copy.start = 0;
-        }
-        content.push_wrapped(rows);
-    } else {
-        heading_row(&mut content);
-        content.push_wrapped(wrap_rows(&facts[1..], width, &gutter, &gutter));
+    if let Some(model) = model.filter(|_| same) {
+        names.push(Span::styled(format!(" · on {model}"), t.muted()));
     }
+    let indent = [Span::raw(" ".repeat(2.min(width.saturating_sub(1))))];
+    content.push_wrapped(wrap_rows(&names, width, &indent, &indent));
     content
 }
 
@@ -513,16 +479,41 @@ fn subagent_settled_rows(summary: &str, outcome: SubagentOutcome, width: usize) 
     )
 }
 
-/// One user prompt as transcript rows. Small prompts render in full; a very
+/// One prompt as transcript rows, under the name of the agent that wrote it if
+/// it was not the user. Small prompts render in full; a very
 /// large one shows its first few lines plus a size summary, so a deliberate
 /// paste cannot stall the UI. The full text is still submitted to Harness.
-fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedContent {
+fn user_rows(
+    text: &str,
+    from: Option<&str>,
+    width: usize,
+    reveal: Option<FindMatch>,
+) -> RenderedContent {
     let t = theme::get();
+    let (first_lead, lead) = match from {
+        Some(_) => (
+            Span::styled("│ ", t.chrome()),
+            Span::styled("│ ", t.chrome()),
+        ),
+        None => (
+            Span::styled("› ", t.accent().add_modifier(Modifier::BOLD)),
+            Span::raw("  "),
+        ),
+    };
     let highlight = reveal
         .filter(|m| m.field == FindField::Prompt)
         .map(|m| (m.start, m.end));
     let preview = text.len() > USER_PREVIEW_BYTES;
     let mut content = RenderedContent::new();
+    if let Some(from) = from {
+        content.push_hidden(Line::from(vec![
+            Span::styled(" From ", t.muted()),
+            Span::styled(
+                truncate(from, width.saturating_sub(6)),
+                t.accent().patch(t.bold()),
+            ),
+        ]));
+    }
     if preview && let Some(range) = highlight {
         let mut base = 0usize;
         let mut target = None;
@@ -563,9 +554,9 @@ fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedCon
                     break;
                 }
                 let lead = if first {
-                    Span::styled("› ", t.accent().add_modifier(Modifier::BOLD))
+                    first_lead.clone()
                 } else {
-                    Span::raw("  ")
+                    lead.clone()
                 };
                 let (shown, shown_hl) = if index == target {
                     window_text(row, room, Some((local_start, local_end)))
@@ -597,9 +588,9 @@ fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedCon
             let shown = text.split('\n').take(USER_PREVIEW_LINES);
             for (index, row) in shown.enumerate() {
                 let lead = if index == 0 {
-                    Span::styled("› ", t.accent().add_modifier(Modifier::BOLD))
+                    first_lead.clone()
                 } else {
-                    Span::raw("  ")
+                    lead.clone()
                 };
                 let row = preview_row(row, width.saturating_sub(4));
                 content.lines.push(Line::from(vec![
@@ -620,10 +611,11 @@ fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedCon
         for (index, row) in text.split('\n').take(shown).enumerate() {
             let row_base = base;
             base += row.len() + 1;
+            let next_lead = lead.clone();
             let lead = if index == 0 {
-                Span::styled("› ", t.accent().add_modifier(Modifier::BOLD))
+                first_lead.clone()
             } else {
-                Span::raw("  ")
+                lead.clone()
             };
             if preview {
                 let row = preview_row(row, width.saturating_sub(4));
@@ -646,7 +638,7 @@ fn user_rows(text: &str, width: usize, reveal: Option<FindMatch>) -> RenderedCon
                     &spans,
                     width.saturating_sub(1),
                     &[Span::raw(" "), lead],
-                    &[Span::raw("   ")],
+                    &[Span::raw(" "), next_lead],
                 ));
                 if matched
                     && content.find_row.is_none()

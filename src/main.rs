@@ -1061,10 +1061,7 @@ fn run(
             Event::Key(key) => {
                 let action = app.voice_key(key, Instant::now());
                 capture.apply(app, action);
-                use crossterm::event::KeyCode;
-                // Escape releases end viewport ownership.
-                let deliver = key.kind != KeyEventKind::Release || key.code == KeyCode::Esc;
-                if action == voice::Action::None && deliver {
+                if action == voice::Action::None && app::takes_key(key) {
                     app.key_received_at(key)
                 } else {
                     None

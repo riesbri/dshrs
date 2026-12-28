@@ -8,14 +8,15 @@ use std::time::Instant;
 impl App {
     fn voice_composer_focused(&self) -> bool {
         self.modal.is_none()
-            && self.find.is_none()
+            && self.shown_find().is_none()
             && self.interactions.is_empty()
             && self.connection != Connection::Resuming
     }
 
     pub(super) fn voice_command_draft(&self) -> bool {
-        self.shell_draft()
-            || (self.draft.text().starts_with('/') && self.draft.is_visible_single_line())
+        let draft = self.shown_draft();
+        draft.is_shell_command()
+            || (draft.text().starts_with('/') && draft.is_visible_single_line())
     }
 
     pub(super) fn voice_sync_focus(&mut self) {
@@ -150,9 +151,11 @@ impl App {
                     && self.voice_finalized != text
                     && !text.trim().is_empty() =>
             {
-                self.draft.paste(&text);
-                self.draft.insert(' ');
-                self.reconcile_composer_selection();
+                self.on_page(|app| {
+                    app.draft.paste(&text);
+                    app.draft.insert(' ');
+                    app.reconcile_composer_selection();
+                });
                 self.voice_finalized = text;
                 self.voice_partial.clear();
             }

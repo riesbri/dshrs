@@ -575,6 +575,7 @@ impl App {
             mouse: self.mouse.mode,
             scroll_rows: self.viewport.wheel_rows,
             whale: self.whale_enabled,
+            agents: self.agent_list.enabled,
         };
         ui.set_models(&self.models, ModelRead::Cached);
         self.modal = Some(Modal::Settings(Box::new(ui)));
@@ -601,6 +602,9 @@ impl App {
                 if values.scroll_rows != self.viewport.wheel_rows {
                     self.viewport.wheel_rows = values.scroll_rows;
                     self.prefer("scroll_rows", values.scroll_rows);
+                }
+                if values.agents != self.agent_list.enabled {
+                    self.show_agent_list(values.agents);
                 }
                 if values.whale != self.whale_enabled {
                     self.whale_enabled = values.whale;

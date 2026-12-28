@@ -2345,32 +2345,26 @@ def work_dashboard(gate):
         # Agent, so the footer's cheap summary observes it before /work opens.
         tui.wait(lambda: "1 job" in tui.text(), "footer work summary")
         tui.line("/work")
-        tui.shows("Toggle subagents")
-        tui.send("\x1b[B\r")
-        tui.shows("JOBS")
+        tui.shows("Running")
         tui.shows("cargo test --work-fixture")
-        tui.send("\r")
-        tui.shows("Job · cargo test --work-fixture")
-        tui.shows("OUTPUT")
+        tui.shows("Output")
         tui.wait(lambda: "fixture step" in tui.text(), "streamed job output")
-        tui.send("k")
-        tui.shows("Press k again to stop")
-        tui.shows("k confirm stop")
+        tui.send("x")
+        tui.shows("Press x again to stop")
+        tui.shows("x confirm stop")
         # Legacy terminals may report autorepeat as Press; the UI requires a
         # deliberate quiet gap before the confirming key.
         time.sleep(1.05)
-        tui.send("k")
+        tui.send("x")
         tui.shows("Stop requested")
-        tui.wait(lambda: "No active workflows, subagents, jobs or schedules." in tui.text(),
-                 "settled job leaves the roster")
+        tui.wait(lambda: "Finished" in tui.text() and "Running" not in tui.text(),
+                 "stopped job moves to what finished")
         tui.send("\x1b")
         tui.ready()
         # Work is transient: reopening observes a fresh snapshot, and Ctrl-C
         # closes it rather than interrupting any parent activity.
         tui.line("/work")
-        tui.shows("Toggle subagents")
-        tui.send("\x1b[B\r")
-        tui.shows("No active workflows, subagents, jobs or schedules.")
+        tui.shows("Finished")
         tui.send("\x03")
         tui.ready()
 

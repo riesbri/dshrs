@@ -265,6 +265,7 @@ impl App {
     /// the target's at commit), and while a switch is already in flight
     /// (conflict retry re-dispatches the same switch).
     pub(super) fn begin_switch_to(&mut self, target: Option<&str>) {
+        self.close_agent_view(Instant::now());
         self.find = None;
         let from = self.info.session.clone();
         if from.is_empty() || target == Some(from.as_str()) || self.switch_stash.is_some() {
@@ -950,12 +951,10 @@ impl App {
         self.history_edits.clear();
         self.prompted = false;
         self.skills = SkillMenu::default();
-        // A later answer for the old session no longer matches a request.
-        self.files.pending = None;
-        self.files.answered = None;
-        self.files.files.clear();
+        self.files.cancel();
         self.recalling = None;
         self.reset_work();
+        self.desks.clear();
         if matches!(self.modal, Some(Modal::Work(_))) {
             // The old watch dies with the old attachment in the transport.
             self.modal = None;

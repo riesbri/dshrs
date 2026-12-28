@@ -126,6 +126,12 @@ impl Default for Viewport {
 }
 
 impl Viewport {
+    /// Takes over the user's scroll settings.
+    pub fn set_scrolling_like(&mut self, other: &Self) {
+        self.wheel_rows = other.wheel_rows;
+        self.set_smooth(other.smooth);
+    }
+
     /// Turns page glides off (they move at once instead).
     pub fn set_smooth(&mut self, smooth: bool) {
         self.smooth = smooth;

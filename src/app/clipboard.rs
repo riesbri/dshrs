@@ -121,6 +121,10 @@ impl App {
 
     /// The space a tap of the dictation key types.
     pub fn voice_space(&mut self) {
+        self.on_page(Self::type_space);
+    }
+
+    fn type_space(&mut self) {
         self.reconcile_composer_selection();
         let range = self.editable_selection();
         self.cancel_selection();
@@ -146,7 +150,7 @@ impl App {
             holds_enter: false,
         });
         Some(Effect::PasteClipboard {
-            images: panel.is_none() && self.image_slots_left() > 0,
+            images: panel.is_none() && !self.viewing() && self.image_slots_left() > 0,
         })
     }
 
@@ -192,6 +196,10 @@ impl App {
     /// The clipboard had text. Text typed since stays: it goes in at the caret.
     /// With a dialog or question open it goes nowhere, least of all in there.
     pub fn clipboard_text(&mut self, text: &str) {
+        self.on_page(|app| app.paste_clipboard(text));
+    }
+
+    fn paste_clipboard(&mut self, text: &str) {
         let Some(pasting) = self.take_pasting() else {
             return;
         };
@@ -233,7 +241,7 @@ impl App {
         }
     }
 
-    /// The prompt now belongs to another session: a paste still being read was
+    /// The prompt now belongs to another conversation: a paste still being read was
     /// not meant for it.
     pub(super) fn leave_pasting(&mut self) {
         if let Some(pasting) = &mut self.pasting {
@@ -242,13 +250,13 @@ impl App {
         }
     }
 
-    /// Ends the wait for the clipboard; `None` if the session changed under it.
+    /// Ends the wait for the clipboard; `None` if another conversation came up.
     fn take_pasting(&mut self) -> Option<Pasting> {
         let pasting = self.pasting.take()?;
         if !pasting.left {
             return Some(pasting);
         }
-        self.notify("Not pasted: the session changed", Tone::Warning);
+        self.notify("Not pasted: the conversation changed", Tone::Warning);
         None
     }
 

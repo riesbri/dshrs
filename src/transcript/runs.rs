@@ -520,9 +520,16 @@ impl Transcript {
         self.hint = None;
         let mut next = vec![Presentation::default(); self.cells.len()];
         let mut index = 0;
+        // The last run only started subagents: they are listed right below it.
+        let mut starts = false;
         while index < self.cells.len() {
             if let Some(end) = self.run_end(index, view.display) {
                 self.present_run(index, end, view, &mut next);
+                let mut facts = self
+                    .cells
+                    .range(index..=end)
+                    .filter_map(|of| of.facts.as_ref());
+                starts = facts.all(|facts| facts.kind == Kind::Agent);
                 index = end + 1;
                 continue;
             }
@@ -541,10 +548,12 @@ impl Transcript {
                     }
                     _ => Level::Line,
                 },
+                joined: starts && matches!(entry.cell, Cell::SubagentsStarted(_)),
                 expanded: entry.expanded,
                 reveal: view.find.filter(|m| m.cell == entry.id),
                 ..Presentation::default()
             };
+            starts = false;
             index += 1;
         }
         for (entry, presentation) in self.cells.iter_mut().zip(next) {

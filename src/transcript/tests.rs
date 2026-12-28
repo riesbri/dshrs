@@ -1416,12 +1416,11 @@ fn focus_folds_a_turns_interim_replies_into_one_run() {
     );
 }
 
-fn subagent(name: &str, label: Option<&str>) -> Cell {
-    Cell::SubagentStarted {
-        child: name.into(),
+fn started(title: &str) -> Started {
+    Started {
+        child: title.into(),
+        title: title.into(),
         model: None,
-        name: name.into(),
-        label: label.map(str::to_owned),
     }
 }
 
@@ -1433,85 +1432,98 @@ fn settled(summary: &str, outcome: SubagentOutcome) -> Cell {
 }
 
 #[test]
-fn subagent_cells_stand_apart_and_copy_with_their_mark() {
+fn subagents_started_together_are_one_cell_that_copies_with_its_mark() {
     theme::with_test_palette("tide", || {
         let mut transcript = Transcript::new(16);
         transcript.push(Cell::User("go".into()));
-        transcript.push(subagent(
-            "docs-side-panel",
-            Some("Implement side inspection panel"),
+        let before = transcript.arrivals().messages;
+        transcript.push_started(started("map the parser"));
+        transcript.push_started(started("check the docs"));
+        assert_eq!(transcript.arrivals().messages, before + 2);
+        transcript.push(settled(
+            "check the docs finished",
+            SubagentOutcome::Completed,
         ));
-        transcript.push(subagent("agent-1", None));
-        transcript.push(settled("agent-1 finished.", SubagentOutcome::Completed));
+        transcript.push_started(started("again"));
         let rows = shown(&mut transcript, 80, view(Display::Normal));
         assert_eq!(
             rows,
             [
                 " › go",
                 "",
-                "◈ Subagent docs-side-panel · Implement side inspection panel",
+                "◈ Started 2 subagents",
+                "  map the parser · check the docs",
                 "",
-                "◈ Subagent agent-1",
+                "◈ check the docs finished",
                 "",
-                "◈ agent-1 finished.",
+                "◈ Started 1 subagent",
+                "  again",
             ]
         );
-        let copy = transcript.copy_rows(2, 5);
+        let copy = transcript.copy_rows(2, 4);
         assert_eq!(
-            copy[0].text,
-            "◈ Subagent docs-side-panel · Implement side inspection panel"
+            (copy[0].text.as_str(), copy[0].start),
+            ("◈ Started 2 subagents", 0)
         );
-        assert_eq!(copy[0].start, 0);
-        assert_eq!(copy[2].text, "◈ Subagent agent-1");
-        assert_eq!(copy[4].text, "◈ agent-1 finished.");
-        // Theme roles: the heading is bold accent, the label body text.
-        let t = theme::get();
-        let lines = transcript.lines_in(80, view(Display::Normal));
-        let style_of = |row: usize, text: &str| {
-            lines[row]
-                .spans
-                .iter()
-                .find(|span| span.content.contains(text))
-                .map(|span| span.style)
-        };
-        let heading = Some(t.accent().add_modifier(Modifier::BOLD));
-        assert_eq!(style_of(2, "◈ Subagent docs-side-panel"), heading);
-        assert_eq!(style_of(2, "Implement"), Some(t.text()));
-        assert_eq!(style_of(6, "finished"), Some(t.text()));
+        assert_eq!(
+            (copy[1].text.as_str(), copy[1].start),
+            ("map the parser · check the docs", 2)
+        );
+        let narrow = shown(&mut transcript, 20, view(Display::Normal));
+        assert_eq!(
+            narrow[2..6],
+            [
+                "◈ Started 2",
+                "  subagents",
+                "  map the parser ·",
+                "  check the docs"
+            ]
+        );
     });
 }
 
 #[test]
-fn a_subagent_names_its_model_as_soon_as_it_is_known() {
-    theme::with_test_palette("tide", || {
-        let mut transcript = Transcript::new(16);
-        transcript.push(subagent("agent-1", Some("Check PR readiness")));
-        transcript.push(subagent("agent-2", None));
-        shown(&mut transcript, 80, view(Display::Normal));
-        transcript.set_subagent_model("agent-1", "GPT-6 Luna".into());
-        transcript.set_subagent_model("agent-2", "Gemini 4 Neon".into());
-        transcript.set_subagent_model("unknown", "Other".into());
-        assert_eq!(
-            shown(&mut transcript, 80, view(Display::Normal)),
-            [
-                "◈ Subagent agent-1 · GPT-6 Luna · Check PR readiness",
+fn started_subagents_stand_under_the_calls_that_only_started_them() {
+    for (extra, rows) in [
+        (None, &["◈ Ran 1 agent", "  map the parser"][..]),
+        (
+            Some("bash"),
+            &[
+                "● Ran 1 agent, ran 1 shell command",
                 "",
-                "◈ Subagent agent-2 · Gemini 4 Neon",
-            ]
-        );
-        assert_eq!(
-            transcript.copy_rows(0, 1)[0].text,
-            "◈ Subagent agent-1 · GPT-6 Luna · Check PR readiness"
-        );
-        assert_eq!(
-            shown(&mut transcript, 20, view(Display::Normal))[..3],
-            [
-                "◈ Subagent agent-1",
-                "  GPT-6 Luna · Check",
-                "  PR readiness"
-            ]
-        );
-    });
+                "◈ Started 1 subagent",
+                "  map the parser",
+            ],
+        ),
+    ] {
+        let mut transcript = Transcript::new(16);
+        for (id, name) in [Some("subagent"), extra].into_iter().flatten().enumerate() {
+            transcript.push(Cell::tool_call(id.to_string(), name.into(), "{}".into()));
+            let done = transcript.finish_tool(id.to_string(), "ok".into(), false, None);
+            assert!(done.is_none());
+        }
+        transcript.push_started(started("map the parser"));
+        assert_eq!(shown(&mut transcript, 80, view(Display::Normal)), rows);
+    }
+}
+
+#[test]
+fn a_shared_model_is_named_once_as_soon_as_it_is_known() {
+    let mut transcript = Transcript::new(16);
+    transcript.push_started(started("one"));
+    transcript.push_started(started("two"));
+    let mut names = |known: &[(&str, &str)]| {
+        for (child, model) in known {
+            transcript.set_subagent_model(child, (*model).into());
+        }
+        shown(&mut transcript, 80, view(Display::Normal)).remove(1)
+    };
+    assert_eq!(
+        names(&[("one", "Luna"), ("unknown", "Other")]),
+        "  one (Luna) · two"
+    );
+    assert_eq!(names(&[("two", "Neon")]), "  one (Luna) · two (Neon)");
+    assert_eq!(names(&[("two", "Luna")]), "  one · two · on Luna");
 }
 
 #[test]
@@ -1562,117 +1574,59 @@ fn settlements_continue_lines_and_survive_an_empty_summary() {
 }
 
 #[test]
-fn subagent_cells_stay_bold_in_plain() {
+fn subagent_marks_stay_bold_in_plain() {
     theme::with_test_palette("plain", || {
         let mut transcript = Transcript::new(16);
-        transcript.push(subagent("agent-1", Some("probe")));
-        transcript.push(settled("agent-1 finished.", SubagentOutcome::Completed));
+        transcript.push(Cell::Subagent("scout".into()));
+        transcript.push(settled("scout finished", SubagentOutcome::Completed));
         let lines = transcript.lines_in(60, view(Display::Normal));
         let bold = |row: usize, text: &str| {
             lines[row].spans.iter().any(|span| {
                 span.content.contains(text) && span.style.add_modifier.contains(Modifier::BOLD)
             })
         };
-        assert!(bold(0, "◈ Subagent agent-1"), "{lines:?}");
-        assert!(!bold(0, "probe"), "{lines:?}");
-        assert!(bold(2, "◈"), "{lines:?}");
-        assert!(!bold(2, "finished"), "{lines:?}");
-        assert_eq!(lines[0].to_string(), "◈ Subagent agent-1 · probe");
-        assert_eq!(lines[2].to_string(), "◈ agent-1 finished.");
+        assert!(bold(0, "◈") && bold(0, "scout"), "{lines:?}");
+        assert!(bold(2, "◈") && !bold(2, "finished"), "{lines:?}");
+        assert_eq!(lines[0].to_string(), "◈ Subagent scout");
     });
 }
 
 #[test]
-fn subagent_labels_wrap_under_the_name() {
+fn started_names_wrap_and_copy_as_one_line() {
     let mut transcript = Transcript::new(16);
-    transcript.push(subagent(
-        "docs-side-panel",
-        Some("Implement the side inspection panel with keyboard navigation"),
-    ));
-    let rows = shown(&mut transcript, 40, view(Display::Normal));
+    transcript.push_started(started("Implement the side inspection panel"));
+    transcript.push_started(started("check the docs"));
     assert_eq!(
-        rows,
+        shown(&mut transcript, 30, view(Display::Normal)),
         [
-            "◈ Subagent docs-side-panel · Implement",
-            "           the side inspection panel",
-            "           with keyboard navigation",
+            "◈ Started 2 subagents",
+            "  Implement the side",
+            "  inspection panel · check the",
+            "  docs",
         ]
     );
-    // Copy joins the wrapped label back into one line.
-    let copy = transcript.copy_rows(0, 3);
+    let copy = transcript.copy_rows(1, 4);
     assert!(copy[0].soft && copy[1].soft && !copy[2].soft, "{copy:#?}");
-    assert_eq!(copy[1].start, "◈ Subagent ".width());
 }
 
 #[test]
-fn truncation_never_leaves_a_space_before_the_ellipsis() {
-    // Cut right after "Subagent " (12 columns) or after the mark (3).
-    let mut transcript = Transcript::new(4);
-    transcript.push(subagent("agent-1", None));
-    assert_eq!(
-        shown(&mut transcript, 12, view(Display::Normal)),
-        ["◈ Subagent…"]
-    );
-    assert_eq!(shown(&mut transcript, 3, view(Display::Normal)), ["◈…"]);
-    assert_eq!(truncate("a b c", 3), "a…");
+fn subagent_cells_fit_every_width() {
     // At widths 1–2 a multiline settlement keeps only its first line.
     let mut transcript = Transcript::new(4);
     transcript.push(settled("done\nmore", SubagentOutcome::Completed));
     assert_eq!(shown(&mut transcript, 2, view(Display::Normal)), ["◈…"]);
-    for width in 1..=30 {
-        let mut transcript = Transcript::new(4);
-        transcript.push(subagent("agent one two", None));
-        transcript.push(settled(
-            "agent one finished it all",
-            SubagentOutcome::Completed,
-        ));
-        for row in shown(&mut transcript, width, view(Display::Normal)) {
-            assert!(!row.contains(" …"), "{width}: {row:?}");
-        }
-    }
-}
-
-#[test]
-fn subagent_names_truncate_instead_of_wrapping() {
-    let mut transcript = Transcript::new(16);
-    transcript.push(subagent("docs-side-inspection-panel", Some("Implement it")));
-    transcript.push(subagent("", None));
-    assert_eq!(
-        shown(&mut transcript, 24, view(Display::Normal)),
-        [
-            "◈ Subagent docs-side-in…",
-            "  Implement it",
-            "",
-            "◈ Subagent",
-        ]
-    );
-    assert_eq!(
-        transcript.copy_rows(0, 1)[0].text,
-        "◈ Subagent docs-side-in…"
-    );
+    assert_eq!(truncate("a b c", 3), "a…");
     for width in 1..=30 {
         let mut transcript = Transcript::new(16);
-        transcript.push(subagent(
-            "a-very-long-subagent-name-without-spaces",
-            Some("label with words"),
-        ));
-        transcript.push(subagent("", None));
-        transcript.push(settled(
-            "a long settlement summary",
-            SubagentOutcome::Completed,
-        ));
+        transcript.push(Cell::Subagent("a-very-long-subagent-name".into()));
+        transcript.push_started(started("a-very-long-title-without-spaces"));
+        transcript.push_started(started(""));
+        let end = "agent one finished it all";
+        transcript.push(settled(end, SubagentOutcome::Completed));
         transcript.push(Cell::Notice("a notice".into()));
-        let lines = transcript.lines_in(width, view(Display::Normal));
-        for line in &lines {
+        for line in transcript.lines_in(width, view(Display::Normal)) {
             assert!(line.width() <= width, "{width}: {line}");
-        }
-        let first = lines[0].to_string();
-        assert!(first.starts_with('◈') || first == "…", "{width}: {first}");
-        if width > "◈ Subagent a".width() {
-            assert!(
-                first.starts_with("◈ Subagent a") && first.ends_with('…'),
-                "{first}"
-            );
+            assert!(!line.to_string().contains(" …"), "{width}: {line}");
         }
     }
 }
@@ -1680,7 +1634,7 @@ fn subagent_names_truncate_instead_of_wrapping() {
 #[test]
 fn subagent_cells_break_runs_in_focus() {
     for breaker in [
-        subagent("s", None),
+        Cell::SubagentsStarted(vec![started("s")]),
         settled("s finished.", SubagentOutcome::Completed),
     ] {
         let mut transcript = Transcript::new(16);
@@ -1700,7 +1654,7 @@ fn runs_stop_at_every_semantic_boundary() {
         Cell::User("u".into()),
         Cell::Assistant("a".into()),
         Cell::Notice("n".into()),
-        subagent("s", None),
+        Cell::SubagentsStarted(vec![started("s")]),
         settled("s finished.", SubagentOutcome::Completed),
         Cell::Error("e".into()),
         Cell::Todos(Vec::new()),

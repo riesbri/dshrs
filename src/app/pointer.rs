@@ -36,6 +36,10 @@ impl WordClick {
 impl App {
     /// Handles one mouse report. `None` when nothing on screen can change.
     pub fn mouse_event(&mut self, mouse: MouseEvent, at: Instant) -> Option<Option<Effect>> {
+        self.on_page(|app| app.page_mouse_event(mouse, at))
+    }
+
+    fn page_mouse_event(&mut self, mouse: MouseEvent, at: Instant) -> Option<Option<Effect>> {
         let (x, y) = (mouse.column, mouse.row);
         let wheel = match mouse.kind {
             MouseEventKind::ScrollUp => Some(false),
@@ -93,7 +97,7 @@ impl App {
         );
         match &mut self.modal {
             Some(Modal::Work(_)) => {
-                self.work_wheel(down);
+                self.work_wheel(x, y, down);
             }
             Some(Modal::Inspection(_)) => {
                 self.inspection_wheel(down);
@@ -134,7 +138,7 @@ impl App {
     }
 
     /// Does what the clicked target stands for, through its key's own path.
-    fn click(&mut self, target: Target, now: Instant) -> Option<Effect> {
+    pub(super) fn click(&mut self, target: Target, now: Instant) -> Option<Effect> {
         match target {
             Target::Link(url) => Some(Effect::OpenLink(url)),
             Target::Open(chip) => self.open_chip(chip, now),
@@ -155,6 +159,12 @@ impl App {
                     return self.interaction_step(step);
                 }
                 let confirm = match &mut self.modal {
+                    Some(Modal::Work(ui)) => {
+                        let again = ui.select_row(index, &self.work, now);
+                        let calls = ui.take_calls();
+                        self.queue_work_calls(calls);
+                        again
+                    }
                     Some(modal) => modal.select_row(index),
                     None => {
                         self.popup = index;
@@ -172,6 +182,18 @@ impl App {
     /// Opens a title or footer item's screen. The draft stays as it is:
     /// running the slash command would clear it.
     fn open_chip(&mut self, chip: Chip, now: Instant) -> Option<Effect> {
+        let command = match chip {
+            Chip::Context => Some(Command::Context),
+            Chip::Cache => Some(Command::Cache),
+            Chip::Permissions => Some(Command::Permission),
+            Chip::Model => Some(Command::Model),
+            Chip::Reasoning => Some(Command::Reasoning),
+            _ => None,
+        };
+        if let Some(command) = command.filter(|_| self.viewing()) {
+            self.refuse_beside_agent(&format!("{} applies to", command.name()));
+            return None;
+        }
         let command = match chip {
             Chip::Latest => {
                 self.viewport.end(now);
@@ -215,9 +237,12 @@ impl App {
     }
 
     /// Wheel scrolling while the Work dashboard owns the screen.
-    pub fn work_wheel(&mut self, down: bool) -> bool {
+    pub fn work_wheel(&mut self, x: u16, y: u16, down: bool) -> bool {
         if let Some(Modal::Work(ui)) = &mut self.modal {
-            ui.wheel(down)
+            let scrolled = ui.wheel((x, y), down, &self.work, Instant::now());
+            let calls = ui.take_calls();
+            self.queue_work_calls(calls);
+            scrolled
         } else {
             false
         }
@@ -322,13 +347,17 @@ impl App {
         self.paste_editor
             .as_ref()
             .and_then(|editor| editor.deadline())
-            .or(self.composer_selection.deadline())
-            .or(self.selection.deadline())
+            .or(self.shown_selections().0.deadline())
+            .or(self.shown_selections().1.deadline())
     }
 
     /// Advance an auto-scroll at the pointer's edge. Returns true when the
     /// viewport moved and the next frame must be drawn.
     pub fn selection_tick(&mut self, now: Instant) -> bool {
+        self.on_page(|app| app.page_selection_tick(now))
+    }
+
+    fn page_selection_tick(&mut self, now: Instant) -> bool {
         if let Some(selection) = self.panel_drag() {
             return selection.tick(now);
         }

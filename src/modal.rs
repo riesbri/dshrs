@@ -276,7 +276,6 @@ pub enum PickerKind {
     Models,
     Context,
     Cache,
-    Work,
     Efforts,
     ThinkingModes,
     DisplayModes,
@@ -402,7 +401,8 @@ impl Modal {
         }
         match self {
             Self::History { selected, .. } => *selected = index,
-            Self::Work(work) => return work.select_row(index),
+            // `App` has what its rows stand for.
+            Self::Work(_) => return false,
             Self::ProviderEditor(editor) => return editor.select_row(index),
             Self::Settings(ui) => ui.select_row(index),
             _ => return false,
@@ -545,19 +545,15 @@ impl Modal {
 
     #[cfg(test)]
     pub fn render(&mut self, frame: &mut Frame, history: &[Prompt]) {
-        self.render_at(frame, frame.area(), history, std::time::Instant::now());
+        self.render_at(frame, frame.area(), history);
     }
 
     /// Draws the open dialog. `dock` is the transcript's area, where quick
     /// choices sit directly above the composer.
-    pub fn render_at(
-        &mut self,
-        frame: &mut Frame,
-        dock: Rect,
-        history: &[Prompt],
-        now: std::time::Instant,
-    ) {
+    pub fn render_at(&mut self, frame: &mut Frame, dock: Rect, history: &[Prompt]) {
         let standard = match self {
+            // `App`'s work store has what they show.
+            Self::Work(_) => return,
             Self::Context { view, scroll, page } => {
                 render_dashboard(frame, " Context ", view, scroll, page);
                 return;
@@ -580,10 +576,6 @@ impl Modal {
             }
             Self::Review(review) => {
                 review.render(frame);
-                return;
-            }
-            Self::Work(work) => {
-                work.render(frame, now);
                 return;
             }
             Self::ProviderEditor(editor) => {

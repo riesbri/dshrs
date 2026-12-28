@@ -89,11 +89,13 @@ Alt+G and Alt+P need a terminal that sends Option as Alt. If yours does not, try
 | Questions | `1`–`9` pick an option, Space toggles when several are allowed, Esc dismisses |
 | `/sessions` | Ctrl+S or → shows a session's subagents; Ctrl+S, ← or Esc goes back |
 | `/older` | `[` and `]` change the page, `L` jumps to the latest events |
-| Subagents under the prompt | ↓ on the prompt's last line enters the list, ↑/↓ or Ctrl+P/Ctrl+N move, Enter opens one. Esc, typing, or ↑ on the first row returns to the prompt |
-| `/work` dashboard | `k` stops a subagent; in a job, `k` twice, one to three seconds apart, stops it |
-| A schedule in `/work` | `p` pauses or resumes it; `k` twice, one to three seconds apart, deletes it. Other sessions' schedules are read-only |
-| A subagent's conversation | `t` folds or shows its reasoning, Ctrl+O folds tool activity, `n` and `p` switch subagent, `i` shows its facts, `k` stops it, End follows the newest again. Esc goes back and never interrupts |
+| Subagents under the prompt | ↓ on the prompt's last line enters the list, ↑/↓ or Ctrl+P/Ctrl+N move, Enter opens one, `x` twice stops it, `x` removes one that has ended. Esc returns to the main agent's prompt; typing, or ↑ on the first row, to the prompt on screen |
+| A subagent's conversation | The keys of the main one. Enter sends it a message. Esc returns to the main agent and stops nothing; Ctrl+C clears the draft, then returns |
+| `/work` | ↑/↓ select, PgUp/PgDn scroll the details, Enter or `m` opens a subagent in the chat, Enter on a workflow lists all its agents, `x` twice stops the selected item. In a narrow terminal `i` shows the details |
+| A schedule in `/work` | `p` pauses or resumes it, `x` twice deletes it. Other sessions' schedules are read-only |
 | `/settings`, `/providers`, `/sessions <text>`, `/turns`, `/older` | F5 refreshes |
+
+Where a terminal does not report key releases, wait a second between the two presses of `x`. The second must come within three seconds of the first.
 
 The provider editor has [its own keys](custom-providers.md#keys).
 

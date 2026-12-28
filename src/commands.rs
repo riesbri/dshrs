@@ -99,6 +99,27 @@ impl Command {
         )
     }
 
+    /// Whether it does the same with a subagent's conversation on screen. The
+    /// others act on the main agent's, or on its next prompt.
+    pub fn works_beside_agents(self) -> bool {
+        matches!(
+            self,
+            Self::Help
+                | Self::History
+                | Self::Find
+                | Self::View
+                | Self::Diffs
+                | Self::Thinking
+                | Self::Theme
+                | Self::Enter
+                | Self::Settings
+                | Self::Work
+                | Self::Usage
+                | Self::Voice
+                | Self::Quit
+        )
+    }
+
     /// Usage guidance for a malformed frontend argument. Free text, paths,
     /// and provider-owned values keep their spelling; only the command name folds case.
     pub fn local_usage(self, arg: &str) -> Option<&'static str> {

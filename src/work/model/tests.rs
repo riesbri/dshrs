@@ -33,6 +33,8 @@ fn snapshot_parses_roster_and_authoritative_counts() {
         WorkCall::Snapshot {
             request_id: 4,
             since: None,
+            costs: false,
+            whole_workflows: Vec::new(),
         },
         &snapshot(),
         None,
@@ -75,23 +77,17 @@ fn snapshot_parses_roster_and_authoritative_counts() {
 }
 
 #[test]
-fn detail_adds_route_tokens_timing_and_membership() {
+fn detail_adds_route_tokens_and_timing() {
     let value = snapshot();
     let mut item = value["subagents"][0].clone();
     item["route"] = json!({"provider": "deepseek", "model": "v4", "reasoningEffort": "high"});
     item["tokens"] = json!(1234);
     item["timing"] = json!({"settledMs": 500, "active": {"since": 700, "through": 900}});
     item["outputTail"] = json!("newest answer");
-    item["agentStatus"] = json!("running");
-    item["membership"] = json!({
-        "workflowId": "w1", "workflowLabel": "audit", "phase": "scan",
-        "memberLabel": "reviewer", "seq": 2
-    });
     let event = complete(
         WorkCall::Detail {
             request_id: 9,
-            kind: WorkKind::Subagent,
-            id: "epoch-1".into(),
+            run_id: "epoch-1".into(),
         },
         &json!({"sessionId": "s", "found": true, "kind": "subagent", "item": item}),
         None,
@@ -101,14 +97,11 @@ fn detail_adds_route_tokens_timing_and_membership() {
     let WorkEvent::Detail { result, .. } = event else {
         panic!("not detail")
     };
-    let WorkDetail::Subagent(item) = result.unwrap().unwrap() else {
-        panic!("not a subagent")
-    };
+    let item = result.unwrap().unwrap();
     assert_eq!(item.route.as_ref().unwrap().label(), "deepseek/v4");
     assert_eq!(item.tokens, Some(1234));
     assert_eq!(item.timing.unwrap().active_ms(true, 1500), 1_300);
     assert_eq!(item.output_tail.as_deref(), Some("newest answer"));
-    assert_eq!(item.membership.as_ref().unwrap().member_label, "reviewer");
 }
 
 /// A foreign reply never shows another session's work, but a request the
@@ -121,6 +114,8 @@ fn foreign_sessions_and_stale_responses_are_rejected() {
         WorkCall::Snapshot {
             request_id: 1,
             since: None,
+            costs: false,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -141,7 +136,7 @@ fn foreign_sessions_and_stale_responses_are_rejected() {
         "s",
     );
     assert!(
-        matches!(&stop, Some(WorkEvent::Action { request_id: 2, status: ActionStatus::Failed, message, .. })
+        matches!(&stop, Some(WorkEvent::Action { request_id: 2, status: ActionStatus::Uncertain, message, .. })
                 if message.ends_with("may already have been applied.")),
         "{stop:?}"
     );
@@ -175,6 +170,8 @@ fn malformed_rows_are_skipped_without_rejecting_the_snapshot() {
         WorkCall::Snapshot {
             request_id: 1,
             since: None,
+            costs: false,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -294,7 +291,7 @@ fn malformed_action_and_ownership_degrade_explicitly() {
     assert!(matches!(
         event,
         WorkEvent::Action {
-            status: ActionStatus::Failed,
+            status: ActionStatus::Uncertain,
             ..
         }
     ));
@@ -316,6 +313,8 @@ fn overlong_identities_are_rejected_not_collapsed() {
         WorkCall::Snapshot {
             request_id: 1,
             since: None,
+            costs: false,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -335,6 +334,8 @@ fn snapshot_availability_is_the_bridge_field_not_derived_capabilities() {
         WorkCall::Snapshot {
             request_id: 1,
             since: None,
+            costs: false,
+            whole_workflows: Vec::new(),
         },
         &value,
         None,
@@ -391,4 +392,61 @@ fn a_schedule_without_a_revision_says_so_when_it_is_changed() {
     // Harness reads null as "never changed", and a missing field as "any".
     let (_, params) = call_request(&call, "s");
     assert_eq!(params.get("expectedUpdatedAt"), Some(&Value::Null));
+}
+
+#[test]
+fn a_snapshot_says_how_finished_work_ended() {
+    let mut value = snapshot();
+    value["others"] = json!([{"id": "done", "label": "Reviewer", "depth": 1, "running": false,
+        "parentId": "s", "runId": "r1", "outcome": "failed", "startedAt": 5, "endedAt": 9,
+        "task": "Review it", "result": "No route"}]);
+    value["finishedJobs"] = json!([{"id": "j9", "kind": "bash", "label": "make",
+        "state": "completed", "startedAt": 1, "endedAt": 4, "exitCode": 0}]);
+    value["slots"] = json!({"running": 1, "limit": 8});
+    let call = WorkCall::Snapshot {
+        request_id: 1,
+        since: None,
+        costs: false,
+        whole_workflows: Vec::new(),
+    };
+    let Some(WorkEvent::Snapshot { result, .. }) = complete(call, &value, None, "s") else {
+        panic!("a snapshot")
+    };
+    let snapshot = result.unwrap().unwrap();
+    let ended = snapshot.others[0].ended.as_ref().unwrap();
+    assert_eq!(ended.outcome, Outcome::Failed);
+    assert_eq!((ended.started_at_ms, ended.ended_at_ms), (5, 9));
+    assert_eq!(ended.result.as_deref(), Some("No route"));
+    assert_eq!(snapshot.finished_jobs[0].exit_code, Some(0));
+    assert_eq!(snapshot.slots, Some((1, 8)));
+}
+
+#[test]
+fn a_message_goes_to_its_subagent_and_an_unconfirmed_one_may_have_arrived() {
+    let call = WorkCall::Message {
+        request_id: 4,
+        child_id: "child".into(),
+        text: "look again".into(),
+    };
+    let (method, params) = call_request(&call, "s");
+    assert_eq!(method, "work/message");
+    assert_eq!(params["childId"], "child");
+    assert_eq!(params["text"], "look again");
+    assert_eq!(params["delivery"], "steer");
+    let answered = |result: Value| match complete(call.clone(), &result, None, "s") {
+        Some(WorkEvent::Action {
+            status, message_id, ..
+        }) => (status, message_id),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        answered(
+            json!({"sessionId": "s", "status": "requested", "message": "", "messageId": "m1"})
+        ),
+        (ActionStatus::Requested, Some("m1".into()))
+    );
+    assert_eq!(
+        answered(json!({"sessionId": "other", "status": "requested"})).0,
+        ActionStatus::Uncertain
+    );
 }

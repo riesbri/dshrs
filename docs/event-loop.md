@@ -29,10 +29,11 @@ Timers are deadlines, computed each turn and passed to the wait. With none activ
 | New-session whale (24 fps) | the empty page is visible during the single breach; one final redraw clears the spray |
 | Time of a streaming thought or a running call, each second (`App::next_second`) | its row is in view and wide enough to show it, and no dialog or decision is open |
 | Page glide or wheel burst (8 ms), token count catch-up (16 ms) | the view is still moving |
-| Work spinner (120 ms) and clocks (1 s) | the dashboard shows one |
-| Times in the subagent list, each second, or each minute from an hour on (`AgentList::render`) | the list shows them and no dialog or decision is open |
+| Work spinner (120 ms) and clocks (1 s) | `/work` shows one |
+| Dots (0.6 s) and times (each second, or each minute from an hour on) in the subagent list (`AgentList::render`) | no dialog or decision is open, and for dots a subagent in view does something, for times one in view runs |
 | Toasts and confirmations (`App::deadline`) | one is visible or pending |
-| Work refresh and retry (`WorkUi::deadline`, `AgentList::deadline`) | a refresh is due |
+| Work refresh and retry (`WorkStore::deadline`), the selected item's details (`WorkUi::deadline`) | a read is due |
+| Leaving the subagent list, 5 s after finishing or 30 s after failing or being stopped (`AgentList::deadline`) | such a row is listed |
 | Voice hold (350 ms) | Space is held |
 | Selection auto-scroll (60 ms) | a drag is at the edge |
 | Approval input idle (20 ms) | an approval is visible but not armed |
@@ -51,7 +52,7 @@ The loop must wake for Harness, voice and catalog data as well as keys, which Cr
 2. **Input is never dropped or reordered.** The channel holds 1,024 events and the input thread blocks when it is full. Only a doorbell may be dropped, and only when the channel is full, which wakes the loop anyway.
 3. **No wakeup is lost.** The loop clears the doorbell after it wakes and before it drains any queue.
 4. **Fairness.** A turn applies at most 64 updates and translates at most 128 raw frames, with at most eight bridge frames before the SDK gets a chance. When a limit is reached, the loop still handles timers, drawing and input, then continues without sleeping. A history replay is applied in one turn, so no frame shows part of it.
-5. **Releases are ignored**, except Escape's.
+5. **Releases are ignored**, except those of Escape and `x` (`takes_key`): the second press of `x` stops something.
 6. **One frame per input.** Input is not coalesced.
 7. **Every deadline is explicit.** Nothing may rely on a periodic wakeup.
 8. **Shutdown.** The input thread stops before the terminal is restored, so it cannot take keys meant for the shell. Harness then gets two seconds to shut down before it is killed and reaped. The UI never joins a writer.

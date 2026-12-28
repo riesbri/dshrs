@@ -126,7 +126,7 @@ impl SdkSession {
                 let (child, model) = (child.to_owned(), model.to_owned());
                 // The bridge and the SDK are separate channels: either may
                 // report a new child first.
-                if self.subagents.contains(&child) {
+                if self.subagents.contains_key(&child) {
                     self.emit(Update::SubagentModel { child, model });
                 } else {
                     self.subagent_models.insert(child, model);

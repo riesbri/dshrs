@@ -709,7 +709,7 @@ fn crowded_footers_shorten_context_widest_first_as_space_shrinks() {
         app.permission = "accept edits".into();
         app.info.cwd = "~/Documents/Projects/dshrs/.claude/worktrees".into();
         app.plan_mode = true;
-        app.work_summary.counts = WorkCounts {
+        app.work.summary.counts = WorkCounts {
             workflows: 1,
             subagents: 2,
             jobs: 0,
@@ -851,7 +851,7 @@ fn context_form_boundaries_follow_candidate_widths() {
     app.permission = "accept edits".into();
     app.info.cwd = "~/Documents/Projects/dshrs/.claude/worktrees".into();
     app.plan_mode = true;
-    app.work_summary.counts = WorkCounts {
+    app.work.summary.counts = WorkCounts {
         workflows: 1,
         subagents: 2,
         jobs: 0,
@@ -1772,13 +1772,7 @@ fn animation_hints_follow_the_visible_activity_branch() {
         };
         assert_eq!(activity_frames(&mut app, 80, 20, now), animated);
         assert!(!activity_frames(&mut app, 15, 20, now).tokens);
-        let work = || {
-            crate::modal::Modal::Work(Box::new(crate::work::ui::WorkUi::new(
-                "s1".into(),
-                Default::default(),
-                now,
-            )))
-        };
+        let work = || crate::modal::Modal::Work(Box::new(crate::work::ui::WorkUi::new(true, now)));
         app.modal = Some(work());
         assert_eq!(
             activity_frames(&mut app, 80, 20, now),

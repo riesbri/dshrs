@@ -384,7 +384,7 @@ fn a_late_clipboard_never_reaches_another_panel_or_session() {
     app.session_started("s2".into());
     app.clipboard_text("late");
     assert!(!app.draft.text().contains("late"));
-    assert_eq!(toast(&app), "Not pasted: the session changed");
+    assert_eq!(toast(&app), "Not pasted: the conversation changed");
     // Nothing was asked for, so nothing lands.
     app.clipboard_text("stray");
     assert!(!app.draft.text().contains("stray"));
@@ -407,7 +407,7 @@ fn a_late_clipboard_stays_with_the_prompt_it_was_asked_in() {
     app.session_started("s2".into());
     app.clipboard_text("late");
     assert_eq!(app.draft.text(), "");
-    assert_eq!(toast(&app), "Not pasted: the session changed");
+    assert_eq!(toast(&app), "Not pasted: the conversation changed");
 
     // `/new` clears the prompt before Harness names the next session.
     let mut app = self::app();

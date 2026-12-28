@@ -7026,8 +7026,7 @@ fn subagents_and_injected_context_are_not_user_prompts() {
             Update::SubagentStarted {
                 child: "c2".into(),
                 model: None,
-                name: "agent-1".into(),
-                label: Some("echo probe".into())
+                title: "echo probe".into()
             },
             Update::SubagentSettled {
                 summary: "agent-1 finished.".into(),
@@ -7084,8 +7083,7 @@ fn replayed_subagents_are_announced_once() {
             Update::SubagentStarted {
                 child: "c1".into(),
                 model: None,
-                name: "agent-1".into(),
-                label: None
+                title: "agent-1".into()
             },
             Update::SubagentSettled {
                 summary: "agent-1 finished.".into(),
@@ -7093,6 +7091,61 @@ fn replayed_subagents_are_announced_once() {
             },
         ]
     );
+}
+
+#[test]
+fn a_settlement_names_the_subagent_as_the_list_does() {
+    let mut sdk = session();
+    let catalog = json!({"childId": "c1", "name": "agent-1", "label": "check the docs"});
+    sdk.translate(&event(1, "subagent/catalog", catalog))
+        .unwrap();
+    sdk.pending.clear();
+    let own = "agent-1 did it.";
+    for (seq, (child, reason, summary, shown)) in [
+        (
+            "c1",
+            "completed",
+            "Background subagent agent-1 finished and will do no further work unless you send it more.",
+            "check the docs finished",
+        ),
+        (
+            "c1",
+            "max-tokens",
+            "Background subagent agent-1 ran out of room before it finished.",
+            "check the docs ran out of room before it finished.",
+        ),
+        // Worded in another way, or from one that was not announced.
+        (
+            "c1",
+            "completed",
+            "Background subagent agent-1 finished, but left a warning.",
+            "Background subagent agent-1 finished, but left a warning.",
+        ),
+        ("c1", "completed", own, own),
+        (
+            "c1",
+            "completed",
+            "Background subagent agent-12 finished.",
+            "Background subagent agent-12 finished.",
+        ),
+        (
+            "c2",
+            "completed",
+            "Background subagent agent-1 finished.",
+            "Background subagent agent-1 finished.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let splice = json!({"target": "next-step", "start": 0, "inserted": [{"content": [],
+            "source": {"kind": "subagent-settled", "summary": summary, "stopReason": reason,
+                "senderSessionId": child}}]});
+        sdk.translate(&event(seq as u64 + 2, "agent/inbox/spliced", splice)).unwrap();
+        let outcome = SubagentOutcome::from_stop_reason(Some(reason));
+        let expected = Update::SubagentSettled { summary: shown.into(), outcome };
+        assert_eq!(sdk.pending.drain(..).collect::<Vec<_>>(), [expected]);
+    }
 }
 
 /// A settlement to a running parent arrives as `next-step`; to an idle one
@@ -7224,18 +7277,11 @@ fn subagent_labels_fold_whitespace_and_outcomes_follow_stop_reasons() {
         .pending
         .drain(..)
         .filter_map(|update| match update {
-            Update::SubagentStarted { name, label, .. } => Some((name, label)),
+            Update::SubagentStarted { title, .. } => Some(title),
             _ => None,
         })
         .collect();
-    assert_eq!(
-        labels,
-        [
-            ("agent-1".to_owned(), None),
-            ("agent-1".to_owned(), None),
-            ("agent-1".to_owned(), Some("echo probe".to_owned())),
-        ]
-    );
+    assert_eq!(labels, ["agent-1", "agent-1", "echo probe",]);
     for (seq, (reason, outcome)) in [
         (json!("completed"), SubagentOutcome::Completed),
         (json!("error"), SubagentOutcome::Failed),
@@ -7493,18 +7539,19 @@ fn steering_requires_transport_acknowledgment_and_retires_late_replies() {
 fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
     let mut sdk = session();
     sdk.admission = None;
-    let _peer = mock_provider_bridge(&mut sdk);
+    let mut peer = mock_provider_bridge(&mut sdk);
     // `bridge/ready` raises the footer's roster watch.
     assert_eq!(work_call_count(&sdk), 1);
     for call in [
         work::WorkCall::Snapshot {
             request_id: 11,
             since: None,
+            costs: false,
+            whole_workflows: Vec::new(),
         },
         work::WorkCall::Detail {
             request_id: 12,
-            kind: work::WorkKind::Job,
-            id: "job-1".into(),
+            run_id: "run-1".into(),
         },
         work::WorkCall::JobOutput {
             job_id: "job-1".into(),
@@ -7528,6 +7575,8 @@ fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
         "Work calls must be visible to the transport deadline"
     );
 
+    // One that expires before it was written is reported as not sent instead.
+    read_until(&mut peer, "work/stop-job");
     let updates = expire_work_calls(&mut sdk);
     assert_eq!(updates.len(), 6, "{updates:?}");
     assert!(
@@ -7554,11 +7603,9 @@ fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
             update,
             Update::Work(work::WorkEvent::Detail {
                 request_id: 12,
-                kind: work::WorkKind::Job,
-                id,
                 result: Err(message),
                 ..
-            }) if id.as_str() == "job-1" && message.contains("Timed out")
+            }) if message.contains("Timed out")
         )),
         "{updates:?}"
     );
@@ -7577,7 +7624,7 @@ fn stalled_work_calls_expire_with_failures_and_no_accumulation() {
                 update,
                 Update::Work(work::WorkEvent::Action {
                     request_id: id,
-                    status: work::ActionStatus::Failed,
+                    status: work::ActionStatus::Uncertain,
                     message,
                     ..
                 }) if *id == request_id && message.contains("Timed out")
@@ -7670,6 +7717,8 @@ fn rejected_bridge_protocol_is_retired_and_unavailable() {
         sdk.control(Operation::Work(work::WorkCall::Snapshot {
             request_id: 22,
             since: None,
+            costs: false,
+            whole_workflows: Vec::new(),
         }))
         .unwrap();
         let updates = drain_poll(&mut sdk);
@@ -9456,6 +9505,8 @@ fn unconfirmed_work_controls_may_already_have_applied() {
             call: work::WorkCall::Snapshot {
                 request_id: 3,
                 since: None,
+                costs: false,
+                whole_workflows: Vec::new(),
             },
         }),
     );
@@ -9883,8 +9934,7 @@ fn subagent_models_join_their_start_in_either_order() {
     sdk.bridge_frame(&named(&session, "c2", "Neon")).unwrap();
     let start = |child: &str, model: Option<&str>| Update::SubagentStarted {
         child: child.into(),
-        name: child.into(),
-        label: None,
+        title: child.into(),
         model: model.map(str::to_owned),
     };
     assert_eq!(

@@ -59,26 +59,36 @@ pub struct Info {
 pub enum Cell {
     Header(Info),
     User(String),
+    /// What another agent told the subagent on screen.
+    Told {
+        from: String,
+        text: String,
+    },
     Assistant(String),
     Thinking(Thought),
     Tool(Tool),
     Shell(Shell),
     Todos(Vec<Todo>),
     Notice(String),
-    /// A subagent Harness started: its name, the model it runs on once known
-    /// and, when it differs from the name, its label.
-    SubagentStarted {
-        child: String,
-        name: String,
-        label: Option<String>,
-        model: Option<String>,
-    },
+    /// The subagent whose conversation this is.
+    Subagent(String),
+    /// Subagents Harness started one after the other.
+    SubagentsStarted(Vec<Started>),
     /// A settled subagent, with Harness's summary and recorded outcome.
     SubagentSettled {
         summary: String,
         outcome: SubagentOutcome,
     },
     Error(String),
+}
+
+/// A subagent that Harness started.
+pub struct Started {
+    pub child: String,
+    /// What the list of subagents calls it.
+    pub title: String,
+    /// The model it runs on, once known.
+    pub model: Option<String>,
 }
 
 impl Cell {
@@ -827,10 +837,11 @@ impl Transcript {
             // A subagent start or settlement replaced a notice and is at
             // least as worth knowing about, so it counts as a message.
             Cell::User(_)
+            | Cell::Told { .. }
             | Cell::Assistant(_)
             | Cell::Notice(_)
             | Cell::Shell(_)
-            | Cell::SubagentStarted { .. }
+            | Cell::SubagentsStarted(_)
             | Cell::SubagentSettled { .. }
             | Cell::Error(_) => {
                 self.arrivals.messages += 1;
@@ -839,7 +850,7 @@ impl Transcript {
             // the bounded cache arrives as a finished call: an update, not new.
             Cell::Tool(tool) if tool.output.is_none() => self.arrivals.tools += 1,
             Cell::Tool(_) => {}
-            Cell::Header(_) | Cell::Thinking(_) | Cell::Todos(_) => {}
+            Cell::Header(_) | Cell::Subagent(_) | Cell::Thinking(_) | Cell::Todos(_) => {}
         }
         let facts = match &cell {
             Cell::Tool(tool) => Some(ToolFacts::of(tool)),
@@ -982,11 +993,11 @@ impl Transcript {
     /// Names the model of a subagent already in the transcript.
     pub fn set_subagent_model(&mut self, id: &str, name: String) {
         for entry in self.cells.iter_mut().rev() {
-            if let Cell::SubagentStarted { child, model, .. } = &mut entry.cell
-                && child == id
+            if let Cell::SubagentsStarted(started) = &mut entry.cell
+                && let Some(started) = started.iter_mut().find(|started| started.child == id)
             {
-                if model.as_ref() != Some(&name) {
-                    *model = Some(name);
+                if started.model.as_ref() != Some(&name) {
+                    started.model = Some(name);
                     entry.dirty = true;
                     self.revision = self.revision.wrapping_add(1);
                     self.touch();
@@ -1105,6 +1116,22 @@ impl Transcript {
                 }
                 _ => None,
             })
+    }
+
+    /// Subagents started one after the other are listed together.
+    pub fn push_started(&mut self, started: Started) {
+        if let Some(entry) = self.cells.back_mut()
+            && entry.turn == self.turn
+            && let Cell::SubagentsStarted(all) = &mut entry.cell
+        {
+            all.push(started);
+            entry.dirty = true;
+            self.arrivals.messages += 1;
+            self.revision = self.revision.wrapping_add(1);
+            self.touch();
+        } else {
+            self.push(Cell::SubagentsStarted(vec![started]));
+        }
     }
 
     /// Todo lists are whole snapshots; a newer one replaces a trailing older one.

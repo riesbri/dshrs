@@ -247,9 +247,10 @@ impl BridgeCall {
             | Self::RecallQueue => Some(STEER_TIMEOUT),
             Self::CompleteSkills | Self::CompleteFiles(_) => Some(PROVIDER_READ_TIMEOUT),
             Self::SelectModel(_) => Some(MODEL_SELECT_TIMEOUT),
-            // A finished subagent's whole log may have to be read.
+            // A finished subagent's whole log may have to be read, also to
+            // continue it with a message.
             Self::Work {
-                call: work::WorkCall::Conversation { .. },
+                call: work::WorkCall::Conversation { .. } | work::WorkCall::Message { .. },
             } => Some(CONVERSATION_TIMEOUT),
             Self::Work { .. } => Some(WORK_CALL_TIMEOUT),
             Self::Custom { call, .. } => Some(match call {
@@ -637,8 +638,11 @@ impl SdkSession {
                         work::WorkCall::Interrupt { .. } => {
                             error.push_str(". The interrupt may already have been applied.");
                         }
-                        work::WorkCall::StopJob { .. } => {
+                        work::WorkCall::StopJob { .. } | work::WorkCall::StopWorkflow { .. } => {
                             error.push_str(". The stop may already have been applied.");
+                        }
+                        work::WorkCall::Message { .. } => {
+                            error.push_str(". It may already have been delivered.");
                         }
                         work::WorkCall::Schedule { .. } => {
                             error.push_str(". The change may already have been applied.");
@@ -647,6 +651,7 @@ impl SdkSession {
                     }
                 }
                 match self.settle_work_call(call, &Value::Null, Some(&error)) {
+                    Some(Update::Work(event)) if sent => Update::Work(event.uncertain()),
                     Some(update) => update,
                     None => return,
                 }
