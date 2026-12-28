@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 436 116" width="436" height="116" stroke-linejoin="round">
+<title>dshrs</title>
+<defs>
+<linearGradient id="blue" x2="0" y2="1"><stop stop-color="#195cc1"/><stop offset="1" stop-color="#103780"/></linearGradient>
+<linearGradient id="orange" x2="0" y2="1"><stop stop-color="#ff9a38"/><stop offset="1" stop-color="#f15c16"/></linearGradient>
+<g id="word" transform="translate(36 10) skewX(-15)"><path fill-rule="evenodd" d="M37 0H66V88H38V82Q33 89 21 89H16Q0 89 0 74V43Q0 22 17 22H24Q33 22 37 28ZM29 47V65Q29 69 33 69Q37 69 37 64V46Q37 42 33 42Q29 42 29 47Z"/>
+<path id="s" d="M122 22V42H99Q96 42 96 44Q96 46 100 47L111 50Q123 53 123 64V70Q123 88 104 88H70V68H94Q97 68 97 66Q97 64 92 63L82 60Q70 57 70 46V40Q70 22 89 22Z"/>
+<path d="M127 0H156V29Q162 22 173 22H176Q193 22 193 38V88H164V46Q164 42 160 42Q156 42 156 47V88H127Z"/>
+<path d="M198 22H226V31Q231 21 245 21V46H238Q227 46 227 57V88H198Z"/>
+<use xlink:href="#s" x="181"/></g>
+<rect id="term" x="332" y="46" rx="9" width="92" height="47"/>
+<polygon id="gear" points="358.38,61.60 358.82,64.08 364.93,64.91 364.11,74.26 357.95,74.02 357.09,76.38 355.99,78.64 360.44,82.90 354.28,89.98 349.44,86.17 347.36,87.57 345.14,88.75 346.24,94.82 337.09,96.93 335.42,91.00 332.91,90.91 330.42,90.56 327.74,96.11 319.10,92.44 321.23,86.66 319.25,85.11 317.45,83.37 312.02,86.28 307.18,78.24 312.31,74.81 311.62,72.40 311.18,69.92 305.07,69.09 305.89,59.74 312.05,59.98 312.91,57.62 314.01,55.36 309.56,51.10 315.72,44.02 320.56,47.83 322.64,46.43 324.86,45.25 323.76,39.18 332.91,37.07 334.58,43.00 337.09,43.09 339.58,43.44 342.26,37.89 350.90,41.56 348.77,47.34 350.75,48.89 352.55,50.63 357.98,47.72 362.82,55.76 357.69,59.19"/>
+<g id="shape"><use xlink:href="#term"/><use xlink:href="#word"/><use xlink:href="#gear"/></g>
+</defs>
+<use xlink:href="#shape" transform="translate(0 6)" stroke="#132341" fill="#132341" stroke-width="18"/>
+<use xlink:href="#shape" stroke="#132341" fill="#132341" stroke-width="18"/>
+<use xlink:href="#shape" stroke="#fff8e9" fill="#fff8e9" stroke-width="14"/>
+<use xlink:href="#term" fill="#15223c"/>
+<path d="M375 59L386 69L375 79M393 79H407" stroke="#fff8e9" fill="none" stroke-width="5" stroke-linejoin="miter" stroke-linecap="square"/>
+<use xlink:href="#word" transform="translate(0 3)" fill="#09265d"/>
+<use xlink:href="#word" fill="url(#blue)"/>
+<use xlink:href="#gear" fill="#16213a" stroke="#16213a" stroke-width="5" transform="translate(0 2)"/>
+<use xlink:href="#gear" fill="url(#orange)" stroke="#16213a" stroke-width="4.5"/>
+<circle cx="335" cy="67" r="9.6" fill="#fff8e9" stroke="#16213a" stroke-width="5"/>
+</svg>

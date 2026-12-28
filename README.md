@@ -1,12 +1,28 @@
-# dshrs
+<p align="center">
+  <img src="docs/dshrs.svg" width="290" alt="dshrs">
+</p>
 
-A native terminal UI for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), written in Rust.
+<p align="center">
+  A native terminal UI for <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>, written in Rust.
+</p>
 
-Harness is the agent: it runs the models and tools and owns your sessions, credentials and permissions. dshrs is the terminal in front of it, with live streaming, session history, inline diffs, a view of subagents and background jobs, provider and model management, mouse support and voice dictation.
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
+  <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="docs/guide.md">Guide</a> &nbsp;·&nbsp;
+  <a href="docs/keybindings.md">Shortcuts</a>
+</p>
 
-> Unofficial community project, not affiliated with DeepSeek.
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/midnight.png">
+    <img src="docs/midnight.gif" alt="Scripted dshrs session: next_hour wraps at 24, midnight reads 00:00, and all three Rust tests pass.">
+  </picture>
+</p>
 
-![A dshrs session: a prompt, the file edit it led to as an inline diff, and the composer](docs/screenshot.png)
+Review edits as inline diffs, send a correction mid-turn, or open a subagent’s conversation without leaving the terminal. Harness runs the models and tools and manages your sessions, credentials and permissions.
+
+dshrs is an independent community project, not affiliated with DeepSeek.
 
 ## Install
 
@@ -14,69 +30,68 @@ Harness is the agent: it runs the models and tools and owns your sessions, crede
 curl -fsSL https://raw.githubusercontent.com/riesbri/dshrs/main/scripts/install.sh | sh
 ```
 
-The script downloads the latest [release](https://github.com/riesbri/dshrs/releases), checks its SHA-256 and installs it for your user, without root. It needs `curl`, `tar` and `shasum` or `sha256sum`.
+The installer downloads the latest [release](https://github.com/riesbri/dshrs/releases), verifies its SHA-256 checksum and installs it for your user without root. It needs `curl`, `tar` and either `shasum` or `sha256sum`.
 
 | Platform | Requirements |
 | --- | --- |
-| macOS, Apple silicon | The [DeepSeek Harness desktop app](https://www.deepseek.com/en/download/), **or** Node.js and npm |
-| Linux, x86_64 or ARM64 | Node.js and npm, glibc 2.35 or newer, the ALSA library (`libasound2`, `libasound2t64` or `alsa-lib`) |
+| macOS · Apple silicon | [DeepSeek Harness desktop app](https://www.deepseek.com/en/download/) or Node.js and npm |
+| Linux · x86_64 or ARM64 | Node.js and npm, glibc 2.35+, ALSA (`libasound2`, `libasound2t64` or `alsa-lib`) |
 
-Node.js must be 24.22.3 or newer within 24.x, or 26.13.1 or newer within 26.x. Intel Macs and Windows are not supported.
-
-**With the desktop app**, dshrs runs on the Harness inside it and shares its sessions, credentials, custom providers and default model. There is nothing else to set up.
-
-**Without it**, the installer adds a private copy of the Harness version dshrs is tested with. It has its own sessions and credentials.
+Supported Node.js versions: **24.x** from 24.22.3 or **26.x** from 26.13.1. Intel Macs and Windows are not supported.
 
 ## Quick start
 
-With the desktop app, open a project and run `dshrs`.
+**Already using the Mac app?** Run `dshrs` in your project directory. It shares the app’s sessions, credentials, custom providers and default model.
 
-Without it, choose a default model first:
+**No desktop app?** The installer adds a private copy of the tested Harness version with separate sessions and credentials. Choose a default model, then start dshrs in your project:
 
 ```sh
-dshrs setup                      # asks for a PROVIDER/MODEL, e.g. deepseek-official/deepseek-flash
-export DEEPSEEK_API_KEY=...      # or add a key or sign in later with /providers
+dshrs setup                  # e.g. deepseek-official/deepseek-flash
 cd my-project
 dshrs
 ```
 
-Then type a request and press Enter. Some other ways to start:
+Use `/providers` to add a key or sign in. For DeepSeek, you can also set `DEEPSEEK_API_KEY` before starting dshrs. See [`.env.example`](.env.example) for other variables. To load a local `.env`, run `set -a; . ./.env; set +a` in your shell. dshrs does not load it automatically.
+
+Type a request and press **Enter**, or start from the command line:
 
 ```sh
-dshrs "fix the failing test"     # start with a prompt
-dshrs -c                         # continue this directory's latest session
-dshrs --resume                   # choose a session
+dshrs "fix the failing test"    # start with a prompt
+dshrs -c                        # continue this directory’s latest session
+dshrs --resume                  # choose a session
 ```
 
-[`.env.example`](.env.example) lists the environment variables. dshrs does not read `.env` files itself; copy it to `.env`, fill it in and load it with `set -a; . ./.env; set +a`.
+### In a session
 
 | Key | Action |
 | --- | --- |
-| Enter | Send. While a turn runs, steer it |
-| Shift+Enter or Ctrl+J | New line |
-| Esc | Interrupt the turn |
-| `/` | Commands and skills: `/model`, `/sessions`, `/permissions`, `/settings`, … |
+| `Enter` | Send a prompt or steer the current turn |
+| `Shift+Enter` or `Ctrl+J` | Insert a line break |
+| `Esc` | Interrupt the turn |
+| `/` | Browse commands and skills, including `/model`, `/sessions` and `/settings` |
 | `@` | Complete a file path |
 | `?` on an empty prompt | Show shortcuts |
-| Ctrl+D twice on an empty prompt | Quit |
+| `Ctrl+D` twice on an empty prompt | Quit |
+
+Use `/work` to check on [subagents and background jobs](docs/guide.md#subagents-and-jobs). To run a shell command yourself, start the prompt with `!`. [Shell mode](docs/guide.md#shell-commands) runs outside the agent’s sandbox and permissions.
 
 ## Voice
 
-Set `DEEPGRAM_API_KEY` ([Deepgram](https://deepgram.com)), start dshrs and run `/voice on`. Hold Space to talk; the text lands in the prompt for you to edit and send. If your terminal does not report key releases, `/voice tap` starts and stops with one press each.
+Set `DEEPGRAM_API_KEY` ([Deepgram](https://deepgram.com)), start dshrs and run `/voice on`. Hold **Space** to dictate, then edit the text before sending. If your terminal doesn’t report key releases, use `/voice tap` and press **Space** once to start and again to stop.
 
-Voice is experimental, and off until you turn it on.
+Voice is experimental and off by default.
 
 ## Privacy
 
-dshrs has no telemetry, and it switches off Harness's feedback telemetry in its default profile. What leaves your machine:
+dshrs has no telemetry and disables Harness feedback telemetry in its default profile. Here’s what leaves your machine:
 
-- **Prompts and context** go from Harness to the model provider you choose. Harness also asks providers for their model lists. MCP servers and tools you enable may make requests of their own.
-- **Audio** goes to Deepgram while you dictate, and only then.
-- **Downloads** come from GitHub (`install.sh`, `dshrs update`) and npm (`dshrs setup`, `dshrs update`, `/update-catalog`), when you run them.
+- **Prompts and context** go from Harness to your model provider. Harness also requests model lists from providers. MCP servers and tools you enable may make requests of their own.
+- **Audio** goes to Deepgram only while you dictate.
+- **Downloads** come from GitHub (`install.sh`, `dshrs update`) and npm (`dshrs setup`, `dshrs update`, `/update-catalog`) when you run those commands.
 
-Provider keys you enter in dshrs are stored by Harness, not by dshrs. The Deepgram key is only read from the environment.
+Harness stores provider keys you enter in dshrs. The Deepgram key is read only from the environment.
 
-To open quickly, dshrs keeps one idle Harness ready for the next window: about 240 MB of memory, for up to four hours. `DSHRS_WARM_START=off` turns this off. [Details](docs/guide.md#warm-start).
+By default, dshrs keeps one idle Harness ready for the next window. It uses about 240 MB of memory for up to four hours. Set `DSHRS_WARM_START=off` to disable [warm start](docs/guide.md#warm-start).
 
 ## Update, roll back, uninstall
 
@@ -86,11 +101,11 @@ dshrs rollback    # return to the previous version
 dshrs doctor      # show versions, paths and problems
 ```
 
-To uninstall, see [removing dshrs](docs/install.md#uninstall).
+See [uninstall instructions](docs/install.md#uninstall) for how to remove dshrs and keep your sessions.
 
 ## Build from source
 
-You need Rust 1.95 or newer, and on Linux `pkg-config` and the ALSA headers (`libasound2-dev`).
+You need Rust 1.95 or newer. On Linux, also install `pkg-config` and the ALSA headers (`libasound2-dev`).
 
 ```sh
 git clone https://github.com/riesbri/dshrs
@@ -102,11 +117,10 @@ cargo build --locked --release --features voice
 
 ## Documentation
 
-- [Guide](docs/guide.md), [keyboard and mouse](docs/keybindings.md), [custom providers](docs/custom-providers.md) and [settings](docs/settings.md)
-- [Install, update and troubleshooting](docs/install.md)
-- [Contributing](CONTRIBUTING.md), [architecture](docs/architecture.md) and [all documentation](docs/README.md)
-- [Changelog](CHANGELOG.md) and [security policy](SECURITY.md)
+- **Using dshrs:** [Guide](docs/guide.md) · [Keyboard and mouse](docs/keybindings.md) · [Custom providers](docs/custom-providers.md) · [Settings](docs/settings.md)
+- **Setup and support:** [Install and troubleshoot](docs/install.md) · [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md)
+- **Development:** [Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [All documentation](docs/README.md)
 
 ## License
 
-[MIT](LICENSE). [NOTICE](NOTICE) covers material adapted from [dshline](https://github.com/riesbri/dshline), the author's earlier TypeScript frontend. Release archives also carry the licences of the libraries they include, in `THIRD-PARTY-LICENSES`.
+[MIT](LICENSE). [NOTICE](NOTICE) covers material adapted from [dshline](https://github.com/riesbri/dshline), the author’s earlier TypeScript frontend. Release archives also carry the licences of the libraries they include, in `THIRD-PARTY-LICENSES`.
