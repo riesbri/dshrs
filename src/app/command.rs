@@ -84,6 +84,9 @@ impl App {
             self.notify(hint, Tone::Warning);
             return None;
         }
+        if self.viewing() && matches!(command, Command::Model | Command::Reasoning) {
+            return self.route_agent(command, &argument);
+        }
         if self.model_change == ModelChange::Pending
             && (matches!(command, Command::New | Command::Model | Command::Reasoning)
                 || (command == Command::Resume && !argument.is_empty()))

@@ -1,4 +1,5 @@
 mod activity;
+mod agent_facts;
 mod agent_list;
 mod agent_view;
 mod clipboard;
@@ -21,6 +22,7 @@ mod updates;
 
 use activity::Finished;
 pub use activity::Verb;
+use agent_facts::AgentChange;
 pub use agent_view::AgentView;
 use agent_view::Desks;
 pub use keys::takes_key;
@@ -546,6 +548,8 @@ pub struct App {
     view: Option<Box<AgentView>>,
     /// Drafts and unread messages of the subagents not on screen.
     desks: Desks,
+    /// A subagent's model or effort being changed, until a read shows it.
+    agent_change: Option<AgentChange>,
     /// A stop asked for in the list, until Harness answers.
     stop_requested: Option<(u64, String)>,
     stop_confirm: Confirm,
@@ -742,6 +746,7 @@ impl App {
             agent_list: AgentList::default(),
             view: None,
             desks: Desks::default(),
+            agent_change: None,
             stop_requested: None,
             stop_confirm: Confirm::default(),
             work_watched: false,
@@ -1327,7 +1332,7 @@ impl App {
 
     /// The footer token counter is catching up with confirmed output usage.
     pub fn token_animating(&self) -> bool {
-        self.token_display.animating()
+        !self.viewing() && self.token_display.animating()
     }
 
     /// The cumulative output-token count the footer draws. This trails
@@ -1349,6 +1354,7 @@ impl App {
             self.toast.as_ref().map(|(_, _, at)| *at + TOAST),
             self.quit_armed.map(|at| at + TOAST),
             self.reasoning_flash.map(|at| at + REASONING_FLASH),
+            self.agent_flash().map(|at| at + REASONING_FLASH),
             self.reasoning_cycle
                 .as_ref()
                 .and_then(|cycle| cycle.confirm_by),
@@ -1403,6 +1409,7 @@ impl App {
             self.reasoning_flash = None;
             redraw = true;
         }
+        redraw |= self.end_agent_flash(now);
         if self
             .reasoning_cycle
             .as_ref()
@@ -1438,9 +1445,7 @@ impl App {
                     detail: detail.into(),
                 })
                 .collect();
-            if !viewing {
-                self.add_skills(&mut found);
-            }
+            self.add_skills(&mut found);
             if !found.is_empty() {
                 return found;
             }
@@ -1481,14 +1486,6 @@ impl App {
             let exact = found.remove(index);
             found.insert(0, exact);
         }
-    }
-
-    /// Whether the draft starts with the name of a skill.
-    fn names_skill(&self) -> bool {
-        let first = self.draft.text().split_whitespace().next();
-        first
-            .and_then(|word| word.strip_prefix('/'))
-            .is_some_and(|name| self.skills.rows.iter().any(|(skill, _)| skill == name))
     }
 
     fn file_mention(&self) -> Option<Mention> {

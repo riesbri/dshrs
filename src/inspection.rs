@@ -92,6 +92,8 @@ pub struct Inspection {
     state: State,
     scroll: usize,
     request: Option<u64>,
+    /// About a subagent, and not the main agent.
+    about_agent: bool,
     presentation: Option<Presentation>,
     #[cfg(test)]
     metrics: LayoutMetrics,
@@ -104,6 +106,7 @@ impl Inspection {
             state: State::Loading,
             scroll: 0,
             request: Some(request),
+            about_agent: false,
             presentation: None,
             #[cfg(test)]
             metrics: LayoutMetrics::default(),
@@ -130,10 +133,22 @@ impl Inspection {
             state,
             scroll: 0,
             request: None,
+            about_agent: false,
             presentation: None,
             #[cfg(test)]
             metrics: LayoutMetrics::default(),
         }
+    }
+
+    pub fn of_agent(self) -> Self {
+        Self {
+            about_agent: true,
+            ..self
+        }
+    }
+
+    pub fn about_agent(&self) -> bool {
+        self.about_agent
     }
 
     pub fn kind(&self) -> Kind {

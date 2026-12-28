@@ -2,6 +2,7 @@ use super::*;
 
 fn context_modal(view: ContextView) -> Modal {
     Modal::Context {
+        agent_request_id: None,
         view,
         scroll: 0,
         page: 1,
@@ -425,6 +426,7 @@ fn cache_dashboard_uses_the_shared_scrolling_dashboard() {
         .push(ContextRow::labeled("Uncached input", "0 tokens"));
     view.note("Cumulative provider-reported usage for this session.");
     let mut modal = Modal::Cache {
+        agent_request_id: None,
         view,
         scroll: 0,
         page: 1,

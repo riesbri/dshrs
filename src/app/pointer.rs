@@ -186,16 +186,9 @@ impl App {
     /// Opens a title or footer item's screen. The draft stays as it is:
     /// running the slash command would clear it.
     fn open_chip(&mut self, chip: Chip, now: Instant) -> Option<Effect> {
-        let command = match chip {
-            Chip::Context => Some(Command::Context),
-            Chip::Cache => Some(Command::Cache),
-            Chip::Permissions => Some(Command::Permission),
-            Chip::Model => Some(Command::Model),
-            Chip::Reasoning => Some(Command::Reasoning),
-            _ => None,
-        };
-        if let Some(command) = command.filter(|_| self.viewing()) {
-            self.refuse_beside_agent(&format!("{} applies to", command.name()));
+        if self.viewing() && matches!(chip, Chip::Permissions) {
+            let what = "A subagent keeps the access it started with. /permission applies to";
+            self.refuse_beside_agent(what);
             return None;
         }
         let command = match chip {

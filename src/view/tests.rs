@@ -473,6 +473,7 @@ fn context_meter_is_full_on_wide_footers_compact_on_narrow() {
     // The dashboard is a read-only modal; Esc leaves the draft alone.
     app.draft.set("keep");
     app.modal = Some(crate::modal::Modal::Context {
+        agent_request_id: None,
         view: crate::modal::ContextView::headline("Estimate", "709.0k of 1.00M (70%)").push(
             crate::modal::ContextRow::labeled("Approximate composition", "system 1.2k"),
         ),
@@ -1873,6 +1874,7 @@ fn open_dialogs_suspend_footer_animation_without_hiding_it() {
             });
             app.started = Some(now);
             app.modal = Some(crate::modal::Modal::Context {
+                agent_request_id: None,
                 view: crate::modal::ContextView::row("Context", "estimate"),
                 scroll: 0,
                 page: 1,

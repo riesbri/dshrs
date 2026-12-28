@@ -1486,21 +1486,17 @@ fn composer_box(
             style
         }
     };
-    let flashing = app.reasoning_flash.is_some();
+    let shown = app.shown();
+    let flashing = shown.flashing;
+    let shown_effort = shown.effort.map(str::to_owned);
     // The composer has the keyboard: a bright border.
     let active =
         ready && app.find.is_none() && !app.agent_list.focused() && !app.viewport.showing_history();
     let label = composer_label(app, area.width);
     let shell = app.shell_draft();
-    let route_title = match &app.effort {
-        // The main agent's model says nothing about a subagent's.
-        _ if app.viewing() => app
-            .agent_view()
-            .and_then(|view| view.model())
-            .unwrap_or_default()
-            .to_owned(),
-        Some(effort) => format!("{} · {effort}", app.info.model),
-        None => app.info.model.clone(),
+    let route_title = match shown.effort {
+        Some(effort) => format!("{} · {effort}", shown.model),
+        None => shown.model.to_owned(),
     };
     // Half the box, or less where the Plan label needs the room.
     let label_width = label.as_ref().map_or(0, |text| text.width() + 3);
@@ -1525,8 +1521,7 @@ fn composer_box(
         });
     // The effort stands apart from the model it applies to. A title cut
     // short of its effort is all model.
-    let effort = app
-        .effort
+    let effort = shown_effort
         .as_ref()
         .map(|effort| display::single_line(&format!(" · {effort}")))
         .filter(|effort| title.ends_with(effort.as_str()))
@@ -1540,8 +1535,7 @@ fn composer_box(
     } else {
         (recede(t.muted()), recede(t.muted()))
     };
-    // A subagent's model cannot be changed.
-    if !app.viewing()
+    if (!app.viewing() || app.work.summary.capabilities.select_model)
         && let Some(title) = &selectable
         && let Some(run) = title.runs.first()
     {
@@ -1786,14 +1780,20 @@ fn footer_line(
     }
     let separator = if left.is_empty() { "" } else { " • " };
     let prefix = 2 + left.iter().map(|span| span.content.width()).sum::<usize>();
-    let output_shown = app.output_tokens_shown();
-    let tokens = if app.usage == (0, 0) {
+    let shown = app.shown();
+    let usage = shown.usage;
+    let output_shown = if app.viewing() {
+        usage.1
+    } else {
+        app.output_tokens_shown()
+    };
+    let tokens = if usage == (0, 0) {
         String::new()
     } else {
         format!(
             "↑{} ↓{}",
-            compact(app.usage.0),
-            footer_output(output_shown, app.usage.1)
+            compact(usage.0),
+            footer_output(output_shown, usage.1)
         )
     };
     let auth = app
@@ -1884,8 +1884,8 @@ fn footer_line(
     // The bool marks the cumulative output counter, whose visibility decides
     // whether the catch-up may request another frame.
     let mut parts: Vec<(String, ratatui::style::Style, bool)> = vec![
-        (display::single_line(&app.permission), t.muted(), false),
-        (display::single_line(&app.info.cwd), t.muted(), false),
+        (display::single_line(shown.permission), t.muted(), false),
+        (display::single_line(shown.cwd), t.muted(), false),
         (cache, t.subdued(), false),
         (tokens, t.subdued(), true),
     ];
@@ -1893,8 +1893,8 @@ fn footer_line(
     // What a click on each part opens, by position; the meter comes last.
     let mut chips: Vec<Option<Chip>> = Vec::new();
     for (text, chip) in [
-        (&app.permission, Some(Chip::Permissions)),
-        (&app.info.cwd, None),
+        (shown.permission, Some(Chip::Permissions)),
+        (shown.cwd, None),
     ] {
         if !display::single_line(text).is_empty() {
             chips.push(chip);
@@ -2008,7 +2008,7 @@ fn footer_line(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
     token_visible
         && app.token_animating()
-        && footer_output(output_shown, app.usage.1) != footer_output(app.usage.1, app.usage.1)
+        && footer_output(output_shown, usage.1) != footer_output(usage.1, usage.1)
 }
 
 /// Fits the footer's right side into `room` cells. Parts drop in order

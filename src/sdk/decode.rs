@@ -241,8 +241,8 @@ pub(crate) fn content_text(content: &Value) -> String {
     }
 }
 
-/// Parses a bridge `session/info` reply.
-pub(super) fn session_info(result: &Value) -> SessionInfo {
+/// Parses a bridge `session/info` or `work/facts` reply.
+pub(crate) fn session_info(result: &Value) -> SessionInfo {
     let text = |value: &Value| value.as_str().map(str::to_owned);
     let number = |value: &Value| value.as_u64();
     let current = &result["current"];
@@ -269,6 +269,7 @@ pub(super) fn session_info(result: &Value) -> SessionInfo {
         cwd: text(&result["workingDirectory"]),
         permission: text(&result["permissions"]["currentValue"]),
         context_window: number(&pressure["contextWindow"]).filter(|value| *value > 0),
+        request_window: number(&result["requestWindow"]).filter(|value| *value > 0),
         model_window: number(&result["model"]["contextWindow"]).filter(|value| *value > 0),
         efforts: result["model"]["efforts"]
             .as_array()

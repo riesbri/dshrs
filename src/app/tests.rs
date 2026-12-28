@@ -15426,6 +15426,8 @@ fn work_summary_updates_while_closed_and_clears_with_the_session() {
             interrupt: true,
             job_stop: true,
             conversations: false,
+            facts: false,
+            select_model: false,
             message: false,
             schedules: true,
         },
@@ -18534,7 +18536,8 @@ fn run_agents(app: &mut App, revision: u64, count: usize, workflows: usize) {
     let now = Instant::now();
     let capabilities = serde_json::json!({
         "jobs": true, "subagents": true, "workflows": true,
-        "interrupt": true, "jobStop": true, "conversations": true, "message": true});
+        "interrupt": true, "jobStop": true, "conversations": true, "message": true,
+        "facts": true, "selectModel": true});
     let counts = serde_json::json!({"workflows": workflows, "subagents": count, "jobs": 0});
     let changed = crate::work::model::notification(
         "work/changed",
@@ -19433,4 +19436,5 @@ fn completed_session_prefetch_makes_the_first_picker_open_show_cached_rows() {
     assert_eq!(app.deadline(listed_at), None);
 }
 
+mod agent_facts;
 mod agents;

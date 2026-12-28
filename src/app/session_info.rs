@@ -197,7 +197,7 @@ pub(super) fn context_summary(info: &SessionInfo) -> String {
 /// accent tone, then the measured sample, selected-model window and
 /// approximate composition as labelled rows. Both this and
 /// [`context_summary`] consume [`context_fields`], so wording cannot drift.
-fn context_view(info: &SessionInfo) -> ContextView {
+pub(super) fn context_view(info: &SessionInfo) -> ContextView {
     let fields = context_fields(info);
     let mut view = ContextView::headline("Estimate", fields.estimate);
     if let Some(measured) = fields.measured {
@@ -313,6 +313,11 @@ impl App {
             .retain(|_, purpose| purpose.inspection().is_none());
         self.composer_selection.invalidate();
         self.chrome_selection.cancel();
+        if self.viewing() {
+            self.inspect_agent(kind);
+            self.voice_sync_focus();
+            return None;
+        }
         if kind == InspectionKind::Todos && !self.bridge {
             self.modal = Some(Modal::Inspection(Inspection::observed_todos(
                 self.observed_todos.clone(),
@@ -433,7 +438,7 @@ impl App {
     }
 
     fn cache_active(&self) -> bool {
-        self.cache_meter || matches!(self.modal, Some(Modal::Cache { .. }))
+        self.cache_meter || self.modal.as_ref().is_some_and(Modal::is_main_cache)
     }
 
     fn cache_read_pending(&self) -> bool {
@@ -496,7 +501,7 @@ impl App {
             return;
         }
         self.cache = usage;
-        if let Some(Modal::Cache { view, .. }) = &mut self.modal {
+        if let Some(view) = self.modal.as_mut().and_then(Modal::main_cache) {
             *view = match usage {
                 Some(usage) => cache_view(&usage),
                 None => cache_usage_unavailable(),
@@ -507,7 +512,7 @@ impl App {
 
     fn cache_read_failed(&mut self, error: &str) {
         let cached = self.cache;
-        if let Some(Modal::Cache { view, .. }) = &mut self.modal {
+        if let Some(view) = self.modal.as_mut().and_then(Modal::main_cache) {
             *view = match cached {
                 Some(usage) => {
                     let mut updated = cache_view(&usage);
@@ -535,7 +540,11 @@ impl App {
         if !self.cache_meter {
             return None;
         }
-        let usage = self.cache.as_ref()?;
+        let usage = match self.agent_view() {
+            Some(view) => view.facts().usage()?,
+            None => self.cache?,
+        };
+        let usage = &usage;
         Some(format!("CH{}", cache_rate(usage)?))
     }
 
@@ -576,6 +585,9 @@ impl App {
     fn context_footer_sample(&self, width: usize) -> Option<(u64, u64)> {
         if !self.context_meter || width < CONTEXT_COMPACT_WIDTH {
             return None;
+        }
+        if let Some(view) = self.agent_view() {
+            return view.facts().occupancy();
         }
         let sample = self.context.as_ref()?;
         let used = sample.projected?;
@@ -620,6 +632,10 @@ impl App {
     }
 
     pub(super) fn open_context_dashboard(&mut self) -> Option<Effect> {
+        if self.viewing() {
+            self.open_agent_context();
+            return None;
+        }
         let connected = self.bridge && self.connection == Connection::Ready;
         let cached = self.context.is_some();
         let mut view = match &self.context {
@@ -633,6 +649,7 @@ impl App {
             view.note_first_once(REFRESHING_CONTEXT);
         }
         self.modal = Some(Modal::Context {
+            agent_request_id: None,
             view,
             scroll: 0,
             page: 1,
@@ -681,6 +698,10 @@ impl App {
     }
 
     pub(super) fn open_cache_dashboard(&mut self) -> Option<Effect> {
+        if self.viewing() {
+            self.open_agent_cache();
+            return None;
+        }
         let connected = self.bridge && self.connection == Connection::Ready;
         let cached = self.cache;
         let mut view = match cached {
@@ -694,6 +715,7 @@ impl App {
             view.note_first_once(REFRESHING_CACHE);
         }
         self.modal = Some(Modal::Cache {
+            agent_request_id: None,
             view,
             scroll: 0,
             page: 1,
@@ -749,7 +771,8 @@ impl App {
             return;
         }
         if let Some(kind) = purpose.inspection() {
-            self.finish_inspection(request_id, kind, result);
+            let session = self.info.session.clone();
+            self.finish_inspection(request_id, kind, &session, result);
             return;
         }
         let info = match result {
@@ -768,7 +791,7 @@ impl App {
                     }
                     InfoFor::Context { seq, .. } if seq == self.context_seq => {
                         self.context = None;
-                        if let Some(Modal::Context { view, .. }) = &mut self.modal {
+                        if let Some(view) = self.modal.as_mut().and_then(Modal::main_context) {
                             *view = ContextView::row(
                                 "Context",
                                 format!("unavailable · {}", safe_text(&error)),
@@ -944,7 +967,7 @@ impl App {
                             );
                         }
                     }
-                    if let Some(Modal::Context { view: open, .. }) = &mut self.modal {
+                    if let Some(open) = self.modal.as_mut().and_then(Modal::main_context) {
                         *open = view;
                     }
                     self.after_context_read();
@@ -959,10 +982,11 @@ impl App {
     /// Apply a correlated `SessionInfo` reply to the active inspection panel.
     /// Replies for a closed, replaced or different panel are ignored silently:
     /// they never append to the transcript or reopen the panel.
-    fn finish_inspection(
+    pub(super) fn finish_inspection(
         &mut self,
         request_id: u64,
         kind: InspectionKind,
+        session: &str,
         result: Result<Box<SessionInfo>, String>,
     ) {
         let Some(Modal::Inspection(panel)) = &mut self.modal else {
@@ -1005,7 +1029,7 @@ impl App {
                         "Session {}",
                         info.title.as_deref().unwrap_or("(untitled)")
                     )];
-                    lines.push(format!("id {}", self.info.session));
+                    lines.push(format!("id {session}"));
                     if let Some(route) = &info.route {
                         let effort = info
                             .effort

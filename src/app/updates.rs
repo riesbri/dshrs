@@ -682,7 +682,9 @@ impl App {
             self.sessions_feed = SessionsFeed::Unavailable;
             self.sessions_titles_pending = None;
             let error = "Harness bridge disconnected";
-            self.update_catalog_picker(PickerKind::Models, Some(Vec::new()), error, error);
+            if let Some(kind) = self.models_picker() {
+                self.update_catalog_picker(kind, Some(Vec::new()), error, error);
+            }
             let _ = self.project_open_sessions(true);
         } else if self.connection == Connection::Ready {
             self.refresh_context_and_cache();

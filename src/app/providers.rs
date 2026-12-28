@@ -506,7 +506,7 @@ impl App {
         self.context = None;
         self.context_refresh_after = false;
         self.clear_cache();
-        if let Some(Modal::Cache { view, .. }) = &mut self.modal {
+        if let Some(view) = self.modal.as_mut().and_then(Modal::main_cache) {
             *view = ContextView::row("Cache", "unavailable · Harness bridge disconnected.");
         }
         self.sign_in_disconnected();
@@ -531,7 +531,7 @@ impl App {
         Some(Effect::Control(Control::CancelSignIn { attempt }))
     }
 
-    pub(super) fn model_items(&self, providers: &[ProviderModels]) -> Vec<Item> {
+    pub(super) fn model_items(&self, providers: &[ProviderModels], current: &str) -> Vec<Item> {
         let mut items = Vec::new();
         for entry in providers {
             if let Some(error) = &entry.error {
@@ -547,7 +547,7 @@ impl App {
                 let route = format!("{}/{id}", entry.provider);
                 items.push(Item {
                     search: String::new(),
-                    badge: (route == self.info.model).then(|| ("current".into(), Tone::Info)),
+                    badge: (route == current).then(|| ("current".into(), Tone::Info)),
                     detail: if name == id {
                         String::new()
                     } else {
@@ -703,17 +703,43 @@ impl App {
     }
 
     pub(super) fn open_models(&mut self, filter: &str) -> Option<Effect> {
-        self.supersede_reasoning_cycle();
+        let kind = match self.agent_view() {
+            Some(view) => PickerKind::AgentModels(view.target().child_id.clone()),
+            None => {
+                self.supersede_reasoning_cycle();
+                PickerKind::Models
+            }
+        };
+        let current = self.route_in(&kind).to_owned();
         let mut picker = Picker::new(
             "Models",
             "Refreshing models from Harness…",
             "Loading models from Harness…",
         )
-        .with_items(self.model_items(&self.models))
+        .with_items(self.model_items(&self.models, &current))
         .steady();
         picker.paste(filter);
-        self.open_picker(PickerKind::Models, picker);
+        self.open_picker(kind, picker);
         Some(Effect::Control(Control::Models))
+    }
+
+    /// The route in force for a picker of models, as Harness spells it.
+    fn route_in(&self, kind: &PickerKind) -> &str {
+        match kind {
+            PickerKind::AgentModels(_) => {
+                let view = self.agent_view();
+                view.and_then(|view| view.facts().route())
+                    .unwrap_or_default()
+            }
+            _ => &self.info.model,
+        }
+    }
+
+    /// The open picker of models, the main agent's or a subagent's.
+    pub(super) fn models_picker(&self) -> Option<PickerKind> {
+        self.picker_kind()
+            .filter(|kind| matches!(kind, PickerKind::Models | PickerKind::AgentModels(_)))
+            .cloned()
     }
 
     pub(super) fn update_catalog_picker(
@@ -841,10 +867,11 @@ impl App {
         match catalog {
             Catalog::Partial(providers) | Catalog::Ready(providers) => {
                 self.models = providers;
-                if self.picker_kind() == Some(&PickerKind::Models) {
+                if let Some(kind) = self.models_picker() {
+                    let items = self.model_items(&self.models, self.route_in(&kind));
                     self.update_catalog_picker(
-                        PickerKind::Models,
-                        Some(self.model_items(&self.models)),
+                        kind,
+                        Some(items),
                         hint,
                         "No models advertised · check /providers",
                     );
@@ -858,7 +885,9 @@ impl App {
                 } else {
                     format!("Stale cached rows · F5 retry · {error}")
                 };
-                self.update_catalog_picker(PickerKind::Models, None, &hint, &error);
+                if let Some(kind) = self.models_picker() {
+                    self.update_catalog_picker(kind, None, &hint, &error);
+                }
             }
         }
         if let Some(Modal::Settings(ui)) = &mut self.modal {

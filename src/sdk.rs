@@ -16,10 +16,10 @@ use calls::{AuthCall, BridgeCall, CallFailure, PendingCall, ReviewRead, lost_mes
 use controls::{
     Control, MODEL_SELECT_TIMEOUT, ModelRequest, PendingControl, STEER_TIMEOUT, TOUCH_TIMEOUT,
 };
-pub(crate) use decode::{applied_diffs, content_text};
+pub(crate) use decode::{applied_diffs, content_text, session_info};
 use decode::{
-    auth_id, command_done, model_catalog, permission_list, session_catalog, session_info,
-    session_titles, todo_snapshot,
+    auth_id, command_done, model_catalog, permission_list, session_catalog, session_titles,
+    todo_snapshot,
 };
 use next_step::{NextStep, STEER_REJECTED_REASON, STEER_UNCONFIRMED_REASON};
 use operations::valid_route;

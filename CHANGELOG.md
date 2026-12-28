@@ -14,6 +14,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Shell mode:** start a prompt with `!` to run a shell command. The output appears in the transcript, and the model sees it with your next prompt.
 - **Running subagents under the prompt:** they form a tree below the main agent, and a dot pulses beside each one that is doing something. Finished ones leave after a few seconds. Press ↓ to enter the list and Enter, or click, to open a conversation in place of the main one. Esc returns. `/settings` → **Interface** turns the list off.
 - **Message a subagent:** with its conversation open, the prompt goes to it, whether it is running or has finished. What the main agent told it is shown under **From main**.
+- **The view follows the subagent:** with one open, the title, the footer, `/context`, `/cache`, `/usage` and `/todos` show its values. Shift+Tab, `/reasoning`, `/model` and skills apply to it. Esc brings the main agent's back.
 - **Subagent limit:** `/settings` → **Subagents** → **Active at once** sets how many subagents a session may run at the same time.
 
 ### Changed

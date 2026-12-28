@@ -257,9 +257,13 @@ impl BridgeCall {
             Self::CompleteSkills | Self::CompleteFiles(_) => Some(PROVIDER_READ_TIMEOUT),
             Self::SelectModel(_) => Some(MODEL_SELECT_TIMEOUT),
             // A finished subagent's whole log may have to be read, also to
-            // continue it with a message.
+            // continue it with a message or to change its model.
             Self::Work {
-                call: work::WorkCall::Conversation { .. } | work::WorkCall::Message { .. },
+                call:
+                    work::WorkCall::Conversation { .. }
+                    | work::WorkCall::Message { .. }
+                    | work::WorkCall::Facts { .. }
+                    | work::WorkCall::SelectModel { .. },
             } => Some(CONVERSATION_TIMEOUT),
             Self::Work { .. } => Some(WORK_CALL_TIMEOUT),
             Self::Custom { call, .. } => Some(match call {
@@ -655,7 +659,7 @@ impl SdkSession {
                         work::WorkCall::Message { .. } => {
                             error.push_str(". It may already have been delivered.");
                         }
-                        work::WorkCall::Schedule { .. } => {
+                        work::WorkCall::Schedule { .. } | work::WorkCall::SelectModel { .. } => {
                             error.push_str(". The change may already have been applied.");
                         }
                         _ => {}

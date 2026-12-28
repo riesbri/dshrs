@@ -5,6 +5,7 @@
 //! shape and bounds; display sanitisation happens at the render boundary.
 
 use super::conversation::ConversationUpdate;
+use crate::transport::SessionInfo;
 use serde_json::{Value, json};
 use std::fmt;
 
@@ -199,6 +200,10 @@ pub struct WorkCapabilities {
     /// Subagents take messages from the user.
     pub message: bool,
     pub conversations: bool,
+    /// What a subagent runs on and has used can be read.
+    pub facts: bool,
+    /// A subagent takes another model or reasoning effort from the user.
+    pub select_model: bool,
     pub schedules: bool,
 }
 
@@ -787,6 +792,13 @@ pub enum WorkEvent {
         child_id: String,
         update: ConversationUpdate,
     },
+    /// What one subagent runs on and has used.
+    Facts {
+        request_id: u64,
+        session: String,
+        child_id: String,
+        result: Result<Box<SessionInfo>, String>,
+    },
     Action {
         request_id: u64,
         session: String,
@@ -818,6 +830,7 @@ impl WorkEvent {
             | Self::JobOutput { session, .. }
             | Self::JobOutputAck { session, .. }
             | Self::Conversation { session, .. }
+            | Self::Facts { session, .. }
             | Self::Action { session, .. } => Some(session),
             Self::Failed(_) => None,
         }
@@ -902,6 +915,21 @@ pub enum WorkCall {
         child_id: String,
         text: String,
     },
+    /// What a subagent, running or finished, runs on and has used.
+    Facts {
+        request_id: u64,
+        child_id: String,
+        /// Also what its model offers, which Harness may have to look up.
+        include_model: bool,
+    },
+    /// The model and reasoning effort of a subagent's next steps.
+    SelectModel {
+        request_id: u64,
+        child_id: String,
+        provider: String,
+        model: String,
+        effort: Option<String>,
+    },
     Schedule {
         request_id: u64,
         id: String,
@@ -921,6 +949,8 @@ impl WorkCall {
             | Self::StopJob { request_id, .. }
             | Self::StopWorkflow { request_id, .. }
             | Self::Message { request_id, .. }
+            | Self::Facts { request_id, .. }
+            | Self::SelectModel { request_id, .. }
             | Self::Schedule { request_id, .. } => Some(*request_id),
         }
     }
@@ -986,6 +1016,28 @@ pub fn call_request(call: &WorkCall, session: &str) -> (&'static str, Value) {
                 "delivery": "steer",
             }),
         ),
+        WorkCall::Facts {
+            child_id,
+            include_model,
+            ..
+        } => (
+            "work/facts",
+            json!({"sessionId": session, "childId": child_id, "includeModel": include_model}),
+        ),
+        WorkCall::SelectModel {
+            child_id,
+            provider,
+            model,
+            effort,
+            ..
+        } => {
+            let mut params = json!({"sessionId": session, "childId": child_id,
+                "provider": provider, "model": model});
+            if let Some(effort) = effort {
+                params["reasoningEffort"] = json!(effort);
+            }
+            ("work/select-model", params)
+        }
         WorkCall::Schedule {
             id,
             action,
@@ -1018,6 +1070,7 @@ pub fn complete(
             | WorkCall::StopJob { .. }
             | WorkCall::StopWorkflow { .. }
             | WorkCall::Message { .. }
+            | WorkCall::SelectModel { .. }
             | WorkCall::Schedule { .. } => {
                 "Harness answered for another session; the control may already have been applied."
             }
@@ -1070,6 +1123,19 @@ pub fn complete(
                 result,
             })
         }
+        WorkCall::Facts {
+            request_id,
+            child_id,
+            ..
+        } => Some(WorkEvent::Facts {
+            request_id,
+            session: session.to_owned(),
+            child_id,
+            result: match error {
+                Some(error) => Err(text(error)),
+                None => Ok(Box::new(crate::sdk::session_info(result))),
+            },
+        }),
         WorkCall::JobOutput { job_id, .. } => {
             if let Some(error) = error {
                 return Some(WorkEvent::Failed(format!(
@@ -1102,6 +1168,7 @@ pub fn complete(
         | WorkCall::StopJob { request_id, .. }
         | WorkCall::StopWorkflow { request_id, .. }
         | WorkCall::Message { request_id, .. }
+        | WorkCall::SelectModel { request_id, .. }
         | WorkCall::Schedule { request_id, .. } => {
             let event = parse_action(request_id, result, error, session)?;
             Some(if foreign { event.uncertain() } else { event })
@@ -1438,6 +1505,8 @@ fn capabilities(value: &Value) -> WorkCapabilities {
         job_stop: bool_field(&value["jobStop"]),
         message: bool_field(&value["message"]),
         conversations: bool_field(&value["conversations"]),
+        facts: bool_field(&value["facts"]),
+        select_model: bool_field(&value["selectModel"]),
         schedules: bool_field(&value["schedules"]),
     }
 }

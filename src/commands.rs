@@ -99,8 +99,8 @@ impl Command {
         )
     }
 
-    /// Whether it does the same with a subagent's conversation on screen. The
-    /// others act on the main agent's, or on its next prompt.
+    /// Whether it works with a subagent's conversation on screen: it is about
+    /// that subagent then, or about none. The others are the main agent's.
     pub fn works_beside_agents(self) -> bool {
         matches!(
             self,
@@ -114,7 +114,14 @@ impl Command {
                 | Self::Enter
                 | Self::Settings
                 | Self::Work
+                | Self::Model
+                | Self::Reasoning
+                | Self::Skills
+                | Self::Session
                 | Self::Usage
+                | Self::Context
+                | Self::Cache
+                | Self::Todos
                 | Self::Voice
                 | Self::Quit
         )

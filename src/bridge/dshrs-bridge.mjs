@@ -127,6 +127,12 @@
 // one subagent of the watched session, running or finished, as `work/*`
 // notifications (docs/adr/0021).
 //
+// `work/facts {sessionId, childId, includeModel?}` is `session/info` for one
+// subagent of the watched session, running or finished, with `requestWindow`,
+// what the model of its last request holds, and
+// `work/select-model {sessionId, childId, provider, model, reasoningEffort?}`
+// chooses what it runs on from its next step (docs/adr/0035).
+//
 // `work/schedule {sessionId, id, action: pause | resume | delete,
 // expectedUpdatedAt}` changes one scheduled task of the watched session, if it
 // is still the revision the snapshot showed (docs/adr/0022).
@@ -285,6 +291,39 @@ function finiteNumber(value) {
 
 function utf8Bytes(text) {
   return Buffer.byteLength(text, 'utf8')
+}
+
+/**
+ * A session's parameters as `session/info` and `work/facts` report them.
+ * `llm` may throw: without its answer the model's own facts are left out.
+ */
+async function describeSession(llm, current, values, includeModel) {
+  let model
+  if (includeModel && current !== undefined && current !== null) {
+    try {
+      const info = await llm().resolveModelInfo(current.provider, current.model)
+      model = {
+        contextWindow: info?.context?.contextWindow,
+        efforts: info?.reasoning?.efforts ?? [],
+        defaultEffort: info?.reasoning?.defaultEffort,
+      }
+    } catch {
+      model = undefined
+    }
+  }
+  return {
+    current,
+    model,
+    title: values.title,
+    tokenUsage: values.tokenUsage,
+    contextPressure: values.contextPressure,
+    contextBreakdown: values.contextBreakdown,
+    todos: values.todos,
+    permissions: values.permissions,
+    workingDirectory: values.workingDirectory,
+    goal: values.goal,
+    plan: values.plan,
+  }
 }
 
 /** The provider and model a live child really runs on. */
@@ -1762,6 +1801,8 @@ class WorkTracker {
       jobStop: jobs,
       message: typeof this.service('subagents')?.prompt === 'function',
       conversations: subagents && this.service('sessionQuery') !== undefined,
+      facts: subagents && this.service('sessionQuery') !== undefined && this.service('sessionProjections') !== undefined,
+      selectModel: typeof this.service('subagents')?.selectModelByUser === 'function',
       schedules: this.service('schedule') !== undefined,
     }
   }
@@ -2258,6 +2299,26 @@ class WorkTracker {
   }
 
   /**
+   * Harness's entry for a subagent of this session. Its own catalogs decide
+   * what belongs here, so nothing reaches any other session.
+   */
+  async descendant(childId, signal) {
+    return (await this.service('subagents').listDescendants(this.sessionId, signal)).find(entry => entry.id === childId)
+  }
+
+  /**
+   * Why the user can neither message a subagent of this session nor change its
+   * model; undefined when they can. The last two say it for one that runs
+   * outside Harness, and for one that does a single task.
+   */
+  async refusal(childId, signal, external, oneTask) {
+    const entry = await this.descendant(childId, signal)
+    if (entry === undefined || entry.kind === 'diagnostic') return 'That subagent does not belong to this session.'
+    if (entry.mode === 'continuable') return undefined
+    return entry.mode === 'external' ? external : oneTask
+  }
+
+  /**
    * Sends the user's message to a subagent of this session. A running one
    * reads it at its next step (`steer`) or in its next turn (`queue`); a
    * finished one is started again. The signal bounds the wait until Harness
@@ -2271,14 +2332,9 @@ class WorkTracker {
     }
     const signal = AbortSignal.timeout(WORK_CONVERSATION_READ_MS)
     try {
-      const entry = (await subagents.listDescendants(this.sessionId, signal)).find(entry => entry.id === childId)
-      if (entry === undefined || entry.kind === 'diagnostic') {
-        return result('unsupported', 'That subagent does not belong to this session.')
-      }
-      if (entry.mode !== 'continuable') {
-        return result('unsupported', entry.mode === 'external'
-          ? 'This subagent runs outside Harness and takes no messages.' : 'This subagent takes no messages: it does one task.')
-      }
+      const refusal = await this.refusal(childId, signal,
+        'This subagent runs outside Harness and takes no messages.', 'This subagent takes no messages: it does one task.')
+      if (refusal !== undefined) return result('unsupported', refusal)
       const { messageId } = await subagents.prompt({
         requestId: randomUUID(), childSessionId: childId, delivery, content: [{ type: 'text', text }],
       }, signal)
@@ -2289,6 +2345,71 @@ class WorkTracker {
         'subagent/delivery-unavailable': 'As many subagents run as may at once. Try again when one has finished.',
       }[error?.code] ?? `Not sent: ${String(error?.message ?? error)}`
       return result('failed', workText(reason))
+    }
+  }
+
+  /**
+   * What a subagent of this session runs on and has used. A finished one is no
+   * longer loaded: Harness reads it from its log without starting it again.
+   */
+  async facts(childId, includeModel) {
+    const signal = AbortSignal.timeout(WORK_CONVERSATION_READ_MS)
+    const entry = await this.descendant(childId, signal)
+    if (entry === undefined) throw new Error('that subagent does not belong to this session')
+    if (entry.kind === 'diagnostic') throw new Error('Harness cannot read that subagent')
+    if (entry.mode === 'external') throw new Error('this subagent runs outside Harness, which knows nothing of its model')
+    const agent = this.liveChild(childId)
+    let current
+    let values
+    let inherited
+    if (typeof agent?.model?.current === 'function') {
+      values = this.service('sessionProjections').getProjections(agent.session)?.values ?? {}
+      current = agent.model.current()
+      inherited = agent.session.inheritedEventCount
+    } else {
+      const observation = await this.service('sessionQuery').observeSession(childId, { projectionMode: 'all', signal })
+      try {
+        values = observation.projections?.values ?? {}
+        current = values.modelSelection?.next ?? undefined
+        inherited = observation.inheritedEventCount
+      } finally {
+        observation[Symbol.dispose]?.()
+      }
+    }
+    // A copy of its parent's history counts what the parent used as well.
+    if (Number(inherited) > 0) values = { ...values, tokenUsage: undefined }
+    // Harness records a window with each request. Until the next one it is that
+    // of the model before: no measure for this one, but how large the context
+    // may be that this one takes over.
+    const requestWindow = values.contextPressure?.contextWindow
+    const used = values.modelSelection?.lastUsed
+    if (used && current && (used.provider !== current.provider || used.model !== current.model)) {
+      values = { ...values, contextPressure: { ...values.contextPressure, contextWindow: undefined } }
+    }
+    return {
+      sessionId: this.sessionId,
+      childId,
+      requestWindow,
+      ...await describeSession(() => this.service('llm'), current, values, includeModel),
+    }
+  }
+
+  /** Chooses what a subagent of this session runs on from its next step. */
+  async selectModel(childId, selection) {
+    const result = (status, message) => ({ sessionId: this.sessionId, childId, status, message })
+    const subagents = this.service('subagents')
+    if (typeof subagents?.selectModelByUser !== 'function' || typeof subagents.listDescendants !== 'function') {
+      return result('unsupported', 'This Harness cannot change the model of a subagent.')
+    }
+    const signal = AbortSignal.timeout(WORK_CONVERSATION_READ_MS)
+    try {
+      const refusal = await this.refusal(childId, signal,
+        'This subagent runs outside Harness.', 'This subagent does one task and keeps the model it started with.')
+      if (refusal !== undefined) return result('unsupported', refusal)
+      await subagents.selectModelByUser({ childSessionId: childId, ...selection }, signal)
+      return result('requested', 'Selected.')
+    } catch (error) {
+      return result('failed', workText(String(error?.message ?? error)))
     }
   }
 
@@ -2391,9 +2512,7 @@ class WorkTracker {
     try {
       const subagents = this.service('subagents')
       if (typeof subagents?.listDescendants !== 'function') throw new Error('subagents are not installed in this profile')
-      // Harness's own catalogs decide what belongs to this session, so this
-      // cannot read any other session.
-      const entry = (await subagents.listDescendants(this.sessionId, signal)).find(entry => entry.id === childId)
+      const entry = await this.descendant(childId, signal)
       if (this.conversation !== conversation) return reply(false)
       if (entry === undefined) throw new Error('that subagent does not belong to this session')
       if (entry.kind === 'diagnostic') throw new Error('Harness cannot read that subagent')
@@ -2412,7 +2531,6 @@ class WorkTracker {
         events: [],
         truncated: log.truncated,
         inherited: log.inherited,
-        ...log.route === undefined ? {} : { route: log.route },
         running: last?.type === 'turn/start',
         ...step === undefined ? {} : { unfinished: { reasoning: part('reasoning'), text: part('text') } },
       }
@@ -2456,15 +2574,14 @@ class WorkTracker {
     const session = this.liveChild(childId)?.session
     if (session !== undefined) {
       const { from, ...facts } = bounds(session.seq, session.inheritedEventCount ?? 0)
-      return { ...facts, route: routeOf(this.liveChild(childId)), events: await session.readEvents(from, session.seq) }
+      return { ...facts, events: await session.readEvents(from, session.seq) }
     }
     const query = this.service('sessionQuery')
     if (typeof query?.observeSession !== 'function') throw new Error('Harness cannot read finished subagents in this profile')
     const observation = await query.observeSession(childId, { projectionMode: 'none', signal })
     try {
       const { from, ...facts } = bounds(observation.events.length, observation.inheritedEventCount ?? 0)
-      const header = observation.events.findLast(event => event.type === 'request/header')
-      return { ...facts, route: routeOf({ options: header?.data.header?.config }), events: observation.events.slice(from) }
+      return { ...facts, events: observation.events.slice(from) }
     } finally {
       observation[Symbol.dispose]?.()
     }
@@ -4662,33 +4779,7 @@ export function apply(ctx, config) {
           const agent = agentFor(params.sessionId)
           const projections = ctx.get('sessionProjections')
           const values = projections?.getProjections(agent.session)?.values ?? {}
-          const current = agent.model.current()
-          let model
-          if (params.includeModel !== false && current !== undefined) {
-            try {
-              const info = await seam('llm').resolveModelInfo(current.provider, current.model)
-              model = {
-                contextWindow: info?.context?.contextWindow,
-                efforts: info?.reasoning?.efforts ?? [],
-                defaultEffort: info?.reasoning?.defaultEffort,
-              }
-            } catch {
-              model = undefined
-            }
-          }
-          return {
-            current,
-            model,
-            title: values.title,
-            tokenUsage: values.tokenUsage,
-            contextPressure: values.contextPressure,
-            contextBreakdown: values.contextBreakdown,
-            todos: values.todos,
-            permissions: values.permissions,
-            workingDirectory: values.workingDirectory,
-            goal: values.goal,
-            plan: values.plan,
-          }
+          return describeSession(() => seam('llm'), agent.model.current(), values, params.includeModel !== false)
         })()
       case 'session/route':
         return readSessionRoute(params)
@@ -5101,6 +5192,18 @@ export function apply(ctx, config) {
         const work = watchedWork(params)
         if (!['steer', 'queue'].includes(params.delivery)) throw new Error("delivery must be 'steer' or 'queue'")
         return work.message(requireString('childId', params.childId), requireString('text', params.text), params.delivery)
+      }
+      case 'work/facts': {
+        const work = watchedWork(params)
+        return work.facts(requireString('childId', params.childId), params.includeModel !== false)
+      }
+      case 'work/select-model': {
+        const work = watchedWork(params)
+        return work.selectModel(requireString('childId', params.childId), {
+          provider: requireString('provider', params.provider),
+          model: requireString('model', params.model),
+          ...params.reasoningEffort === undefined ? {} : { reasoningEffort: requireString('reasoningEffort', params.reasoningEffort) },
+        })
       }
       case 'work/stop-workflow': {
         const work = watchedWork(params)
