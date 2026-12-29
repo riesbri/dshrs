@@ -51,7 +51,7 @@
 // authorization); secrets go only through ctx.credentials and settings writes
 // carry the revision they were read at:
 //
-//   providers/list | set-key | clear-key {provider, expectRef?} | activate | deactivate | forget
+//   providers/list | set-key {provider, key, sharedWith?} | clear-key {provider, expectRef?, sharedWith?} | activate | deactivate | forget
 //     rows carry `custom` for routes the adapter declares outside its catalog.
 //   providers/custom/describe {provider?} -> schema-derived protocols, levels and
 //     modalities, the namespace revision and, for a route, its editor projection
@@ -2939,8 +2939,9 @@ export function apply(ctx, config) {
     }
     Promise.resolve()
       .then(() => dispatch(method, params, id))
-      .then(
-        result => { finish(); send({ id, result }) },
+      .then(result => { finish(); send({ id, result }) })
+      // Also a result too large to serialize: unhandled, it would end Harness.
+      .catch(
         error => { finish(); send({ id, error: {
           code: -32000,
           message: error?.code === 'SESSION_QUERY_SEARCH_DISABLED'
@@ -3461,6 +3462,7 @@ export function apply(ctx, config) {
         state: registered.has(entry.provider) ? 'active' : profile !== undefined ? 'configured' : 'dormant',
         settingsNs: entry.settingsNs,
         settingsPath: entry.settingsPath,
+        inherited: entry.settingsPath.length > 0 && valueAt(descriptor?.base, entry.settingsPath) !== undefined,
         revision: descriptor?.revision,
         credentialField: field,
         credentialRef: typeof ref === 'string' && ref !== '' ? ref : undefined,
@@ -3472,7 +3474,31 @@ export function apply(ctx, config) {
         error: entry.error,
       })
     }
+    // Whoever else reads the key that this route reads, or would be given.
+    for (const row of rows) {
+      const ref = row.credentialRef ?? derivedRef(row.provider)
+      row.sharedWith = sharersOf(rows, ref, row.provider)
+    }
     return { rows }
+  }
+
+  /**
+   * The other providers that read `ref`: by naming it, or, when their profile
+   * names none, because pi-ai looks its own names up in Harness's key store.
+   */
+  function sharersOf(rows, ref, provider) {
+    if (ref === undefined) return []
+    return rows.filter(row => row.provider !== provider && (row.credentialRef === undefined
+      ? row.state !== 'dormant' && row.envAuth.includes(ref)
+      : row.credentialRef === ref)).map(row => row.provider).sort()
+  }
+
+  /** A shared key changes only for the providers the person was shown. */
+  function requireSharers(row, shown) {
+    if (JSON.stringify(shown ?? []) === JSON.stringify(row.sharedWith)) return
+    throw new Error(row.sharedWith.length === 0
+      ? `${row.provider} no longer shares its key; reload`
+      : `${row.sharedWith.join(', ')} also use this key; reload to see who is affected`)
   }
 
   async function rowFor(provider) {
@@ -3541,11 +3567,6 @@ export function apply(ctx, config) {
     if (valueAt(descriptor.base, ['providers', provider, ...path]) !== undefined) return 'inherited'
     return 'default'
   }
-  function sharersOf(descriptor, ref, provider) {
-    if (ref === undefined) return []
-    return Object.entries(descriptor.value?.providers ?? {})
-      .filter(([id, profile]) => id !== provider && profile?.apiKeyEnv === ref).map(([id]) => id).sort()
-  }
   /**
    * A reference's state. A failed inspection is `unknown`, never "missing":
    * security decisions treat unknown as possibly configured.
@@ -3601,7 +3622,8 @@ export function apply(ctx, config) {
         ...info.masked === undefined ? {} : { masked: info.masked },
         ...info.source === undefined ? {} : { source: info.source },
       }),
-      sharedWith: sharersOf(descriptor, ref, provider),
+      // As `clear-key` will compare it.
+      sharedWith: ref === undefined ? [] : (await rowFor(provider)).sharedWith,
       headers: Object.keys(profile.headers ?? {}).sort(),
       origins: Object.fromEntries([...CUSTOM_FIELDS, 'apiKeyEnv'].map(field => [field, origin(descriptor, provider, [field])])),
       models: models.map((model, index) => {
@@ -3707,8 +3729,20 @@ export function apply(ctx, config) {
     return Object.fromEntries(Object.entries(value).map(([level, wire]) => [level, wire === null ? null : String(wire)]))
   }
 
-  /** Path ops for a model list edit, addressed by index in the composed configuration. */
-  function modelOps(base, current, models) {
+  /** The configured models as written, with nothing redacted or defaulted; never sent to the frontend. */
+  function writtenModels(ns, provider, current) {
+    const descriptor = seam('settings').describe().find(candidate => candidate.ns === ns)
+    return [descriptor?.user, descriptor?.base, descriptor?.value]
+      .map(layer => valueAt(layer, ['providers', provider, 'models']))
+      .find(models => Array.isArray(models) && models.length === current.length
+        && models.every((model, index) => model?.id === current[index]?.id))
+  }
+
+  /**
+   * Path ops for a model list edit, addressed by index in the composed
+   * configuration. `written()` gives the same models as written there.
+   */
+  function modelOps(base, current, models, written) {
     const ops = []
     const indexOf = new Map(current.map((model, index) => [model?.id, index]))
     const kept = new Set()
@@ -3727,12 +3761,20 @@ export function apply(ctx, config) {
         if (index === undefined) throw new Error(`model ${entry.from} is no longer configured; reload`)
         if (kept.has(index)) throw new Error(`model ${entry.from} is edited twice`)
         kept.add(index)
-        if (id !== entry.from) ops.push({ op: 'set', path: [...base, String(index), 'id'], value: id })
-        for (const [field, value] of Object.entries(patch)) {
-          const clean = cleanModelValue(field, value)
-          ops.push(clean === null
-            ? { op: 'unset', path: [...base, String(index), field] }
-            : { op: 'set', path: [...base, String(index), field], value: clean })
+        const edits = Object.entries(patch).map(([field, value]) => [field, cleanModelValue(field, value)])
+        if (id !== entry.from) edits.push(['id', id])
+        if (edits.some(([, value]) => value === null)) {
+          // Harness answers an unset with the inherited value at that index,
+          // which may be another model's: write the whole model instead.
+          const model = { ...written()?.[index] }
+          if (model.id === undefined) throw new Error(`model ${entry.from} cannot be read as written; edit it in its settings file`)
+          for (const [field, value] of edits) {
+            if (value === null) delete model[field]
+            else model[field] = value
+          }
+          ops.push({ op: 'set', path: [...base, String(index)], value: model })
+        } else {
+          for (const [field, value] of edits) ops.push({ op: 'set', path: [...base, String(index), field], value })
         }
       } else {
         const created = { id }
@@ -3820,7 +3862,7 @@ export function apply(ctx, config) {
       const required = approvalFor({
         provider, baseURL, api, revision: descriptor.revision, previousURL: profile?.baseURL, savedRef, ref,
         refInfo: await keyState(ref), headers, typed: typed !== undefined,
-        sharers: typed === undefined ? [] : sharersOf(descriptor, ref, provider),
+        sharers: typed === undefined ? [] : sharersOf((await providerRows()).rows, ref, provider),
         reuse: create && credential === 'ref' ? ref : undefined,
       })
       if (!confirmedFor(required, params.confirmed)) {
@@ -3847,7 +3889,9 @@ export function apply(ctx, config) {
           ops.push({ op: 'set', path: [...route, 'apiKeyEnv'], value: ref })
         }
         if (params.models !== undefined) {
-          ops = ops.concat(modelOps([...route, 'models'], Array.isArray(profile.models) ? profile.models : [], params.models))
+          const current = Array.isArray(profile.models) ? profile.models : []
+          ops = ops.concat(modelOps([...route, 'models'], current, params.models,
+            () => writtenModels(ns, provider, current)))
         }
       }
       let settingsOutcome = 'unchanged'
@@ -3982,6 +4026,7 @@ export function apply(ctx, config) {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, readLifetime.signal])
     const prompts = new Map()
+    const answers = []
     let nextPrompt = 0
     lastAttempt = attempt
     activeAuth = { attempt, controller, prompts }
@@ -4011,7 +4056,7 @@ export function apply(ctx, config) {
             }
             prompts.set(prompt, {
               withdraw,
-              answer: value => { if (cleanup()) resolve(value) },
+              answer: value => { if (cleanup()) { answers.push(value); resolve(value) } },
             })
             promptSignal.addEventListener('abort', withdraw, { once: true })
             send({ method: 'auth/prompt', params: { ...shown, attempt, prompt } })
@@ -4019,10 +4064,27 @@ export function apply(ctx, config) {
         },
       })
       return { attempt, status: outcome.status }
+    } catch (error) {
+      const failure = scrubbed(error, answers)
+      failure.message = withoutReply(failure.message)
+      throw failure
     } finally {
       activeAuth = undefined
       for (const waiting of prompts.values()) waiting.withdraw()
     }
+  }
+
+  /**
+   * A sign-in error without the issuer's reply, which many flows quote in their
+   * own way and which can hold tokens. What follows the first separator goes,
+   * except a standard OAuth error code.
+   */
+  function withoutReply(message) {
+    if (/is not valid JSON/u.test(message)) return 'the provider sent a reply that is not valid JSON'
+    const at = message.search(/:(?:\s|$)|\b(?:body|details)=|[{[]\s*"/u)
+    if (at === -1) return message
+    const code = message.slice(at).match(/\b(?:access_denied|expired_token|invalid_(?:client|grant|request|scope)|unauthorized_client|unsupported_grant_type|server_error|temporarily_unavailable)\b/u)
+    return `${message.slice(0, at).trimEnd()}: ${code === null ? '' : `${code[0]} `}[details not shown]`
   }
 
   function normalizedKey(raw) {
@@ -4712,6 +4774,7 @@ export function apply(ctx, config) {
       case 'providers/set-key':
         return (async () => {
           const row = await rowFor(params.provider)
+          requireSharers(row, params.sharedWith)
           const key = normalizedKey(params.key)
           const ref = row.credentialRef ?? derivedRef(row.provider)
           if (ref === undefined) throw new Error(`no credential reference can be derived from ${row.provider}`)
@@ -4721,7 +4784,13 @@ export function apply(ctx, config) {
             await seam('settings').mutate(row.settingsNs,
               [{ op: 'set', path: [...row.settingsPath, row.credentialField], value: ref }], row.revision)
           }
-          await seam('credentials').set(ref, key)
+          try {
+            await seam('credentials').set(ref, key)
+          } catch (error) {
+            const { message } = scrubbed(error, [key])
+            throw new Error(row.credentialRef === undefined
+              ? `${row.provider} now reads ${ref}, but the key was not stored: ${message}` : message)
+          }
           return { message: `${row.provider}: key stored behind ${ref}` }
         })()
       case 'providers/clear-key':
@@ -4732,7 +4801,16 @@ export function apply(ctx, config) {
           if (params.expectRef !== undefined && params.expectRef !== row.credentialRef) {
             throw new Error(`${row.provider} now names ${row.credentialRef}, not ${params.expectRef}; reload`)
           }
+          requireSharers(row, params.sharedWith)
           await seam('credentials').unset(row.credentialRef)
+          // Harness clears only what it stored; the environment may still set it.
+          const left = await keyState(row.credentialRef)
+          if (left.state === 'configured') {
+            throw new Error(`${row.credentialRef} is still set outside Harness's store (${left.source ?? 'unknown source'}); remove it there`)
+          }
+          if (left.state === 'unknown') {
+            throw new Error(`could not check whether ${row.credentialRef} was cleared; open /providers again`)
+          }
           return { message: `${row.provider}: ${row.credentialRef} cleared` }
         })()
       case 'providers/activate':
@@ -4743,6 +4821,14 @@ export function apply(ctx, config) {
             throw new Error(`${row.settingsNs} configures this route as its whole section; edit it in settings`)
           }
           const activate = method === 'providers/activate'
+          if (activate && row.state !== 'dormant') {
+            // Another window may have set it up; an empty profile would erase that.
+            return { message: `${row.provider}: already in your ${row.settingsNs} settings` }
+          }
+          if (!activate && row.inherited) {
+            // Harness would copy the inherited profile back.
+            throw new Error(`${row.provider} is declared by an inherited configuration layer; remove it there`)
+          }
           await seam('settings').mutate(row.settingsNs,
             [activate ? { op: 'set', path: row.settingsPath, value: {} } : { op: 'unset', path: row.settingsPath }],
             row.revision)

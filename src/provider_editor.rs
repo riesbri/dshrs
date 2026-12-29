@@ -1043,6 +1043,11 @@ impl ProviderEditor {
                     CustomCall::ClearKey {
                         provider: self.id.text().to_owned(),
                         expect_ref: reference,
+                        shared_with: self
+                            .base
+                            .as_ref()
+                            .map(|base| base.shared_with.clone())
+                            .unwrap_or_default(),
                     },
                 )])
             }

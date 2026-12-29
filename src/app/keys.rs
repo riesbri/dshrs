@@ -120,11 +120,15 @@ impl App {
                                 .or_else(|| derived_reference(&provider))
                                 .unwrap_or_default(),
                             provider,
+                            shared_with: row.key_shared_with,
                             input: Composer::default(),
                         });
                         return None;
                     }
-                    "clearkey" => Control::ClearKey { provider },
+                    "clearkey" => Control::ClearKey {
+                        provider,
+                        shared_with: row.key_shared_with,
+                    },
                     "activate" => Control::Activate { provider },
                     "deactivate" => Control::Deactivate { provider },
                     "forget" => Control::Forget {
@@ -881,12 +885,17 @@ impl App {
                 self.show_history(self.history_base + index, true);
             }
             Action::Picked(kind, value) => return self.picked(kind, value),
-            Action::Secret { provider, key } => {
+            Action::Secret {
+                provider,
+                key,
+                shared_with,
+            } => {
                 self.modal = None;
                 if matches!(self.provider_read, ProviderRead::Ready) {
                     return Some(Effect::Control(Control::SetKey {
                         provider,
                         key: Secret::new(key),
+                        shared_with,
                     }));
                 }
             }

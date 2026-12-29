@@ -172,6 +172,8 @@ pub enum CustomCall {
     ClearKey {
         provider: String,
         expect_ref: String,
+        /// The other providers the person was told use it.
+        shared_with: Vec<String>,
     },
 }
 
@@ -290,9 +292,10 @@ pub fn request(call: &CustomCall) -> (&'static str, Value) {
         CustomCall::ClearKey {
             provider,
             expect_ref,
+            shared_with,
         } => (
             "providers/clear-key",
-            json!({ "provider": provider, "expectRef": expect_ref }),
+            json!({ "provider": provider, "expectRef": expect_ref, "sharedWith": shared_with }),
         ),
     }
 }

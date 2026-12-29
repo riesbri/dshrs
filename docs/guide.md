@@ -134,7 +134,7 @@ Schedules run only while Harness is open. Separate windows do not see each other
 
 `/model` lists the models of every active provider; `/model PROVIDER/MODEL [effort]` selects one directly. It changes the current session, and `/new` keeps the choice. Reopening a session restores the model and reasoning effort saved with that session rather than the launch route; `/reasoning` or Shift+Tab changes the reasoning effort.
 
-`/providers` lists the providers Harness supports. There you can sign in, set or clear an API key, and activate or remove a provider. On a remote machine, choose the device-code sign-in, or open the link elsewhere and paste the redirect address back. For a gateway or local server see [custom providers](custom-providers.md).
+`/providers` lists the providers Harness supports. There you can sign in, set or clear an API key, and activate or remove a provider. If several providers read the same key, the action names them all. On a remote machine, choose the device-code sign-in, or open the link elsewhere and paste the redirect address back. For a gateway or local server see [custom providers](custom-providers.md).
 
 `/update-catalog` adds models published after your Harness was built. It downloads model data from npm for the next launch and changes neither Harness nor the desktop app. `/update-catalog rollback` undoes it. After a Harness update, run it again if you need to.
 

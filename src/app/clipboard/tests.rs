@@ -362,6 +362,7 @@ fn a_late_clipboard_never_reaches_another_panel_or_session() {
     let secret = || Modal::Secret {
         provider: "p".into(),
         reference: "r".into(),
+        shared_with: vec![],
         input: Composer::default(),
     };
     let mut app = app();

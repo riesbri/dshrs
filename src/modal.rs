@@ -266,6 +266,8 @@ pub enum Modal {
     Secret {
         provider: String,
         reference: String,
+        /// Other providers that read this key.
+        shared_with: Vec<String>,
         input: Composer,
     },
 }
@@ -357,6 +359,7 @@ pub enum Action {
     Secret {
         provider: String,
         key: String,
+        shared_with: Vec<String>,
     },
 }
 
@@ -552,11 +555,15 @@ impl Modal {
                 Choice::Chose(value) => Action::Picked(kind.clone(), value),
             },
             Self::Secret {
-                provider, input, ..
+                provider,
+                input,
+                shared_with,
+                ..
             } => match key.code {
                 KeyCode::Enter if !input.text().trim().is_empty() => Action::Secret {
                     provider: provider.clone(),
                     key: input.text().trim().to_owned(),
+                    shared_with: shared_with.clone(),
                 },
                 KeyCode::Backspace => {
                     input.backspace();
@@ -684,10 +691,12 @@ impl Modal {
             Self::Secret {
                 provider,
                 reference,
+                shared_with,
                 input,
             } => StandardModal::Secret {
                 provider,
                 reference,
+                shared_with,
                 input,
             },
             Self::Help => StandardModal::Help,
@@ -793,6 +802,7 @@ impl Modal {
             StandardModal::Secret {
                 provider,
                 reference,
+                shared_with,
                 input,
             } => {
                 rows.push(Line::from(vec![
@@ -807,10 +817,19 @@ impl Modal {
                     Span::styled("› ", t.accent()),
                     Span::raw(dots),
                 ]));
-                rows.push(Line::styled(
-                    truncate("The key goes only to Harness's credential store.", room),
-                    t.muted(),
-                ));
+                let (note, style) = if shared_with.is_empty() {
+                    (
+                        "The key goes only to Harness's credential store.".to_owned(),
+                        t.muted(),
+                    )
+                } else {
+                    let others = shared_with.join(", ");
+                    (
+                        format!("{others} will use this key too."),
+                        ratatui::style::Style::new().fg(t.warn),
+                    )
+                };
+                rows.push(Line::styled(truncate(&note, room), style));
             }
             StandardModal::Help => {
                 let keys = SHORTCUTS
@@ -889,6 +908,7 @@ enum StandardModal<'a> {
     Secret {
         provider: &'a str,
         reference: &'a str,
+        shared_with: &'a [String],
         input: &'a Composer,
     },
     Help,

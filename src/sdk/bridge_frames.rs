@@ -224,6 +224,12 @@ impl SdkSession {
                             takes_key: row["credentialField"].is_string(),
                             key_ref: text(&row["credentialRef"]),
                             key_configured: row["key"]["configured"].as_bool(),
+                            key_shared_with: row["sharedWith"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(&text)
+                                .collect(),
                             env_auth: row["envAuth"]
                                 .as_array()
                                 .into_iter()

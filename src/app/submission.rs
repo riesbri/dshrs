@@ -722,9 +722,10 @@ impl App {
         }
     }
 
-    /// Whether Enter would steer the running turn.
+    /// Whether Enter would steer the running turn. One that is stopping takes
+    /// nothing more: Harness would start another turn with it.
     pub fn steering(&self) -> bool {
-        self.steer && self.running && self.bridge && self.staged.is_empty()
+        self.steer && self.running && !self.stopping && self.bridge && self.staged.is_empty()
     }
 
     pub(super) fn submission_ready(&mut self) -> bool {
