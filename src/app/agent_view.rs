@@ -404,6 +404,9 @@ impl App {
             );
             return None;
         }
+        if self.holds_unknown_command() {
+            return None;
+        }
         self.leave_history();
         let view = self.view.as_mut()?;
         let draft = std::mem::take(&mut self.draft);

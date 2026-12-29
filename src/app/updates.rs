@@ -623,6 +623,7 @@ impl App {
         self.cwd_pending = false;
         // Project skills belong to the directory.
         self.skills.read_live = None;
+        self.skills.known = false;
         if path.is_empty() {
             self.info.cwd = CWD_UNCONFIRMED.into();
             self.push(Cell::Error(

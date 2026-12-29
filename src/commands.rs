@@ -1,4 +1,5 @@
-/// Frontend slash commands. Anything else starting with `/` goes to Harness.
+/// Frontend slash commands. Anything else starting with `/` goes to Harness,
+/// after a question if nobody knows the name (`app/unknown_command.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Help,
