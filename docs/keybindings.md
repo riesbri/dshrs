@@ -59,9 +59,9 @@ Text with characters the prompt cannot show, such as terminal escapes, and text 
 
 | Key | Action |
 | --- | --- |
-| Esc | Close the `/` or `@` menu, else interrupt the running turn, or stop the shell command or `/compact`; subagents keep running. When idle, twice clears the prompt, which stays in history |
-| Ctrl+C | With text selected anywhere, copy it and nothing else. Otherwise each press takes one step back: close the dialog, interrupt the turn or stop the shell command (the prompt stays), clear the prompt, then twice to quit |
-| Ctrl+D twice on an empty prompt | Quit. This ends a running turn or shell command, and dshrs says so first |
+| Esc | Close the `/` or `@` menu, else interrupt the running turn, or stop the shell command, the plugin's command or `/compact`; subagents keep running. When idle, twice clears the prompt, which stays in history |
+| Ctrl+C | With text selected anywhere, copy it and nothing else. Otherwise each press takes one step back: close the dialog, interrupt the turn or stop the shell or plugin's command (the prompt stays), clear the prompt, then twice to quit |
+| Ctrl+D twice on an empty prompt | Quit. This ends a running turn or command, and dshrs says so first |
 | Ctrl+Z | Suspend to the shell; `fg` returns. A running turn continues |
 | Shift+Tab | Next reasoning effort |
 | Alt+G | Toggle plan mode |

@@ -17837,7 +17837,7 @@ fn skills_join_the_slash_menu_without_shadowing_commands() {
     assert!(matches!(rows[0].accept, Accept::Command(_)));
     let skills: Vec<_> = rows
         .iter()
-        .filter(|row| row.accept == Accept::Skill)
+        .filter(|row| row.accept == Accept::Named)
         .map(|row| (row.label.as_str(), row.detail.as_str()))
         .collect();
     assert_eq!(skills, [("/release-notes", "Write them")]);
@@ -19438,3 +19438,4 @@ fn completed_session_prefetch_makes_the_first_picker_open_show_cached_rows() {
 
 mod agent_facts;
 mod agents;
+mod plugin_commands;

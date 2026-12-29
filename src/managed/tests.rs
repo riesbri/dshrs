@@ -62,7 +62,7 @@ fn manifest_has_the_reviewed_pin_and_targets() {
         "42235f1263a2e7bd2e07617d27f498dcbb77a261"
     );
     assert_eq!(m.supported_platforms.len(), 3);
-    assert!(m.sdk_bridge_compatibility.contains("bridge-v5"));
+    assert!(m.sdk_bridge_compatibility.contains("bridge-v6"));
 }
 
 #[test]

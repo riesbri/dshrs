@@ -1,6 +1,8 @@
 //! The session picker, switching between sessions and per-session composer stashes.
 
-use super::{App, CWD_UNCONFIRMED, Connection, Effect, SkillMenu, Tone};
+use super::{
+    App, CWD_UNCONFIRMED, Connection, Effect, SkillMenu, Tone, plugin_commands::Submitted,
+};
 use crate::{
     attachments::Image,
     composer::Composer,
@@ -993,7 +995,7 @@ impl App {
         self.submitted_image_ids.clear();
         self.uncertain_submission = None;
         self.late_command = None;
-        self.native_lifted = false;
+        self.submission = Submitted::Prompt;
         // Composer and staged attachments are swapped at dispatch time,
         // so they already belong to the attaching session here:
         // a resumed session's restored stash, a fresh session's empty

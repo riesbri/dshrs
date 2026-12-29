@@ -164,7 +164,7 @@ async function openBridge(t, services, env = {}) {
   ;[peer] = await connected
   const lines = createInterface({ input: peer })[Symbol.asyncIterator]()
   const ready = JSON.parse((await lines.next()).value)
-  assert.deepEqual(ready.params, { version: 5 })
+  assert.deepEqual(ready.params, { version: 6, commands: [] })
   let id = 0
   const queued = new Map()
   const waiters = new Map()

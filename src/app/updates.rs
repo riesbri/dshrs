@@ -222,6 +222,7 @@ impl App {
                 self.session_titles_loaded(request_id, result);
             }
             Update::SkillMatches(result) => self.skills_matched(result),
+            Update::PluginCommands(listed) => self.plugin_commands_listed(listed),
             Update::FileMatches { request_id, result } => {
                 self.on_page(|app| app.file_matches(request_id, result));
             }
@@ -279,11 +280,14 @@ impl App {
                 self.viewport.follow_tail();
             }
             Update::Failed(message) => self.operation_failed(&message),
+            Update::CommandWithdrawn => self.plugin_command_withdrawn(),
+            Update::CommandNotStopped(message) => self.plugin_command_not_stopped(&message),
             Update::InterruptFailed(message) => {
                 self.stopping = false;
                 self.operation_failed(&message);
             }
             Update::Bridge(connected) => self.bridge_changed(connected),
+            Update::NoBridge => self.bridge_not_coming(),
             Update::Settings { request_id, result } => self.settings_replied(request_id, result),
             Update::Custom { request_id, result } => self.custom_replied(request_id, result),
             Update::Providers { request_id, result } => self.providers_listed(request_id, result),
@@ -403,7 +407,16 @@ impl App {
         self.report_unrun(unrun);
         self.teardown_attachment(ProviderReadError::RuntimeDisconnected);
         self.cwd_pending = false;
-        self.restore_lifted_command();
+        if self.restore_lifted_command() {
+            self.notify(
+                if fallback {
+                    "Steer and command kept in prompt history (Ctrl+R)"
+                } else {
+                    "Command kept in prompt history (Ctrl+R)"
+                },
+                Tone::Info,
+            );
+        }
         self.admitting = false;
         self.shortcut_submission = false;
         self.submitted_images = 0;
@@ -644,18 +657,25 @@ impl App {
         self.viewport.follow_tail();
     }
 
+    /// The launch does not wait for a bridge: there is none, or it is gone.
+    pub(super) fn bridge_not_coming(&mut self) {
+        if let Some(launch) = &mut self.launch {
+            launch.unbridged = true;
+        }
+        if self
+            .launch
+            .take_if(|launch| launch.resume != LaunchResume::No)
+            .is_some()
+        {
+            self.notify_failure("Could not reopen a session: the Harness bridge is not connected");
+        }
+    }
+
     pub(super) fn bridge_changed(&mut self, connected: bool) {
         self.bridge = connected;
         if !connected {
-            if self
-                .launch
-                .take_if(|launch| launch.resume != LaunchResume::No)
-                .is_some()
-            {
-                self.notify_failure(
-                    "Could not reopen a session: the Harness bridge is not connected",
-                );
-            }
+            self.bridge_not_coming();
+            self.plugin_commands_listed(Vec::new());
             self.dismiss_permission();
             self.reset_permission_change();
             if !self.permission.is_empty()

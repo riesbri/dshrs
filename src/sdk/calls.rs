@@ -134,6 +134,9 @@ pub(super) enum BridgeCall {
         run: u64,
     },
     StopShell,
+    /// Runs a plugin's slash command until it ends.
+    Command,
+    StopCommand,
     /// Withdraws the queued user prompts; Harness's splices update the rows.
     ClearQueue,
     /// A `/work` read, observation, interrupt or job stop.
@@ -239,7 +242,7 @@ impl BridgeCall {
                 ..
             } => None,
             // It takes as long as the user lets it; Esc stops it.
-            Self::Shell { .. } => None,
+            Self::Shell { .. } | Self::Command => None,
             Self::Providers { .. }
             | Self::Models
             | Self::SessionInfo { .. }
@@ -253,6 +256,7 @@ impl BridgeCall {
             | Self::CancelCompaction
             | Self::ClearQueue
             | Self::StopShell
+            | Self::StopCommand
             | Self::RecallQueue => Some(STEER_TIMEOUT),
             Self::CompleteSkills | Self::CompleteFiles(_) => Some(PROVIDER_READ_TIMEOUT),
             Self::SelectModel(_) => Some(MODEL_SELECT_TIMEOUT),
@@ -307,6 +311,8 @@ impl BridgeCall {
                 | Self::CancelCompaction
                 | Self::ClearQueue
                 | Self::Shell { .. }
+                | Self::Command
+                | Self::StopCommand
                 | Self::Review(_)
                 | Self::Work { .. }
         )
@@ -447,6 +453,7 @@ impl SdkSession {
         if let Some(mut bridge) = self.bridge.take() {
             bridge.shutdown();
         }
+        self.bridge_due = None;
         self.work_watch = None;
         self.reset_provisional();
         let mut calls: Vec<_> = std::mem::take(&mut self.bridge_calls).into_iter().collect();
@@ -630,10 +637,18 @@ impl SdkSession {
                 let error = reason(TIMED_OUT);
                 return self.shell_failed(run, &error);
             }
-            BridgeCall::StopShell => Update::Failed(format!(
-                "Could not confirm that the command stopped: {}",
-                reason(TIMED_OUT)
-            )),
+            BridgeCall::Command if !sent => Update::Rejected(reason(TIMED_OUT)),
+            BridgeCall::Command => Update::SubmissionUncertain(reason(TIMED_OUT)),
+            BridgeCall::StopShell | BridgeCall::StopCommand => {
+                let message = format!(
+                    "Could not confirm that the command stopped: {}",
+                    reason(TIMED_OUT)
+                );
+                match call {
+                    BridgeCall::StopCommand => Update::CommandNotStopped(message),
+                    _ => Update::Failed(message),
+                }
+            }
             BridgeCall::RecallQueue => Update::QueueRecalled(Err(RecallFailure {
                 uncertain: sent && !matches!(failure, CallFailure::Unavailable),
                 reason: reason(TIMED_OUT),

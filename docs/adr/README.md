@@ -32,3 +32,4 @@ Decisions that are durable, not obvious and expensive to reverse. Numbers are no
 - 0033 [Session titles hydrate lazily for what the picker shows](0033-lazy-session-titles.md)
 - 0034 [The session list prefetches after idle](0034-session-list-prefetch.md)
 - 0035 [The view is about the subagent on screen](0035-the-view-is-about-the-subagent-on-screen.md)
+- 0036 [Plugin commands run without asking the model](0036-plugin-commands.md)

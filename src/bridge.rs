@@ -24,10 +24,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const COMPATIBILITY_ID: &str = "harness-0.3.0-rc.5-bridge-v5";
+pub const COMPATIBILITY_ID: &str = "harness-0.3.0-rc.5-bridge-v6";
 /// Protocol version embedded in `bridge/ready`; additive Work methods are v2,
-/// subagent conversations v4, and lazy session titles and what a subagent runs on v5.
-pub const PROTOCOL_VERSION: u64 = 5;
+/// subagent conversations v4, lazy session titles and what a subagent runs on v5,
+/// and plugin commands v6.
+pub const PROTOCOL_VERSION: u64 = 6;
 
 const PLUGIN: &str = include_str!("bridge/dshrs-bridge.mjs");
 

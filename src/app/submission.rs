@@ -1,10 +1,12 @@
 //! Submitting the draft: attachments, prompt history and admission outcomes.
 
-use super::{App, Connection, Effect, HISTORY, Tone, sessions::SessionStash};
+use super::{
+    App, Connection, Effect, HISTORY, Tone, plugin_commands::Submitted, sessions::SessionStash,
+};
 use crate::{
     attachments::{self, Image},
     commands::{self, Command},
-    composer::{Composer, LIMIT},
+    composer::{Composer, LIMIT, displayable},
     display::safe_text,
     prompt_history::{Browsing, Prompt, Shape},
     select::Point,
@@ -449,7 +451,7 @@ impl App {
     /// ran, so it comes back as text to edit: a block would be sent as a prompt.
     pub(super) fn remember_replayed_shell(&mut self, command: &str) {
         let text = format!("!{command}");
-        if crate::composer::displayable(&text) {
+        if displayable(&text) {
             self.move_to_end(Prompt::new(text, Shape::default()));
         }
     }
@@ -605,7 +607,8 @@ impl App {
             return None;
         }
         let (text, has_paste) = prompt_text(&self.draft);
-        let mut native_text = None;
+        // What runs instead of a prompt, if this is a command for Harness.
+        let mut command = None;
         if let Some(input) = commands::exact(self.draft.text()) {
             use commands::NativeForm;
 
@@ -643,16 +646,22 @@ impl App {
                     if input.command == Command::Permission {
                         return self.open_permissions(Some(input.argument.to_owned()));
                     }
-                    if !self.staged.is_empty() {
-                        self.notify(
-                            "Remove staged images before running a Harness command",
-                            Tone::Warning,
-                        );
-                        return None;
-                    }
-                    native_text = Some(input.native_text().into_owned());
+                    command = Some(Effect::Submit(input.native_text().into_owned()));
                 }
             }
+        } else if let Some(line) = self.plugin_command(self.draft.text()) {
+            if !self.draft.is_visible_single_line() || !displayable(&line) {
+                self.notify(super::agent_view::HIDDEN_COMMAND, Tone::Warning);
+                return None;
+            }
+            command = Some(Effect::Control(Control::RunCommand { line }));
+        }
+        if command.is_some() && !self.staged.is_empty() {
+            self.notify(
+                "Remove staged images before running a Harness command",
+                Tone::Warning,
+            );
+            return None;
         }
         if (text.is_empty() || (!has_paste && text.trim().is_empty())) && self.staged.is_empty() {
             return None;
@@ -664,7 +673,7 @@ impl App {
             );
             return None;
         }
-        if native_text.is_some() && self.shell_running() {
+        if command.is_some() && self.shell_running() {
             self.notify(
                 "A shell command is running · esc stops it · draft kept",
                 Tone::Warning,
@@ -675,7 +684,7 @@ impl App {
             return None;
         }
         // Harness steers with text only, so attachments go to the next turn.
-        let steer = native_text.is_none() && self.steering();
+        let steer = command.is_none() && self.steering();
         if steer && self.steers.is_desynchronized() {
             self.notify(
                 "Steering is out of sync · /enter queue sends it as the next turn · draft kept",
@@ -683,17 +692,20 @@ impl App {
             );
             return None;
         }
-        if native_text.is_none() && !steer && self.holds_prompts() {
+        if command.is_none() && !steer && self.holds_prompts() {
             self.hold_prompt();
             return None;
         }
         self.begin_submission(text.clone());
-        if native_text.is_some() {
-            // Harness answers a native command only when it has finished, which
+        if command.is_some() {
+            // Harness answers a command only when it has finished, which
             // for /compact can take a while; do not leave it, and the command
             // popup, sitting in the composer meanwhile.
             self.draft.clear();
-            self.native_lifted = true;
+            self.submission = match command {
+                Some(Effect::Control(_)) => Submitted::Plugin { stopping: false },
+                _ => Submitted::Native,
+            };
         }
         if steer {
             // Hide the draft without showing a second copy while the pending
@@ -703,7 +715,7 @@ impl App {
             self.steers.begin_local(&text, hidden);
             Some(Effect::Control(Control::Steer { text }))
         } else {
-            Some(Effect::Submit(native_text.unwrap_or(text)))
+            Some(command.unwrap_or(Effect::Submit(text)))
         }
     }
 
@@ -796,6 +808,7 @@ impl App {
 
     fn admit(&mut self, text: String, shape: Shape, images: usize, image_ids: Vec<u64>) {
         self.admitting = true;
+        self.submission = Submitted::Prompt;
         self.shortcut_submission = false;
         self.submitted_images = images;
         self.submitted_image_ids = image_ids;
@@ -826,6 +839,7 @@ impl App {
     /// no draft, pasted block, history navigation or staged attachment.
     pub(super) fn begin_shortcut_submission(&mut self, text: String) {
         self.admitting = true;
+        self.submission = Submitted::Prompt;
         self.shortcut_submission = true;
         self.submitted_images = 0;
         self.submitted_image_ids.clear();
@@ -864,15 +878,24 @@ impl App {
     }
 
     /// Returns what left the composer before Harness accepted it: a prompt
-    /// that waited, or a native command unless the user has started another
-    /// draft since.
-    pub(super) fn restore_lifted_command(&mut self) {
+    /// that waited, or a command. If the user has started another draft since,
+    /// the command goes to the prompt history; `true` says so.
+    pub(super) fn restore_lifted_command(&mut self) -> bool {
         if let Some(held) = self.shell.sending.take() {
             self.restore_prompt(held);
         }
-        if std::mem::take(&mut self.native_lifted) && self.draft.text().is_empty() {
-            self.draft.set(&self.submitted);
+        if std::mem::take(&mut self.submission) == Submitted::Prompt {
+            return false;
         }
+        // Either way the history entry on screen, if any, is one no longer.
+        self.leave_history();
+        if self.draft.text().is_empty() {
+            self.draft.set(&self.submitted);
+            return false;
+        }
+        let command = Prompt::new(self.submitted.clone(), self.submitted_shape.clone());
+        self.remember_input(command);
+        true
     }
 
     fn uncertain_submission_pending(&self) -> bool {
@@ -882,7 +905,7 @@ impl App {
     pub(super) fn hold_uncertain_admission(&mut self, reason: &str) {
         // Before the latch takes `submitted`: a late receipt then clears the
         // restored command again, exactly like any kept draft.
-        self.restore_lifted_command();
+        let kept = self.restore_lifted_command();
         // Never overwrite an earlier latch: it owns the only matching text
         // and attachment prefix for a possible late acknowledgement.
         let shortcut = self.shortcut_submission;
@@ -913,7 +936,11 @@ impl App {
                 "Delivery unconfirmed: {reason} · check before retrying"
             )));
             self.notify(
-                "Delivery unconfirmed · draft kept · check before retrying",
+                if kept {
+                    "Delivery unconfirmed · command kept in prompt history (Ctrl+R) · check before retrying"
+                } else {
+                    "Delivery unconfirmed · draft kept · check before retrying"
+                },
                 Tone::Warning,
             );
         }
@@ -995,7 +1022,8 @@ impl App {
         let steer = self.steers.receipt_accepted();
         crate::phase::mark("accepted_applied", "-");
         self.admitting = false;
-        self.native_lifted = false;
+        // Whatever left the composer when it was sent is no draft now.
+        let lifted = std::mem::take(&mut self.submission) != Submitted::Prompt;
         self.session_live = true;
         self.prompted |= !self.shortcut_submission;
         let held = self.shell.sending.take().is_some();
@@ -1006,9 +1034,9 @@ impl App {
             let shape = std::mem::take(&mut self.submitted_shape);
             let pasted = shape.pasted;
             self.remember_sent(Prompt::new(self.submitted.clone(), shape));
-            // The draft of a steer or of a prompt that waited left the
+            // The draft of a steer, a command or a prompt that waited left the
             // composer before; never clear a newer one that matches its text.
-            if !steer && !held {
+            if !steer && !held && !lifted {
                 let submitted = std::mem::take(&mut self.submitted);
                 self.consume_sent(&submitted, pasted);
                 self.submitted = submitted;
@@ -1034,16 +1062,21 @@ impl App {
         self.admitting = false;
         self.submitted_images = 0;
         self.set_running(self.running);
-        self.restore_lifted_command();
+        let plugin = matches!(self.submission, Submitted::Plugin { .. });
+        let kept = self.restore_lifted_command();
         let kind = if steer {
             "steer"
-        } else if commands::exact(&self.submitted).is_some_and(|input| input.command.native()) {
+        } else if commands::exact(&self.submitted).is_some_and(|input| input.command.native())
+            || plugin
+        {
             "command"
         } else {
             "prompt"
         };
         let fallback = if fallback {
             " · steer kept in prompt history (Ctrl+R)"
+        } else if kept {
+            " · command kept in prompt history (Ctrl+R)"
         } else {
             ""
         };
@@ -1060,7 +1093,7 @@ impl App {
         let failure = self.steers.admission_failed(&mut self.draft);
         let steer = failure.was_steer;
         let fallback = self.stash_steer_recovery(failure.recovery);
-        self.restore_lifted_command();
+        let kept = self.restore_lifted_command();
         self.admitting = false;
         self.shortcut_submission = false;
         self.submitted_images = 0;
@@ -1071,6 +1104,8 @@ impl App {
         )));
         let fallback = if fallback {
             " · recovered steer kept in prompt history (Ctrl+R)"
+        } else if kept {
+            " · command kept in prompt history (Ctrl+R)"
         } else {
             ""
         };

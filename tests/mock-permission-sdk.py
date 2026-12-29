@@ -189,7 +189,7 @@ patch = next((Path(a) for flag, a in zip(sys.argv, sys.argv[1:])
 if patch is not None:
     bridge = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     bridge.connect(str(patch.with_name("bridge.sock")))
-    send_bridge({"method": "bridge/ready", "params": {"version": 5}})
+    send_bridge({"method": "bridge/ready", "params": {"version": 6, "commands": []}})
     threading.Thread(target=bridge_loop, daemon=True).start()
 
 for method, ident, params in requests():

@@ -9687,3 +9687,24 @@ fn the_composer_is_red_only_in_shell_mode() {
         });
     }
 }
+
+#[test]
+fn a_running_plugin_command_shows_how_to_stop_it() {
+    let mut app = app();
+    app.apply(Update::PluginCommands(vec![(
+        "autotree".into(),
+        String::new(),
+    )]));
+    for ch in "/autotree x".chars() {
+        app.key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    let text = screen(&mut app, 100, 24);
+    assert!(text.contains("Running") && text.contains(" stop"), "{text}");
+    app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let text = screen(&mut app, 100, 24);
+    assert!(
+        text.contains("Stopping…") && !text.contains(" stop"),
+        "{text}"
+    );
+}

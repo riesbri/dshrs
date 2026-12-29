@@ -37,6 +37,23 @@ pub(super) fn skill_rows(result: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `commands/changed` rows as `(name, description)`, with how to use them.
+pub(super) fn command_rows(params: &Value) -> Vec<(String, String)> {
+    let row = |command: &Value| {
+        let name = command["name"].as_str()?.to_owned();
+        let mut detail = command["description"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if let Some(hint) = command["hint"].as_str() {
+            detail = format!("{detail} · {hint}");
+        }
+        Some((name, detail))
+    };
+    let commands = params["commands"].as_array().into_iter().flatten();
+    commands.filter_map(row).collect()
+}
+
 /// One `@` lookup. It fails quietly: the draft is unaffected.
 #[derive(Clone)]
 pub(super) struct FileQuery {
@@ -78,6 +95,10 @@ pub(super) enum Control {
     ShellAfterTouch {
         run: u64,
         command: String,
+    },
+    /// The session exists in Harness now; run this plugin command in it.
+    CommandAfterTouch {
+        line: String,
     },
     /// The session exists in Harness now; store this file for it.
     AttachAfterTouch {
@@ -280,6 +301,7 @@ impl SdkSession {
             }
             Control::CompleteAfterTouch(read) => self.emit(read.failed(reason.into())),
             Control::ShellAfterTouch { run, .. } => self.shell_failed(run, reason),
+            Control::CommandAfterTouch { .. } => self.emit(Update::Rejected(reason.into())),
             Control::AttachAfterTouch { path } => {
                 self.emit(Update::Failed(format!("Could not attach {path}: {reason}")))
             }

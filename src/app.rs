@@ -10,6 +10,7 @@ mod keys;
 mod live;
 mod paste_editor;
 mod permissions;
+mod plugin_commands;
 mod pointer;
 mod providers;
 mod routing;
@@ -117,7 +118,8 @@ pub enum Effect {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Accept {
     Command(Command),
-    Skill,
+    /// A skill or a plugin's command, submitted by its name.
+    Named,
     /// The mention's completed spelling.
     File(String),
 }
@@ -198,6 +200,8 @@ struct Launching {
     resume: LaunchResume,
     /// `--continue` is waiting for Harness's session list.
     listing: bool,
+    /// There is no bridge to wait for.
+    unbridged: bool,
 }
 
 /// The spelling Harness's `@file` grammar gives a chosen path. A quoted
@@ -445,10 +449,11 @@ pub struct App {
     /// A late native-command receipt is known; its result still names the
     /// original command even if the draft has changed since.
     late_command: Option<String>,
-    /// A native command left the composer when it was sent, so the command
-    /// popup closes at once; Harness only replies once the command finishes.
-    /// Put back if Harness refuses it or its delivery is unconfirmed.
-    native_lifted: bool,
+    /// A command leaves the composer when it is sent, so the command popup
+    /// closes at once; Harness only replies once the command finishes. Put
+    /// back if Harness refuses it or its delivery is unconfirmed.
+    submission: plugin_commands::Submitted,
+    plugin_commands: plugin_commands::PluginCommands,
     /// Provisional output of the model call in progress; `None` between calls.
     pub live: Option<Live>,
     /// The one live render cache belongs to the presentation, so it survives
@@ -706,7 +711,8 @@ impl App {
             submitted_image_ids: Vec::new(),
             uncertain_submission: None,
             late_command: None,
-            native_lifted: false,
+            submission: Default::default(),
+            plugin_commands: Default::default(),
             live: None,
             live_rows: RenderedContent::default(),
             live_tail: 0,
@@ -850,6 +856,7 @@ impl App {
                 prompt,
                 resume: launch.resume,
                 listing: false,
+                unbridged: false,
             });
         }
     }
@@ -889,6 +896,10 @@ impl App {
         if self.model_change != ModelChange::Stable {
             return;
         }
+        // Which names are commands is known once the bridge is there.
+        if self.draft.text().trim_start().starts_with('/') && !self.bridge && !launch.unbridged {
+            return;
+        }
         let prompt = launch.prompt;
         self.launch = None;
         if prompt != Some(self.draft.revision()) {
@@ -898,6 +909,10 @@ impl App {
         // script can pass on an issue's title. Only a key press runs a command.
         if self.shell_draft() {
             self.notify("Enter runs this as a shell command", Tone::Warning);
+        } else if commands::exact(self.draft.text()).is_some()
+            || self.plugin_command(self.draft.text()).is_some()
+        {
+            self.notify("Enter runs this command", Tone::Warning);
         } else if let Some(effect) = self.submit() {
             self.effects.push(effect);
         }
@@ -1436,6 +1451,10 @@ impl App {
         }
         if self.draft.is_visible_single_line() {
             let viewing = self.viewing();
+            // Enter must refuse it, not complete it to another command.
+            if viewing && self.plugin_command(self.draft.text()).is_some() {
+                return Vec::new();
+            }
             let mut found: Vec<_> = commands::suggestions(self.draft.text())
                 .into_iter()
                 .filter(|(command, ..)| !viewing || command.works_beside_agents())
@@ -1445,7 +1464,7 @@ impl App {
                     detail: detail.into(),
                 })
                 .collect();
-            self.add_skills(&mut found);
+            self.add_named(&mut found);
             if !found.is_empty() {
                 return found;
             }
@@ -1453,9 +1472,10 @@ impl App {
         self.file_suggestions()
     }
 
-    /// Adds skills matching a `/name` draft after the commands. A command
-    /// keeps its name, and only a skill typed in full moves to the front.
-    fn add_skills(&self, found: &mut Vec<Suggestion>) {
+    /// Adds what plugins and skills offer for a `/name` draft after the
+    /// commands. A command keeps its name, and only a name typed in full moves
+    /// to the front.
+    fn add_named(&self, found: &mut Vec<Suggestion>) {
         let Some(query) = self
             .draft
             .text()
@@ -1465,23 +1485,36 @@ impl App {
             return;
         };
         let query = query.to_lowercase();
+        // A reserved name that is not on the menu must not complete to another.
+        if commands::exact(self.draft.text()).is_some()
+            && !found.iter().any(|row| row.label[1..] == query)
+        {
+            return;
+        }
         let row = |(name, detail): &(String, String)| Suggestion {
-            accept: Accept::Skill,
+            accept: Accept::Named,
             label: format!("/{name}"),
             detail: detail.clone(),
         };
-        let free = |name: &str| commands::exact(&format!("/{name}")).is_none();
+        let free = |name: &str| {
+            let name = format!("/{name}");
+            commands::exact(&name).is_none() && self.plugin_command(&name).is_none()
+        };
+        // A subagent takes skills, but commands act on the main agent.
+        let plugins = self.plugin_commands.rows.iter().filter(|_| !self.viewing());
+        let skills = self.skills.rows.iter().filter(|(name, _)| free(name));
+        let offered: Vec<_> = plugins.chain(skills).collect();
         let matching = |prefix: bool| {
             let query = query.as_str();
-            self.skills.rows.iter().filter(move |(name, _)| {
+            offered.iter().copied().filter(move |(name, _)| {
                 let name = name.to_lowercase();
-                name.starts_with(query) == prefix && name.contains(query) && free(&name)
+                name.starts_with(query) == prefix && name.contains(query)
             })
         };
         found.extend(matching(true).chain(matching(false)).map(row));
         if let Some(index) = found
             .iter()
-            .position(|row| row.accept == Accept::Skill && row.label[1..].to_lowercase() == query)
+            .position(|row| row.accept == Accept::Named && row.label[1..].to_lowercase() == query)
         {
             let exact = found.remove(index);
             found.insert(0, exact);
@@ -1654,12 +1687,12 @@ impl App {
                 }
                 None
             }
-            Accept::Skill if run => {
+            Accept::Named if run => {
                 self.draft.set(&chosen.label);
                 self.popup = 0;
                 self.submit()
             }
-            Accept::Skill => {
+            Accept::Named => {
                 self.draft.set(&format!("{} ", chosen.label));
                 self.popup = 0;
                 None

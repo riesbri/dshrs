@@ -384,6 +384,11 @@ impl App {
             }
             return self.run_with(input.command, input.argument.to_owned());
         }
+        if let Some(line) = self.plugin_command(self.draft.text()) {
+            let name = line.split(' ').next().unwrap_or_default();
+            self.refuse_beside_agent(&format!("{name} applies to"));
+            return None;
+        }
         if let Some(what) = self.agent_changing() {
             self.notify(format!("Changing the {what} · draft kept"), Tone::Warning);
             return None;

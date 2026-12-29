@@ -300,6 +300,10 @@ pub enum Update {
     CwdFailed(String),
     /// A control request failed; the message is for the transcript.
     Failed(String),
+    /// A plugin's command may still run: stopping it failed.
+    CommandNotStopped(String),
+    /// A plugin's command was stopped before it was sent.
+    CommandWithdrawn,
     /// The turn may not have been interrupted; the user may ask again.
     InterruptFailed(String),
     /// Provisional live model output; replaced by committed messages.
@@ -370,6 +374,8 @@ pub enum Update {
     },
     /// Whether the interrupt/history bridge plugin is connected.
     Bridge(bool),
+    /// dshrs runs without the bridge plugin, or it has not connected in time.
+    NoBridge,
     /// Replay of earlier session events begins; updates until `HistoryEnd`
     /// describe the past, not live activity.
     HistoryStart,
@@ -425,6 +431,8 @@ pub enum Update {
     },
     /// Skills for the slash menu; a failure leaves the menu without them.
     SkillMatches(Result<Vec<(String, String)>, String>),
+    /// Every slash command Harness plugins offer now, as `(name, description)`.
+    PluginCommands(Vec<(String, String)>),
 }
 
 /// A path Harness offers for an `@` mention, relative to the session directory.
@@ -941,6 +949,12 @@ pub enum Control {
     StopShell {
         run: u64,
     },
+    /// Runs a plugin's slash command without asking the model. It is answered
+    /// like a submission: `Accepted` and `CommandDone`, or `Rejected`.
+    RunCommand {
+        line: String,
+    },
+    StopCommand,
     /// Withdraws the user prompts queued for later turns (`/queue clear`).
     ClearQueue,
     /// Takes queued text prompts, and the named pending steers, back for editing.

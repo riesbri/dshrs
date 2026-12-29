@@ -791,6 +791,9 @@ impl App {
         if self.shell_running() && !self.shell_stopping() {
             return self.stop_shell();
         }
+        if self.plugin_command_running() && !self.plugin_command_stopping() {
+            return self.stop_plugin_command();
+        }
         if !self.draft.is_empty() {
             self.clear_draft();
             return None;
@@ -826,6 +829,8 @@ impl App {
             format!("A turn is running · press {key} again to quit")
         } else if self.shell_running() {
             format!("A shell command is running · press {key} again to quit")
+        } else if self.plugin_command_running() {
+            format!("A command is running · press {key} again to quit")
         } else {
             format!("Press {key} again to quit")
         };
@@ -984,7 +989,10 @@ impl App {
             }
             KeyCode::Tab if self.shell_draft() => self.complete_shell(),
             KeyCode::Esc
-                if self.running && self.bridge && !(self.stopping && self.shell_running()) =>
+                if self.running
+                    && self.bridge
+                    && !(self.stopping
+                        && (self.shell_running() || self.plugin_command_running())) =>
             {
                 // The repeats of a press that closed something stop nothing.
                 return (key.kind == KeyEventKind::Press)
@@ -994,6 +1002,11 @@ impl App {
             KeyCode::Esc if self.shell_running() => {
                 return (key.kind == KeyEventKind::Press)
                     .then(|| self.stop_shell())
+                    .flatten();
+            }
+            KeyCode::Esc if self.plugin_command_running() => {
+                return (key.kind == KeyEventKind::Press)
+                    .then(|| self.stop_plugin_command())
                     .flatten();
             }
             KeyCode::Esc if self.cancellable_compaction().is_some() => {

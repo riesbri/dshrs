@@ -12,6 +12,6 @@
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu"
   ],
-  "sdk_bridge_compatibility": "harness-0.3.0-rc.5-bridge-v5",
+  "sdk_bridge_compatibility": "harness-0.3.0-rc.5-bridge-v6",
   "release_channel": "preview"
 }
