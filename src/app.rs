@@ -19,6 +19,7 @@ mod sessions;
 mod shell;
 mod submission;
 mod tool_inspector;
+mod unknown_command;
 mod updates;
 
 use activity::Finished;
@@ -140,6 +141,8 @@ struct SkillMenu {
     /// Whether the last read could see a live session. One before the first
     /// prompt knows only the directory, so the menu is read again after it.
     read_live: Option<bool>,
+    /// Whether `rows` is Harness's answer for this session and directory.
+    known: bool,
 }
 
 /// Harness's answers for the `@` mention being typed. One lookup runs at a
@@ -454,6 +457,9 @@ pub struct App {
     /// back if Harness refuses it or its delivery is unconfirmed.
     submission: plugin_commands::Submitted,
     plugin_commands: plugin_commands::PluginCommands,
+    /// The draft, by revision and text, whose unknown `/name` the user was last
+    /// asked about.
+    asked_unknown: Option<(u64, String)>,
     /// Provisional output of the model call in progress; `None` between calls.
     pub live: Option<Live>,
     /// The one live render cache belongs to the presentation, so it survives
@@ -713,6 +719,7 @@ impl App {
             late_command: None,
             submission: Default::default(),
             plugin_commands: Default::default(),
+            asked_unknown: None,
             live: None,
             live_rows: RenderedContent::default(),
             live_tail: 0,
@@ -913,8 +920,12 @@ impl App {
             || self.plugin_command(self.draft.text()).is_some()
         {
             self.notify("Enter runs this command", Tone::Warning);
-        } else if let Some(effect) = self.submit() {
-            self.effects.push(effect);
+        } else {
+            // Nobody may be there to press Enter again.
+            self.asked_unknown = Some((self.draft.revision(), self.draft.text().to_owned()));
+            if let Some(effect) = self.submit() {
+                self.effects.push(effect);
+            }
         }
     }
 
@@ -1660,6 +1671,7 @@ impl App {
 
     fn skills_matched(&mut self, result: Result<Vec<(String, String)>, String>) {
         self.skills.reading = false;
+        self.skills.known = result.is_ok();
         // Without skills the menu still lists every command.
         self.skills.rows = result
             .unwrap_or_default()

@@ -33,3 +33,4 @@ Decisions that are durable, not obvious and expensive to reverse. Numbers are no
 - 0034 [The session list prefetches after idle](0034-session-list-prefetch.md)
 - 0035 [The view is about the subagent on screen](0035-the-view-is-about-the-subagent-on-screen.md)
 - 0036 [Plugin commands run without asking the model](0036-plugin-commands.md)
+- 0037 [An unknown command is asked about once](0037-unknown-commands.md)

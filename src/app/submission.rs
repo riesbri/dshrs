@@ -692,6 +692,9 @@ impl App {
             );
             return None;
         }
+        if command.is_none() && self.holds_unknown_command() {
+            return None;
+        }
         if command.is_none() && !steer && self.holds_prompts() {
             self.hold_prompt();
             return None;

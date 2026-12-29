@@ -19439,3 +19439,4 @@ fn completed_session_prefetch_makes_the_first_picker_open_show_cached_rows() {
 mod agent_facts;
 mod agents;
 mod plugin_commands;
+mod unknown_command;
