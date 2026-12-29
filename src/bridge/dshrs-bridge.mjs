@@ -37,6 +37,15 @@
 //   session/diff {sessionId, seq, index} -> {diff} (Harness comparison, or null)
 //   sessions/search {query, cursor?, limit?} -> {hits, nextCursor} (Harness rank)
 //
+//   commands/changed {commands: [{name, description, hint?}]} (notification)
+//     The slash commands plugins registered, without Harness's own ones, sent
+//     whenever the list changes. bridge/ready carries the first list.
+//   session/command/run {sessionId, line} -> {kind: "success"|"error", text}
+//     Runs one of those commands through Harness's own executor, which logs it
+//     and does not ask the model. No time limit; one at a time per session.
+//   session/command/stop {sessionId} -> {stopped}
+//     Aborts its signal and stops waiting for it.
+//
 // Provider and model operations mirror dshline's /connect and /model through
 // the seams that own each fact (llm directory, settings, credentials,
 // authorization); secrets go only through ctx.credentials and settings writes
@@ -220,6 +229,8 @@ const WORK_SETTLED_MEMBERS = 50
 // Of a subagent's task and of its last reply.
 const WORK_RESULT_CHARS = 2048
 const OPENED_SESSION_LIMIT = 1024
+// dshrs runs the first four itself and cannot run the others.
+const HARNESS_COMMANDS = new Set(['compact', 'goal', 'permission', 'plan', 'export', 'feedback'])
 // Naming a finished child's model reads its whole log.
 const MAX_REPLAYED_CHILDREN = 20
 
@@ -2772,9 +2783,28 @@ export function apply(ctx, config) {
     }
     socket.write(line)
   }
+  let sentCommands // undefined until bridge/ready
+  function sendCommands() {
+    if (sentCommands === undefined) return
+    const commands = pluginCommands()
+    const listed = JSON.stringify(commands)
+    if (listed === sentCommands) return
+    sentCommands = listed
+    send({ method: 'commands/changed', params: { commands } })
+  }
+  // Every registration reports a change, so a loading profile reports many.
+  let listing
+  ctx.on('commands/change', () => {
+    listing ??= setImmediate(() => {
+      listing = undefined
+      sendCommands()
+    })
+  })
   socket.on('connect', () => {
     phase('plugin_ready', '-')
-    send({ method: 'bridge/ready', params: { version: 5 } })
+    const commands = pluginCommands()
+    sentCommands = JSON.stringify(commands)
+    send({ method: 'bridge/ready', params: { version: 6, commands } })
   })
   socket.on('error', error => ctx.logger?.warn?.(`dshrs bridge: ${error.message}`))
   socket.on('data', chunk => {
@@ -3031,6 +3061,49 @@ export function apply(ctx, config) {
     const service = ctx.get(name)
     if (service === undefined) throw new Error(`this Harness profile mounts no ${name} service`)
     return service
+  }
+
+  // Only what is not scoped to one Agent; Harness's own commands have their
+  // own way in, with the checks they need.
+  function pluginCommands() {
+    try {
+      return (ctx.get('commands')?.list(undefined) ?? [])
+        .filter(({ name }) => !HARNESS_COMMANDS.has(name))
+        .map(({ name, description, input }) => ({ name, description, ...input === undefined ? {} : { hint: input.hint } }))
+    } catch (error) {
+      ctx.logger?.warn?.(`dshrs bridge: commands not listed: ${error?.message ?? error}`)
+      return []
+    }
+  }
+
+  const commandRuns = new Map()
+
+  async function runCommand({ sessionId, line }) {
+    const agent = agentFor(sessionId)
+    const name = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/.exec(requireString('line', line))?.[1] // Harness's own grammar
+    if (!pluginCommands().some(command => command.name === name)) {
+      throw new Error(`no Harness plugin offers /${name ?? ''} any more`)
+    }
+    // The list shows what every agent has; this one may have its own by that name.
+    const service = seam('commands')
+    if (service.find(agent, name) !== service.find(undefined, name)) {
+      throw new Error(`/${name} is a different command in this session`)
+    }
+    if (commandRuns.has(sessionId)) throw new Error('another command is still running in this session')
+    const controller = new AbortController()
+    commandRuns.set(sessionId, controller)
+    try {
+      const signal = AbortSignal.any([controller.signal, readLifetime.signal])
+      const ran = await service.execute(agent, line, [], signal)
+      if (ran === undefined) throw new Error('Harness did not run it')
+      const { kind, text } = ran.result
+      return { kind, text: text ?? '' }
+    } catch (error) {
+      // Harness logged the command and this outcome.
+      return { kind: 'error', text: controller.signal.aborted ? 'Stopped' : workText(error?.message ?? error, 'the command failed') }
+    } finally {
+      commandRuns.delete(sessionId)
+    }
   }
 
   const shellRuns = new Map()
@@ -5043,6 +5116,13 @@ export function apply(ctx, config) {
         return runShell(params)
       case 'session/shell/stop': {
         const running = shellRuns.get(params.run)
+        running?.abort()
+        return { stopped: running !== undefined }
+      }
+      case 'session/command/run':
+        return runCommand(params)
+      case 'session/command/stop': {
+        const running = commandRuns.get(params.sessionId)
         running?.abort()
         return { stopped: running !== undefined }
       }

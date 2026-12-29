@@ -948,6 +948,8 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
                 _ if app.stopping => "Stopping…".into(),
                 _ if app.shell_stopping() && !app.busy() => "Stopping…".into(),
                 _ if app.shell_running() && !app.busy() => "Running".into(),
+                _ if app.plugin_command_stopping() && !app.running => "Stopping…".into(),
+                _ if app.plugin_command_running() && !app.running => "Running".into(),
                 // Preparing a call reads as `Working` here: the transcript
                 // names the call and its size, so the status row does not.
                 _ => working.map_or("Working", Verb::label).to_owned(),
@@ -970,7 +972,10 @@ fn activity_line(app: &App, frame: &mut Frame, area: Rect, now: Instant) -> Opti
             detail(&mut spans, format_duration(elapsed_ms as u64));
             if !has_nav && app.running && app.bridge && !app.stopping {
                 detail(&mut spans, format!("{} interrupt", stop_key(app)));
-            } else if !has_nav && app.shell_running() && !app.shell_stopping() {
+            } else if !has_nav
+                && (app.shell_running() && !app.shell_stopping()
+                    || app.plugin_command_running() && !app.plugin_command_stopping())
+            {
                 detail(&mut spans, format!("{} stop", stop_key(app)));
             } else if !has_nav && app.cancellable_compaction().is_some() {
                 detail(&mut spans, "Esc cancel".into());

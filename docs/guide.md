@@ -7,7 +7,7 @@ How to use dshrs day to day. For keys see [keyboard and mouse](keybindings.md), 
 | Command | Effect |
 | --- | --- |
 | `dshrs` | New session in the current directory |
-| `dshrs "prompt"` | New session that starts with this prompt |
+| `dshrs "prompt"` | New session that starts with this prompt. A `/command` or `!command` waits for Enter |
 | `dshrs -c`, `--continue` | Continue the latest session of this directory; add a prompt to send it there |
 | `dshrs --resume [SESSION]` | Reopen a session by ID with its saved model and effort, or choose one from the list |
 | `dshrs --model PROVIDER/MODEL` | Use this model for new sessions (a reopened session keeps its saved model) |
@@ -38,7 +38,7 @@ Provider keys such as `DEEPSEEK_API_KEY` are passed on to Harness. dshrs does no
 ## Prompts
 
 - **`@`** completes files and directories of the session's directory. The path is inserted as text.
-- **`/`** completes commands and the skills you can invoke. `/skills` browses them.
+- **`/`** completes commands, those of your Harness plugins, and the skills you can invoke. `/skills` browses the skills. A plugin's command runs at once, also during a turn, and the model is not asked; Esc or Ctrl+C stops it, after the turn if there is one.
 - **History:** ↑ and Ctrl+R bring back the last 100 prompts and commands (except `/quit`) as they looked, blocks included: this session's first, then those sent from the same directory in earlier sessions. Edits to a recalled prompt are kept while you move through history, and ↓ past the newest one, or undo with no edits left to take back, returns to the prompt you were writing. So does running a command typed over one; switching sessions keeps that prompt with its session. After resuming a session, long prompts come back as a block, except single-line commands, which stay readable.
   Sent prompts and commands, pasted text included, are saved as plain text in files only you can read. Delete the `prompts` folder in dshrs's state directory (macOS: `~/Library/Application Support/dshrs/state`, Linux: `~/.local/state/dshrs`) to forget them.
 - **Copying** sends the text to the terminal (OSC 52) and, unless you are on SSH, to the desktop's clipboard with `pbcopy`, or on Linux `wl-copy` or `xclip`. On Linux without a display only the terminal gets it, and Ctrl+V has nothing to read.

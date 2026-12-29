@@ -11,6 +11,7 @@
 - **Release channel**: which releases the installer and `dshrs update` consider. `preview` includes prereleases, `stable` does not.
 - **Spare**: the idle Harness that [warm start](docs/guide.md#warm-start) keeps for the next window.
 - **Shell mode**: a prompt that starts with `!` runs as the user's own shell command. The model is not asked.
+- **Plugin command**: a slash command a Harness plugin registers. Harness runs it, and the model is not asked.
 - **Steer**: a prompt that joins the running turn at its next step. It is *pending* until Harness records it.
 - **Run**: consecutive tool calls of one turn, shown as one summary.
 - **Subagent run**: what a subagent does from its start until it reports its end. Sending it more after that starts another.

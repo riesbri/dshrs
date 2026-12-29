@@ -80,6 +80,7 @@ fn session() -> SdkSession {
         subagent_models: Default::default(),
         scheduling: Default::default(),
         bridge: None,
+        bridge_due: None,
         _optimization: None,
         bridge_calls: HashMap::new(),
         sessions_generation: 0,
@@ -488,7 +489,7 @@ fn mock_provider_bridge(sdk: &mut SdkSession) -> BufReader<std::os::unix::net::U
     let mut peer = BufReader::new(peer);
     send_bridge_frame(
         &mut peer,
-        json!({"method": "bridge/ready", "params": {"version": 5}}),
+        json!({"method": "bridge/ready", "params": {"version": 6}}),
     );
     assert_eq!(wait_for_update(sdk), Update::Bridge(true));
     peer
@@ -6231,7 +6232,7 @@ fn resume_waits_for_a_late_bridge_and_reads_the_route_once() {
     assert!(sdk.resume.is_none(), "resume waits for the saved route");
     send_bridge_frame(
         &mut peer,
-        json!({"method": "bridge/ready", "params": {"version": 5}}),
+        json!({"method": "bridge/ready", "params": {"version": 6}}),
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     while sdk
@@ -8107,6 +8108,8 @@ fn pending_kinds(sdk: &SdkSession) -> Vec<&'static str> {
             BridgeCall::Steer => "steer",
             BridgeCall::CancelCompaction => "cancel-compaction",
             BridgeCall::ClearQueue => "clear-queue",
+            BridgeCall::Command => "command",
+            BridgeCall::StopCommand => "stop-command",
             BridgeCall::Shell { .. } => "shell",
             BridgeCall::StopShell => "stop-shell",
             BridgeCall::Work { .. } => "work",
@@ -10377,4 +10380,138 @@ fn stopping_a_shell_command_before_it_is_sent_never_runs_it() {
             state: crate::shell::State::Failed(_)
         }]
     ));
+}
+
+#[test]
+fn a_plugin_command_waits_for_its_session_and_is_answered_like_a_submission() {
+    let mut sdk = session();
+    sdk.admission = None;
+    let mut peer = mock_provider_bridge(&mut sdk);
+    sdk.pending.clear();
+    sdk.bridge_frame(&json!({"method": "commands/changed", "params": {"commands": [
+        {"name": "a", "description": "Does it", "hint": "on|off"}, {"name": "b", "description": "B"}]}}))
+        .unwrap();
+    let rows = [("a", "Does it · on|off"), ("b", "B")].map(|(a, b)| (a.to_owned(), b.to_owned()));
+    assert_eq!(
+        sdk.pending.pop_front(),
+        Some(Update::PluginCommands(rows.into()))
+    );
+    assert_eq!(BridgeCall::Command.timeout(), None);
+    let done = |error| Update::CommandDone {
+        text: "x".into(),
+        error,
+    };
+    for (reply, expected) in [
+        (
+            json!({"result": {"kind": "success", "text": "x"}}),
+            vec![Update::Accepted, done(false)],
+        ),
+        (
+            json!({"result": {"kind": "error", "text": "x"}}),
+            vec![Update::Accepted, done(true)],
+        ),
+        (
+            json!({"error": {"message": "gone"}}),
+            vec![Update::Rejected("gone".into())],
+        ),
+    ] {
+        let line = "/a on".to_owned();
+        sdk.control(Operation::RunCommand { line }).unwrap();
+        let (&touch, _) = sdk.controls.iter().next().unwrap();
+        sdk.translate(&json!({"id": touch, "result": {}})).unwrap();
+        let request = next_bridge_request(&mut peer);
+        assert_eq!(request["method"], "session/command/run");
+        assert_eq!(
+            request["params"],
+            json!({"sessionId": "s", "line": "/a on"})
+        );
+        let mut reply = reply;
+        reply["id"] = request["id"].clone();
+        sdk.bridge_frame(&reply).unwrap();
+        assert_eq!(sdk.pending.drain(..).collect::<Vec<_>>(), expected);
+    }
+
+    // Stopped before the writer began it, it is withdrawn; later it is signalled.
+    for sent in [false, true] {
+        let (state, send) = crate::send::SendState::queued();
+        let mut pending = PendingCall::from(BridgeCall::Command);
+        pending.send = Some(send);
+        sdk.bridge_calls.insert(9_999, pending);
+        if sent {
+            assert!(state.claim(None));
+        }
+        sdk.control(Operation::StopCommand).unwrap();
+        assert_eq!(sdk.bridge_calls.remove(&9_999).is_some(), sent);
+        if sent {
+            assert_eq!(
+                next_bridge_request(&mut peer)["method"],
+                "session/command/stop"
+            );
+        } else {
+            assert_eq!(sdk.pending.pop_front(), Some(Update::CommandWithdrawn));
+        }
+    }
+
+    // Stopped while it waits for its session, it never runs.
+    let line = "/a".to_owned();
+    sdk.control(Operation::RunCommand { line }).unwrap();
+    sdk.control(Operation::StopCommand).unwrap();
+    assert!(sdk.controls.is_empty());
+    assert_eq!(sdk.pending.pop_front(), Some(Update::CommandWithdrawn));
+}
+
+#[test]
+fn the_first_commands_are_known_before_the_bridge_counts_as_connected() {
+    let mut sdk = session();
+    let _peer = mock_provider_bridge(&mut sdk);
+    sdk.pending.clear();
+    sdk.bridge_frame(&json!({"method": "bridge/ready", "params": {
+        "version": crate::bridge::PROTOCOL_VERSION, "commands": [{"name": "a", "description": "A"}]}}))
+        .unwrap();
+    assert_eq!(
+        sdk.pending.pop_front(),
+        Some(Update::PluginCommands(vec![("a".into(), "A".into())]))
+    );
+    assert_eq!(sdk.pending.pop_front(), Some(Update::Bridge(true)));
+}
+
+#[test]
+fn a_prepared_bridge_that_never_connects_does_not_hold_the_launch() {
+    let mut sdk = session();
+    sdk.admission = None;
+    sdk.pending.clear();
+    sdk.bridge = Some(Bridge::prepare(crate::wake::Waker::detached()).unwrap());
+    sdk.bridge_due = Some(Instant::now() + Duration::from_secs(60));
+    sdk.initialize = Some(pending(3));
+    sdk.translate(&json!({"id": 3, "result": {}})).unwrap();
+    assert_eq!(sdk.pending.pop_front(), Some(Update::Ready));
+    let due = sdk.bridge_due.unwrap();
+    assert!(due <= Instant::now() + BRIDGE_GRACE);
+    assert_eq!(sdk.deadline(), Some(due));
+    sdk.bridge_due = Some(Instant::now());
+    assert_eq!(wait_for_update(&mut sdk), Update::NoBridge);
+    assert_eq!((sdk.bridge_due, sdk.deadline()), (None, None));
+    // A late one still counts, and one in time ends the wait.
+    sdk.bridge_due = Some(Instant::now() + BRIDGE_GRACE);
+    let _peer = mock_provider_bridge(&mut sdk);
+    assert_eq!(sdk.bridge_due, None);
+}
+
+#[test]
+fn a_stop_without_an_answer_leaves_the_command_running() {
+    for failure in [
+        CallFailure::TimedOut { sent: true },
+        CallFailure::Disconnected {
+            error: "gone",
+            sent: true,
+        },
+    ] {
+        let mut sdk = session();
+        sdk.pending.clear();
+        sdk.fail_call(BridgeCall::StopCommand, failure);
+        let Some(Update::CommandNotStopped(message)) = sdk.pending.pop_front() else {
+            panic!("the stop did not fail");
+        };
+        assert!(message.starts_with("Could not confirm that the command stopped"));
+    }
 }

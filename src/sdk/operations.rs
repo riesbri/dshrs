@@ -8,6 +8,7 @@ use crate::{
     attachments::Image,
     bridge::{Bridge, Lost},
     custom_wire, phase,
+    send::SendHandle,
     transport::{
         Control as Operation, Inbound, ModelChange, Outcome, QueueClear, RecallFailure, Reply,
         Transport, Update,
@@ -41,6 +42,7 @@ impl Transport for SdkSession {
             self.resume.as_ref().map(|resume| resume.request.deadline),
             self.resume_lookup.as_ref().map(|lookup| lookup.deadline),
             self.cwd_change.as_ref().map(|request| request.deadline),
+            self.bridge_due,
         ]
         .into_iter()
         .flatten()
@@ -437,6 +439,52 @@ impl Transport for SdkSession {
                     BridgeCall::StopShell,
                 )
             }
+            Operation::RunCommand { line } => {
+                let refused = if self.session_unready() {
+                    Some("No session is ready to run a command")
+                } else if self.cwd_change.is_some() {
+                    Some("Wait for /cd to finish")
+                } else if self.admission.is_some() {
+                    Some("An earlier submission is still unconfirmed")
+                } else if !self.bridge.as_ref().is_some_and(Bridge::connected) {
+                    Some("The Harness bridge is not connected")
+                } else {
+                    None
+                };
+                if let Some(reason) = refused {
+                    self.emit(Update::Rejected(reason.into()));
+                } else {
+                    self.touch(Control::CommandAfterTouch { line }, TOUCH_TIMEOUT);
+                }
+                return Ok(());
+            }
+            Operation::StopCommand => {
+                // One that still waits for its session is simply not sent.
+                let unsent = self.controls.iter().find_map(|(&id, pending)| {
+                    matches!(pending.call, Control::CommandAfterTouch { .. }).then_some(id)
+                });
+                if let Some(id) = unsent {
+                    self.controls.remove(&id);
+                    self.emit(Update::CommandWithdrawn);
+                    return Ok(());
+                }
+                // Nor is one the writer has not begun.
+                let withdrawn = self.bridge_calls.iter().find_map(|(&id, pending)| {
+                    (matches!(pending.call, BridgeCall::Command)
+                        && pending.send.as_ref().is_some_and(SendHandle::cancel))
+                    .then_some(id)
+                });
+                if let Some(id) = withdrawn {
+                    self.bridge_calls.remove(&id);
+                    self.emit(Update::CommandWithdrawn);
+                    return Ok(());
+                }
+                (
+                    "session/command/stop",
+                    json!({"sessionId": self.session}),
+                    BridgeCall::StopCommand,
+                )
+            }
             Operation::RecallQueue { steers } => {
                 let refused = if self.bridge_calls.values().any(|pending| {
                     matches!(
@@ -583,6 +631,7 @@ impl Transport for SdkSession {
                     | Update::SignInControlFailed { .. }
                     | Update::Providers { .. }
                     | Update::Bridge(_)
+                    | Update::NoBridge
             )
         });
         if unconfirmed && !self.model_fence {
@@ -608,6 +657,9 @@ impl Transport for SdkSession {
         // A stalled call fails visibly instead of pending until the bridge
         // reconnects; `deadline` makes the loop wake for it.
         self.expire_bridge_calls(now);
+        if self.bridge_due.take_if(|due| now >= *due).is_some() {
+            self.emit(Update::NoBridge);
+        }
         if self
             .history
             .as_ref()

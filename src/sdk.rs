@@ -45,7 +45,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// A single session over an owned SDK subprocess.
@@ -102,6 +102,8 @@ pub struct SdkSession {
     /// `schedule_create` calls without a result yet.
     scheduling: std::collections::HashSet<String>,
     bridge: Option<Bridge>,
+    /// When to stop waiting for the prepared bridge's first frame.
+    bridge_due: Option<Instant>,
     /// The embedded native-frontend optimization overlay for the SDK profile.
     _optimization: Option<Optimization>,
     /// Outstanding bridge requests by id.
@@ -152,6 +154,9 @@ pub struct SdkSession {
 
 /// The handshake can wait for the plugin tree and initial MCP discovery.
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long after Harness is ready the bridge plugin may still connect before
+/// the launch goes on without it. A later connection still counts.
+const BRIDGE_GRACE: Duration = Duration::from_secs(10);
 const MAX_HELD_EVENTS: usize = 512;
 
 /// Where the Harness launched by this process writes its diagnostics.
@@ -276,7 +281,11 @@ impl SdkSession {
             running: false,
             last_seq: None,
             closed: false,
-            pending: VecDeque::new(),
+            pending: bridge
+                .is_none()
+                .then_some(Update::NoBridge)
+                .into_iter()
+                .collect(),
             bridge_streak: 0,
             provisional: Provisional::default(),
             call_times: crate::conversation::CallTimes::default(),
@@ -295,6 +304,9 @@ impl SdkSession {
             shells: Default::default(),
             subagent_models: Default::default(),
             scheduling: Default::default(),
+            bridge_due: bridge
+                .is_some()
+                .then(|| Instant::now() + INITIALIZE_TIMEOUT + BRIDGE_GRACE),
             bridge,
             _optimization: optimization,
             bridge_calls: HashMap::new(),

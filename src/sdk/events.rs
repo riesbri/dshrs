@@ -1,7 +1,7 @@
 //! Translates SDK notifications and session events into updates.
 
 use super::{
-    BridgeCall, Control, MAX_HELD_EVENTS, RESUME_TIMEOUT, STEER_REJECTED_REASON,
+    BRIDGE_GRACE, BridgeCall, Control, MAX_HELD_EVENTS, RESUME_TIMEOUT, STEER_REJECTED_REASON,
     STEER_UNCONFIRMED_REASON, SdkSession, TicketKind, command_done, content_text, schedules,
     todo_snapshot,
 };
@@ -11,7 +11,7 @@ use crate::{
     transport::{Queued, Stream, SubagentOutcome, Transport, Update},
 };
 use serde_json::{Value, json};
-use std::{io, path::Path};
+use std::{io, path::Path, time::Instant};
 
 impl SdkSession {
     pub(super) fn translate(&mut self, frame: &Value) -> io::Result<()> {
@@ -131,6 +131,9 @@ impl SdkSession {
                     )));
                 }
                 None => {
+                    if let Some(due) = &mut self.bridge_due {
+                        *due = Instant::now() + BRIDGE_GRACE;
+                    }
                     if let Some(session) = self.resume_on_ready.take() {
                         self.needs_session = true;
                         self.request_resume(&session)?;
@@ -380,6 +383,14 @@ impl SdkSession {
                 ),
                 (Control::ShellAfterTouch { run, .. }, Some(error)) => {
                     self.shell_failed(run, &error)
+                }
+                (Control::CommandAfterTouch { line }, None) => self.bridge_call(
+                    "session/command/run",
+                    json!({"sessionId": self.session, "line": line}),
+                    BridgeCall::Command,
+                ),
+                (Control::CommandAfterTouch { .. }, Some(error)) => {
+                    self.emit(Update::Rejected(error))
                 }
                 (Control::AttachAfterTouch { path }, None) => self.bridge_call(
                     "files/attach",

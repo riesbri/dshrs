@@ -2,7 +2,7 @@
 
 use super::{
     BridgeCall, PendingCall, SdkSession, auth_id, command_done,
-    controls::{FileQuery, skill_rows},
+    controls::{FileQuery, command_rows, skill_rows},
     model_catalog, permission_list, session_catalog, session_info, session_titles, valid_route,
 };
 use crate::{
@@ -20,6 +20,7 @@ use std::{io, time::Instant};
 impl SdkSession {
     pub(super) fn bridge_frame(&mut self, frame: &Value) -> io::Result<()> {
         if frame["method"] == "bridge/ready" {
+            self.bridge_due = None;
             // The plugin is embedded, so a mismatch means a managed-binary /
             // scratch-plugin boundary was crossed. Refuse the optional bridge
             // rather than interpret a protocol this binary does not own.
@@ -43,6 +44,10 @@ impl SdkSession {
                     "Earlier messages are unavailable: the Harness bridge was rejected.",
                 );
                 return Ok(());
+            }
+            // Before the bridge counts as connected: Enter must already know them.
+            if frame["params"]["commands"].is_array() {
+                self.emit(Update::PluginCommands(command_rows(&frame["params"])));
             }
             self.emit(Update::Bridge(true));
             self.sync_work_watch();
@@ -114,6 +119,10 @@ impl SdkSession {
                     state: shell::State::Running(shell::plain(text)),
                 });
             }
+            return Ok(());
+        }
+        if frame["method"] == "commands/changed" {
+            self.emit(Update::PluginCommands(command_rows(&frame["params"])));
             return Ok(());
         }
         if frame["method"] == "subagent/model" {
@@ -410,11 +419,26 @@ impl SdkSession {
                     result["output"].as_str().unwrap_or_default(),
                 ),
             }),
-            (BridgeCall::StopShell, error) => {
+            (BridgeCall::Command, Some(error)) => self.emit(Update::Rejected(error.to_owned())),
+            (BridgeCall::Command, None) => match (result["kind"].as_str(), text(&result["text"])) {
+                (Some(kind @ ("success" | "error")), Some(text)) => {
+                    self.emit(Update::Accepted);
+                    self.emit(Update::CommandDone {
+                        text,
+                        error: kind == "error",
+                    });
+                }
+                _ => self.emit(Update::SubmissionUncertain(
+                    "Harness sent an unreadable command result".into(),
+                )),
+            },
+            (call @ (BridgeCall::StopShell | BridgeCall::StopCommand), error) => {
                 if let Some(error) = error {
-                    self.emit(Update::Failed(format!(
-                        "Could not stop the command: {error}"
-                    )));
+                    let message = format!("Could not stop the command: {error}");
+                    self.emit(match call {
+                        BridgeCall::StopCommand => Update::CommandNotStopped(message),
+                        _ => Update::Failed(message),
+                    });
                 }
             }
             (BridgeCall::RecallQueue, error) => {
