@@ -1426,7 +1426,11 @@ def grammar_dispatch(gate):
         native("/计划", "Plan mode on. Use /plan off to leave.")
         native("/PlAn off", "Plan mode off.")
 
+        # Nobody knows this name: the first Enter asks, the second sends it as typed.
         tui.line(custom)
+        tui.shows("No command or skill /Unlisted-Skill · Enter again sends it")
+        tui.shows(f"│ › {custom}")
+        tui.send("\r")
         tui.shows("● SDK snapshot OK")
         tui.ready()
 

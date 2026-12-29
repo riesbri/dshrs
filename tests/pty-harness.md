@@ -44,7 +44,7 @@ Every case also checks that the terminal is restored and that Harness is gone.
 | `history-navigation` | `/older` and `/sessions <text>` find a saved message, with the [example patch](../examples/session-search.patch.yml) |
 | `empty-review` | `/older` and `/turns` work before the first prompt and create no session |
 | `invalid-local-suffixes` | Commands with invalid arguments show their usage and change nothing |
-| `grammar-dispatch` | Case, localized aliases and pasted commands. A hidden multiline paste never runs as a command |
+| `grammar-dispatch` | Case, localized aliases and pasted commands. A hidden multiline paste never runs as a command. An unknown command is sent only at the second Enter |
 | `model-selection` | `/model` and `/reasoning` choices reach Harness; invalid ones change nothing |
 | `native-command-contracts` | Each Harness command matches its recorded outcome |
 | `plan-toggle` | Alt+G and its fallback toggle plan mode and keep the draft |
