@@ -34,3 +34,4 @@ Decisions that are durable, not obvious and expensive to reverse. Numbers are no
 - 0035 [The view is about the subagent on screen](0035-the-view-is-about-the-subagent-on-screen.md)
 - 0036 [Plugin commands run without asking the model](0036-plugin-commands.md)
 - 0037 [An unknown command is asked about once](0037-unknown-commands.md)
+- 0038 [Changing a shared key names everyone who reads it](0038-shared-keys-in-providers.md)

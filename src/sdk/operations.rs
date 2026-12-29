@@ -242,9 +242,13 @@ impl Transport for SdkSession {
                 return Ok(());
             }
             Operation::Models => ("models/list", json!({}), BridgeCall::Models),
-            Operation::SetKey { provider, key } => (
+            Operation::SetKey {
+                provider,
+                key,
+                shared_with,
+            } => (
                 "providers/set-key",
-                json!({"provider": provider, "key": key.expose()}),
+                json!({"provider": provider, "key": key.expose(), "sharedWith": shared_with}),
                 BridgeCall::Action,
             ),
             Operation::FenceModel { armed } => {
@@ -262,9 +266,12 @@ impl Transport for SdkSession {
                 let (method, params) = call.request();
                 (method, params, BridgeCall::Settings { request_id, call })
             }
-            Operation::ClearKey { provider } => (
+            Operation::ClearKey {
+                provider,
+                shared_with,
+            } => (
                 "providers/clear-key",
-                json!({"provider": provider}),
+                json!({"provider": provider, "sharedWith": shared_with}),
                 BridgeCall::Action,
             ),
             Operation::Activate { provider } => (

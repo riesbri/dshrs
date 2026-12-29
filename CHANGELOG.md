@@ -41,6 +41,12 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Enter right after Ctrl+V waits for the clipboard instead of sending without the paste. A paste right after a copy never brings back older text or lands in another session, and quitting ends a clipboard tool that hangs.
 - Subagent approvals show the full command or edit, and approvals without call details warn, preselect **No**, and reject on Enter.
 - A workflow with more agents than the subagent limit no longer fails as soon as it starts. It runs as many as the limit allows and the rest wait.
+- `/providers` names every provider that reads a key before it sets or clears one, so a new key no longer reaches another endpoint unnoticed.
+- `/providers` no longer reports success when a key is still set in the environment or a provider is inherited, says when a key was not stored, and activating a provider never erases settings another window wrote.
+- Clearing a field of an inherited custom model leaves it empty instead of taking another model's value.
+- A prompt sent while a turn is stopping becomes the next turn instead of a steer that stays pending.
+- Sign-in errors no longer quote the provider's reply, which could contain tokens.
+- One slow provider no longer makes the whole `/model` list time out, and a history page too large to send no longer ends Harness.
 
 ## [0.1.0] - 2026-12-23
 

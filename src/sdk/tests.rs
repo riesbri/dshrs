@@ -8135,6 +8135,7 @@ fn mixed_bridge_calls(sdk: &mut SdkSession) {
         Operation::SetKey {
             provider: "acme".into(),
             key: Secret::new("secret".into()),
+            shared_with: vec![],
         },
         Operation::Turns {
             request_id: 4,
@@ -8284,6 +8285,7 @@ fn bridge_write_failure_retires_the_bridge_once() {
     sdk.control(Operation::SetKey {
         provider: "acme".into(),
         key: Secret::new("secret".into()),
+        shared_with: vec![],
     })
     .unwrap();
     let updates = poll_until(&mut sdk, "write failure", |updates| {
@@ -8438,6 +8440,7 @@ fn retirement_separates_unsent_from_possibly_sent_calls() {
     sdk.control(Operation::SetKey {
         provider: "acme".into(),
         key: Secret::new("secret".into()),
+        shared_with: vec![],
     })
     .unwrap();
     assert!(sdk.pending.is_empty(), "{:?}", sdk.pending);
@@ -8484,6 +8487,7 @@ fn partial_frame_is_uncertain_and_calls_behind_it_are_unsent() {
     sdk.control(Operation::SetKey {
         provider: "acme".into(),
         key: Secret::new("k".repeat(64 * 1024)),
+        shared_with: vec![],
     })
     .unwrap();
     sdk.interrupt().unwrap();
@@ -8559,6 +8563,7 @@ fn session_change_withdraws_queued_session_calls() {
     sdk.control(Operation::SetKey {
         provider: "acme".into(),
         key: Secret::new("secret".into()),
+        shared_with: vec![],
     })
     .unwrap();
     assert!(sdk.pending.is_empty(), "{:?}", sdk.pending);
@@ -8647,6 +8652,7 @@ fn sdk_close_withdraws_queued_session_calls_before_reporting() {
     sdk.control(Operation::SetKey {
         provider: "acme".into(),
         key: Secret::new("secret".into()),
+        shared_with: vec![],
     })
     .unwrap();
     assert!(sdk.pending.is_empty(), "{:?}", sdk.pending);
@@ -10514,4 +10520,13 @@ fn a_stop_without_an_answer_leaves_the_command_running() {
         };
         assert!(message.starts_with("Could not confirm that the command stopped"));
     }
+}
+
+#[test]
+fn the_model_listing_outlasts_the_time_the_bridge_gives_a_provider() {
+    let bridge = include_str!("../bridge/dshrs-bridge.mjs");
+    let (_, after) = bridge.split_once("model listing timed out')), ").unwrap();
+    let limit: u64 = after.split(')').next().unwrap().parse().unwrap();
+    let ours = BridgeCall::Models.timeout().unwrap();
+    assert!(ours > Duration::from_millis(limit) + Duration::from_secs(1));
 }

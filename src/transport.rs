@@ -595,6 +595,8 @@ pub struct ProviderRow {
     pub takes_key: bool,
     pub key_ref: Option<String>,
     pub key_configured: Option<bool>,
+    /// Other providers that read the same key, or the one this would be given.
+    pub key_shared_with: Vec<String>,
     pub env_auth: Vec<String>,
     pub sign_in: Option<SignIn>,
     pub base_url: Option<String>,
@@ -860,9 +862,11 @@ pub enum Control {
     SetKey {
         provider: String,
         key: Secret,
+        shared_with: Vec<String>,
     },
     ClearKey {
         provider: String,
+        shared_with: Vec<String>,
     },
     Activate {
         provider: String,

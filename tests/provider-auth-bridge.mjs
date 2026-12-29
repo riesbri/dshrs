@@ -171,3 +171,53 @@ test('closing the bridge withdraws a pending authorization and its prompt', { ti
   bridge.close()
   assert.equal(await stopped.promise, undefined)
 })
+
+test('a failed sign-in shows neither the issuer reply nor what the user typed', { timeout: 5000 }, async t => {
+  const reply = '{"access_token":"tok-secret"}'
+  // The shapes pinned pi-ai uses, and what may stay of each.
+  const failures = [
+    [`Kimi Code token exchange response missing fields: ${reply}`, 'Kimi Code token exchange response missing fields'],
+    [`Token exchange returned invalid JSON. url=https://example.invalid; body=${reply}\n; details=x`, 'url=https://example.invalid;'],
+    [`Token exchange request failed. url=https://example.invalid; details=Error: tok-secret`, 'Token exchange request failed'],
+    [`Invalid Meta device authorization response: ${reply}`, 'Invalid Meta device authorization response'],
+    [`OpenAI Codex token poll failed (400): ${reply}`, 'token poll failed (400)'],
+    [`OpenAI Codex device code request failed with status 400: ${reply}`, 'with status 400'],
+    ['Kimi Code device authorization failed with status 400: tok-secret', 'with status 400'],
+    ['Kimi Code device token request failed with status 500: tok-secret', 'with status 500'],
+    [`OpenAI OAuth token request failed (400): ${reply}`, 'request failed (400)'],
+    ['OpenRouter OAuth key exchange failed (HTTP 400): tok-secret', '(HTTP 400)'],
+    ['Meta session expired (status 401). Run `/login meta` to sign in again.: tok-secret', '(status 401)'],
+    ['Meta API key mint failed with status 401: tok-secret', 'with status 401'],
+    ['400 Bad Request: tok-secret', '400 Bad Request'],
+    ['Could not load Radius OAuth config from https://example.invalid: 500 tok-secret', 'https://example.invalid'],
+    ['Google token exchange: 400 invalid_grant tok-secret', 'invalid_grant'],
+    [`Unexpected token 't', "tok-secret" is not valid JSON`, 'not valid JSON', true],
+  ]
+  const bridge = await openBridge(t, async ({ method, interaction }) => {
+    if (method === 'typed') throw new Error(`code ${await interaction.prompt({ kind: 'text', message: 'code' })} was refused`)
+    throw new Error(failures[Number(method)][0])
+  })
+  let attempt = 0
+  for (const [index, [, kept, whole]] of failures.entries()) {
+    const { error } = await bridge.response(signIn(bridge, ++attempt, String(index)))
+    assert.equal(error.message.includes('tok-secret'), false, error.message)
+    assert.ok(error.message.includes(kept), error.message)
+    if (!whole) assert.match(error.message, /\[details not shown\]$/)
+  }
+  const typed = signIn(bridge, ++attempt, 'typed')
+  const { params } = await bridge.notice('auth/prompt')
+  await bridge.response(bridge.request('providers/answer', { attempt, prompt: params.prompt, value: 'typed-secret' }))
+  assert.equal((await bridge.response(typed)).error.message, 'code [redacted] was refused')
+})
+
+test('a failure without a reply is shown whole', { timeout: 5000 }, async t => {
+  const message = 'Port 1455 is in use, probably by an unfinished login. Cancel that login and try again.'
+  const bridge = await openBridge(t, async () => { throw new Error(message) })
+  assert.equal((await bridge.response(signIn(bridge, 1, 'x'))).error.message, message)
+})
+
+test('a result that cannot be serialized answers with an error instead of ending Harness', { timeout: 5000 }, async t => {
+  const bridge = await openBridge(t, async () => ({ status: 1n }))
+  const { error } = await bridge.response(signIn(bridge, 1, 'x'))
+  assert.match(error.message, /BigInt/)
+})

@@ -29,7 +29,7 @@ export DSHRS_PINNED_RUNTIME="$PWD/target/pinned"
 
 | Command | Covers |
 | --- | --- |
-| `node --test tests/*-harness.mjs` | The bridge against real Harness services: settings, subagent models, limits, conversations and messages, schedules, custom providers, compaction, queue, shell mode, plugin commands, context, saved-route restore and model data |
+| `node --test tests/*-harness.mjs` | The bridge against real Harness services: settings, subagent models, limits, conversations and messages, schedules, custom providers, provider keys, compaction, queue, shell mode, plugin commands, context, saved-route restore and model data |
 | `node --test tests/share-providers.mjs` | Sharing custom providers with the desktop app's profile |
 | `python3 tests/pty-settings-pinned.py target/debug/dshrs` | `/settings` end to end |
 | `python3 tests/pty-subagent-view.py target/debug/dshrs` | Opening, messaging and stopping subagents in the chat, and `/work`, end to end |

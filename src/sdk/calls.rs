@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 const PROVIDER_READ_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// Longer than the bridge gives each provider, so its answer, which names a
+/// slow one, arrives first.
+const MODELS_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Longer than the bridge's own deadline on one title batch, so its per-row
 /// answer normally arrives first.
 const TITLE_READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -244,10 +248,10 @@ impl BridgeCall {
             // It takes as long as the user lets it; Esc stops it.
             Self::Shell { .. } | Self::Command => None,
             Self::Providers { .. }
-            | Self::Models
             | Self::SessionInfo { .. }
             | Self::RouteRead { .. }
             | Self::Permissions { .. } => Some(PROVIDER_READ_TIMEOUT),
+            Self::Models => Some(MODELS_READ_TIMEOUT),
             Self::SessionTitles { .. } => Some(TITLE_READ_TIMEOUT),
             Self::ResumeRoute { .. } => Some(ROUTE_LOOKUP_TIMEOUT),
             Self::RestoreModel { .. } => Some(MODEL_SELECT_TIMEOUT),

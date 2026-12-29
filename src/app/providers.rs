@@ -405,14 +405,19 @@ impl App {
                 .clone()
                 .or_else(|| derived_reference(provider))
                 .unwrap_or_default();
+            // Choosing it is the consent the bridge asks for, so it names everyone.
+            let whose = match row.key_shared_with.as_slice() {
+                [] => String::new(),
+                others => format!(" for {provider}, {}", others.join(", ")),
+            };
             items.push(item(
-                "Set API key".into(),
+                format!("Set API key{whose}"),
                 format!("stored by Harness as {reference}"),
                 "setkey".into(),
             ));
             if row.key_configured == Some(true) {
                 items.push(item(
-                    "Clear API key".into(),
+                    format!("Clear API key{whose}"),
                     format!("unset {reference}"),
                     "clearkey".into(),
                 ));

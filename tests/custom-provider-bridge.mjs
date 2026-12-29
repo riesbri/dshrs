@@ -232,7 +232,7 @@ test('an inherited route is edited by path and never removed into the profile', 
 })
 
 test('model edits become index ops on the composed list; unknown entries are refused', async t => {
-  const { services, state } = harness({ user: { providers: { gw: route({ models: [{ id: 'a', compat: { x: 1 } }, { id: 'b' }, { id: 'c' }] }) } } })
+  const { services, state } = harness({ user: { providers: { gw: route({ models: [{ id: 'a', compat: { x: 1 } }, { id: 'b' }, { id: 'c', name: 'Cee', compat: { y: 2 } }] }) } } })
   const call = await openBridge(t, services)
   const saved = await call('providers/custom/save', {
     mode: 'edit', provider: 'gw', revision: 1, fields: {},
@@ -240,12 +240,12 @@ test('model edits become index ops on the composed list; unknown entries are ref
   })
   assert.equal(saved.outcome, 'saved')
   assert.deepEqual(state.writes.at(-1), [
-    { op: 'set', path: ['providers', 'gw', 'models', '2', 'id'], value: 'c2' },
-    { op: 'unset', path: ['providers', 'gw', 'models', '2', 'name'] },
+    // Whole, with what the editor does not show: an unset could bring back another model's value.
+    { op: 'set', path: ['providers', 'gw', 'models', '2'], value: { id: 'c2', compat: { y: 2 } } },
     { op: 'set', path: ['providers', 'gw', 'models', '3'], value: { id: 'd', input: ['text'] } },
     { op: 'unset', path: ['providers', 'gw', 'models', '1'] },
   ])
-  assert.deepEqual(state.user.providers.gw.models, [{ id: 'a', compat: { x: 1 } }, { id: 'c2' }, { id: 'd', input: ['text'] }])
+  assert.deepEqual(state.user.providers.gw.models, [{ id: 'a', compat: { x: 1 } }, { id: 'c2', compat: { y: 2 } }, { id: 'd', input: ['text'] }])
   assert.deepEqual(saved.removedRoutes, ['gw/b', 'gw/c'])
   await assert.rejects(call('providers/custom/save', {
     mode: 'edit', provider: 'gw', revision: saved.revision, fields: {}, models: [{ from: 'zzz', id: 'zzz' }],
@@ -333,4 +333,11 @@ test('a typed key for a reference newly attached to a route asks if that referen
   assert.equal(ask.confirm.interim, true)
   assert.equal(state.writes.length, 0)
   assert.equal((await call('providers/custom/save', { ...params, confirmed: ask.confirm })).outcome, 'saved')
+})
+
+test('a key whose clearing cannot be checked is not reported as cleared', async t => {
+  const { services, store } = harness({ user: { providers: { gw: route() } }, refs: { GW_API_KEY: 'old' }, describeFails: true })
+  const call = await openBridge(t, services)
+  await assert.rejects(call('providers/clear-key', { provider: 'gw', expectRef: 'GW_API_KEY' }), /could not check whether GW_API_KEY was cleared/)
+  assert.equal(store.has('GW_API_KEY'), false)
 })

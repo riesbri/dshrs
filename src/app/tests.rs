@@ -1339,6 +1339,22 @@ fn inserted(key: u64, id: &str, text: &str, before: Option<u64>) -> Update {
 }
 
 #[test]
+fn a_turn_that_is_stopping_takes_a_new_prompt_instead_of_a_steer() {
+    let mut app = steer_app();
+    assert_eq!(press(&mut app, KeyCode::Esc), Some(Effect::Interrupt));
+    app.draft.set("rather do this");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Effect::Submit("rather do this".into()))
+    );
+    assert!(app.steers.is_empty());
+    let mut app = steer_app();
+    press(&mut app, KeyCode::Esc);
+    app.apply(Update::InterruptFailed("no".into()));
+    submit_steer(&mut app, "still running");
+}
+
+#[test]
 fn pending_steer_reconciles_receipt_insertion_claim_and_confirmation() {
     let mut app = steer_app();
     let count = app.transcript.arrivals().messages;
@@ -6432,6 +6448,7 @@ fn codex_row(state: &str) -> crate::transport::ProviderRow {
         takes_key: true,
         key_ref: None,
         key_configured: None,
+        key_shared_with: vec![],
         env_auth: vec![],
         sign_in: Some(crate::transport::SignIn {
             key: "llm-pi-ai/openai-codex".into(),
@@ -7415,6 +7432,51 @@ fn provider_auth_recovers_from_rpc_errors_and_disconnects() {
 }
 
 #[test]
+fn a_shared_key_names_everyone_it_changes_for() {
+    let mut app = app();
+    press(&mut app, KeyCode::Char('/'));
+    type_text(&mut app, "providers");
+    press(&mut app, KeyCode::Enter);
+    let mut row = codex_row("active");
+    row.provider = "openai".into();
+    row.sign_in = None;
+    row.key_ref = Some("OPENAI_API_KEY".into());
+    row.key_configured = Some(true);
+    row.key_shared_with = vec!["gw".into()];
+    complete_provider_read(&mut app, Ok(vec![row]));
+    let labels: Vec<_> = app
+        .provider_actions("openai")
+        .into_iter()
+        .map(|item| item.label)
+        .collect();
+    assert!(labels.contains(&"Set API key for openai, gw".into()));
+    assert!(labels.contains(&"Clear API key for openai, gw".into()));
+
+    let providers = |app: &mut App, value: &str| {
+        app.picked(PickerKind::ProviderActions("openai".into()), value.into())
+    };
+    assert_eq!(
+        providers(&mut app, "clearkey"),
+        Some(Effect::Control(Control::ClearKey {
+            provider: "openai".into(),
+            shared_with: vec!["gw".into()],
+        }))
+    );
+    assert_eq!(providers(&mut app, "setkey"), None);
+    let shown = screen_rows(&mut app, 100, 24).join("\n");
+    assert!(shown.contains("gw will use this key too"), "{shown}");
+    app.paste("sk-123");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Effect::Control(Control::SetKey {
+            provider: "openai".into(),
+            key: Secret::new("sk-123".into()),
+            shared_with: vec!["gw".into()],
+        }))
+    );
+}
+
+#[test]
 fn api_keys_are_typed_masked_and_sent_to_harness() {
     let mut app = app();
     press(&mut app, KeyCode::Char('/'));
@@ -7436,7 +7498,8 @@ fn api_keys_are_typed_masked_and_sent_to_harness() {
         press(&mut app, KeyCode::Enter),
         Some(Effect::Control(Control::SetKey {
             provider: "openai".into(),
-            key: Secret::new("sk-123".into())
+            key: Secret::new("sk-123".into()),
+            shared_with: vec![],
         }))
     );
     app.apply(Update::ActionDone(
