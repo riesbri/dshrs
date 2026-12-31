@@ -26,6 +26,36 @@ const APPROVAL_HINT: &str = "↑↓ select · enter confirm · esc cancel";
 /// The tool's row, a spacer, both choices and the hint.
 const APPROVAL_CHROME: usize = 5;
 
+/// Whether a decision panel has waited long enough after being drawn to take
+/// an answer. A fresh panel starts unarmed, so input already in flight cannot
+/// decide it.
+#[derive(Default)]
+pub(crate) struct DecisionGate {
+    ready: bool,
+}
+
+impl DecisionGate {
+    fn ready(&self) -> bool {
+        self.ready
+    }
+
+    fn waiting(&self) -> bool {
+        !self.ready
+    }
+
+    fn idle(&mut self) -> bool {
+        if self.ready {
+            return false;
+        }
+        self.ready = true;
+        true
+    }
+
+    fn rearm(&mut self) {
+        self.ready = false;
+    }
+}
+
 fn approval_head(approval: &Approval) -> Line<'static> {
     let t = theme::get();
     let mut head = vec![
@@ -47,7 +77,7 @@ fn approval_head(approval: &Approval) -> Line<'static> {
 /// Enter already queued behind the request cannot approve it.
 pub struct ApprovalInput {
     choice: ApprovalChoice,
-    ready: bool,
+    gate: DecisionGate,
 }
 
 impl ApprovalInput {
@@ -60,7 +90,7 @@ impl ApprovalInput {
             } else {
                 ApprovalChoice::No
             },
-            ready: false,
+            gate: DecisionGate::default(),
         }
     }
 
@@ -78,16 +108,16 @@ impl ApprovalInput {
         })
     }
 
+    fn ready(&self) -> bool {
+        self.gate.ready()
+    }
+
     fn idle(&mut self) -> bool {
-        if self.ready {
-            return false;
-        }
-        self.ready = true;
-        true
+        self.gate.idle()
     }
 
     fn waiting_for_idle(&self) -> bool {
-        !self.ready
+        self.gate.waiting()
     }
 
     fn key(&mut self, key: KeyEvent) -> Option<Outcome> {
@@ -98,15 +128,15 @@ impl ApprovalInput {
             (KeyCode::Esc, KeyModifiers::NONE) | (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                 Some(Outcome::Cancel)
             }
-            (KeyCode::Up, KeyModifiers::NONE) if self.ready => {
+            (KeyCode::Up, KeyModifiers::NONE) if self.ready() => {
                 self.choice = ApprovalChoice::Yes;
                 None
             }
-            (KeyCode::Down, KeyModifiers::NONE) if self.ready => {
+            (KeyCode::Down, KeyModifiers::NONE) if self.ready() => {
                 self.choice = ApprovalChoice::No;
                 None
             }
-            (KeyCode::Enter, KeyModifiers::NONE) if self.ready => Some(match self.choice {
+            (KeyCode::Enter, KeyModifiers::NONE) if self.ready() => Some(match self.choice {
                 ApprovalChoice::Yes => Outcome::AllowOnce,
                 ApprovalChoice::No => Outcome::Reject,
             }),
@@ -245,6 +275,7 @@ pub enum Interaction {
         picked: Vec<bool>,
         custom: Composer,
         typing: bool,
+        gate: DecisionGate,
     },
     /// A provider sign-in flow asking for a choice, text or a secret.
     Auth {
@@ -282,6 +313,7 @@ impl Interaction {
             picked: Vec::new(),
             custom: Composer::default(),
             typing: false,
+            gate: DecisionGate::default(),
         };
         interaction.reset_question();
         interaction
@@ -356,19 +388,21 @@ impl Interaction {
         matches!(self, Self::Questions { set, .. } if set.items.iter().any(|item| item.plan_review))
     }
 
-    /// An approval that will only take keys, or show its confirmation cue,
-    /// once input has gone idle: the loop schedules a deadline for it.
-    pub fn approval_waiting_for_idle(&self) -> bool {
-        matches!(
-            self,
-            Self::Approval { input, .. } if input.waiting_for_idle()
-        )
+    /// A decision panel that will only take answers once input has gone idle:
+    /// the loop schedules a deadline for it.
+    pub fn decision_waiting_for_idle(&self) -> bool {
+        match self {
+            Self::Approval { input, .. } => input.waiting_for_idle(),
+            Self::Questions { gate, .. } => gate.waiting(),
+            Self::Auth { .. } => false,
+        }
     }
 
-    pub fn approval_input_idle(&mut self) -> bool {
+    pub fn decision_input_idle(&mut self) -> bool {
         match self {
             Self::Approval { input, .. } => input.idle(),
-            _ => false,
+            Self::Questions { gate, .. } => gate.idle(),
+            Self::Auth { .. } => false,
         }
     }
 
@@ -380,6 +414,7 @@ impl Interaction {
             picked,
             custom,
             typing,
+            gate,
             ..
         } = self
         {
@@ -388,6 +423,7 @@ impl Interaction {
             *picked = vec![false; options];
             custom.clear();
             *typing = options == 0;
+            gate.rearm();
         }
     }
 
@@ -402,8 +438,10 @@ impl Interaction {
         if let Self::Questions {
             custom,
             typing: true,
+            gate,
             ..
         } = self
+            && gate.ready()
         {
             custom.paste(text);
         }
@@ -426,7 +464,7 @@ impl Interaction {
         let mut code = KeyCode::Enter;
         match self {
             Self::Auth { cursor, .. } => *cursor = index,
-            Self::Approval { input, .. } if input.ready => {
+            Self::Approval { input, .. } if input.ready() => {
                 input.choice = if index == 0 {
                     ApprovalChoice::Yes
                 } else {
@@ -438,8 +476,12 @@ impl Interaction {
                 set,
                 index: item,
                 cursor,
+                gate,
                 ..
             } => {
+                if !gate.ready() {
+                    return Step::Stay;
+                }
                 *cursor = index;
                 if set
                     .items
@@ -553,7 +595,13 @@ impl Interaction {
                 picked,
                 custom,
                 typing,
+                gate,
             } => {
+                // Escape keeps dismissing immediately; every other key must
+                // wait until the panel has been quiet long enough to arm.
+                if !gate.ready() && key.code != KeyCode::Esc {
+                    return Step::Stay;
+                }
                 let Some(item) = set.items.get(*index) else {
                     return Step::Done(Reply::Answers(std::mem::take(answers)), String::new());
                 };

@@ -36,6 +36,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Catalog update safety:** cancelling `/update-catalog` or a timeout now kills only the updater's process group through libc, instead of starting an external `kill` that procps-ng could misread as signalling every process you own.
+- **Answering permission and question panels:** new approvals, questions and plan reviews wait for 500 ms of quiet input after they are shown before accepting an answer, so typing a follow-up cannot approve or answer one. Input during the wait restarts it and is discarded; Esc and Ctrl+C still cancel.
 - Pressing Ctrl, Alt or Shift alone no longer counts as a key on terminals with the Kitty protocol, and ⌘ shortcuts no longer act on dialogs and approvals.
 - Running a command or switching sessions while a recalled prompt is shown no longer loses the draft behind it.
 - Enter right after Ctrl+V waits for the clipboard instead of sending without the paste. A paste right after a copy never brings back older text or lands in another session, and quitting ends a clipboard tool that hangs.

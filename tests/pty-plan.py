@@ -136,6 +136,13 @@ with tempfile.TemporaryDirectory() as home:
              "plan review panel and plan tail")
         wait(child, lambda: "Working" not in text(), "plan activity settles")
 
+        # Keys typed about 100 ms apart are ordinary typing, not an answer.
+        child.send(b"2")
+        pump(child, 0.1)
+        child.send(b"\r")
+        drain(child, 0.2)
+        assert "Harness asks" in text() and "Plan ready · awaiting approval" in text(), text()
+
         # The plan starts above the visible transcript. The wheel must reach it
         # while the decision panel remains anchored.
         assert "plan-line-000" not in text(), text()
@@ -190,6 +197,7 @@ with tempfile.TemporaryDirectory() as home:
 
         # Up/Down still navigates the question: Down cancels any selection and
         # moves to Keep planning; Enter answers rather than scrolling/approving.
+        drain(child, 0.6)  # Let the panel arm after 500 ms of quiet input.
         child.send(b"\x1b[B\r")
         wait(child, lambda: "Plan review kept planning." in text()
              and "Plan ready" not in text() and "ready" in screen.display[-1],

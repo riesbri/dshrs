@@ -2726,7 +2726,7 @@ fn approvals_only_answer_the_focused_ticket_and_preserve_composer() {
     app.apply(approval(9));
     app.apply(approval(10));
     assert!(app.modal.is_none());
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     for ch in "/history12 y".chars() {
         assert_eq!(press(&mut app, KeyCode::Char(ch)), None);
     }
@@ -2749,7 +2749,7 @@ fn approvals_only_answer_the_focused_ticket_and_preserve_composer() {
         Some(Effect::Respond(9, Reply::Approval(Outcome::AllowOnce)))
     );
     assert_eq!(app.interactions.len(), 1);
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     press(&mut app, KeyCode::Down);
     assert_eq!(
         press(&mut app, KeyCode::Enter),
@@ -2757,7 +2757,7 @@ fn approvals_only_answer_the_focused_ticket_and_preserve_composer() {
     );
 
     app.apply(approval(11));
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     assert_eq!(
         press(&mut app, KeyCode::Esc),
         Some(Effect::Respond(11, Reply::Approval(Outcome::Cancel)))
@@ -2837,6 +2837,7 @@ fn pending_question_allows_wheel_and_scroll_keys_without_answering() {
     assert_eq!(app.interactions.len(), 1);
 
     // Up/Down still belongs to the question; Enter answers as before.
+    assert!(app.decision_input_idle());
     app.key_at(
         KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
         now + Duration::from_millis(5),
@@ -2880,6 +2881,7 @@ fn questions_show_details_and_can_be_withdrawn() {
     let set = plan_review_questions();
     app.apply(Update::Questions(set.clone()));
     assert_eq!(texts(&app), ["assistant:**Plan review**\n\n1. edit"]);
+    assert!(app.decision_input_idle());
     let Some(Effect::Respond(4, Reply::Answers(answers))) = press(&mut app, KeyCode::Enter) else {
         panic!("expected an answer");
     };
@@ -2893,6 +2895,30 @@ fn questions_show_details_and_can_be_withdrawn() {
         texts(&app).last().unwrap(),
         "notice:Harness withdrew its question."
     );
+}
+
+#[test]
+fn pending_questions_ignore_answers_but_escape_and_ctrl_c_dismiss() {
+    let mut esc = app();
+    let mut app = app();
+    app.apply(Update::Questions(plan_review_questions()));
+    assert!(app.decision_waiting_for_idle());
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(press(&mut app, KeyCode::Char('2')), None);
+    assert_eq!(press(&mut app, KeyCode::Down), None);
+    assert_eq!(app.interactions.len(), 1);
+    assert_eq!(
+        control(&mut app, 'c'),
+        Some(Effect::Respond(4, Reply::Dismissed))
+    );
+    assert!(app.interactions.is_empty());
+
+    esc.apply(Update::Questions(plan_review_questions()));
+    assert_eq!(
+        press(&mut esc, KeyCode::Esc),
+        Some(Effect::Respond(4, Reply::Dismissed))
+    );
+    assert!(esc.interactions.is_empty());
 }
 
 #[test]
@@ -7257,7 +7283,7 @@ fn provider_auth_serializes_attempts_and_rejects_stale_events() {
         child_session: None,
         arguments: None,
     }));
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     assert_eq!(
         press(&mut app, KeyCode::Esc),
         Some(Effect::Respond(
@@ -15155,7 +15181,7 @@ fn late_repeats_of_a_consumed_escape_never_answer_interrupt_or_clear() {
         // approval ignores keys until then), a deliberate press gets it.
         let end = pressed + Duration::from_millis(delay + 33 * 30);
         app.key_at(escape_event(KeyEventKind::Release), end);
-        assert!(app.approval_input_idle());
+        assert!(app.decision_input_idle());
         assert!(matches!(
             key_at(&mut app, KeyCode::Esc, end + ESCAPE_GUARD),
             Some(Effect::Respond(3, Reply::Approval(_)))
@@ -17063,7 +17089,7 @@ fn focus_changes_never_forward_enter_or_escape_to_another_owner() {
     assert!(app.selection.active());
     app.apply(approval(3));
     assert!(!app.selection.active());
-    assert!(app.approval_active() && app.approval_waiting_for_idle());
+    assert!(app.approval_active() && app.decision_waiting_for_idle());
     for (kind, at) in [
         (KeyEventKind::Press, 1),
         (KeyEventKind::Repeat, 2),
@@ -17080,7 +17106,7 @@ fn focus_changes_never_forward_enter_or_escape_to_another_owner() {
     assert!(app.take_effects().is_empty());
 
     // Once armed, one deliberate Enter answers only the approval.
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     assert_eq!(
         app.key_at(enter(KeyEventKind::Press), now + Duration::from_millis(10)),
         Some(Effect::Respond(3, Reply::Approval(Outcome::AllowOnce)))
@@ -17619,7 +17645,7 @@ fn command_chords_do_nothing_in_dialogs_find_and_approvals() {
         child_session: None,
         arguments: None,
     }));
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     for key in keys {
         command(&mut app, key, none);
     }

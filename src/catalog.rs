@@ -403,9 +403,12 @@ fn execute(mut command: Command, stage: &Path, canceled: &AtomicBool) -> io::Res
             }
             result => {
                 // The updater owns the process group, never the Harness session.
-                let _ = Command::new("kill")
-                    .args(["-KILL", &format!("-{}", child.id())])
-                    .output();
+                // `process_group(0)` made the child its own group leader. This
+                // branch runs only when `try_wait` has not reaped it, and
+                // `wait` below reaps it only after this signal, so the group
+                // id is still ours and cannot have been reused.
+                // SAFETY: the negated id is the live, un-reaped child's group.
+                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
                 let _ = child.kill();
                 let _ = child.wait();
                 break result.and(Err(io::Error::other(

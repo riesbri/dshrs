@@ -329,17 +329,17 @@ impl App {
             .is_some_and(Interaction::is_approval)
     }
 
-    /// See `Interaction::approval_waiting_for_idle`.
-    pub fn approval_waiting_for_idle(&self) -> bool {
+    /// See `Interaction::decision_waiting_for_idle`.
+    pub fn decision_waiting_for_idle(&self) -> bool {
         self.interactions
             .front()
-            .is_some_and(Interaction::approval_waiting_for_idle)
+            .is_some_and(Interaction::decision_waiting_for_idle)
     }
 
-    pub fn approval_input_idle(&mut self) -> bool {
+    pub fn decision_input_idle(&mut self) -> bool {
         self.interactions
             .front_mut()
-            .is_some_and(Interaction::approval_input_idle)
+            .is_some_and(Interaction::decision_input_idle)
     }
 
     #[cfg(test)]

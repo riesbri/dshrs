@@ -39,9 +39,9 @@ class Terminal:
         self.wait(lambda: text in self.text(), repr(text))
 
     def quiet(self):
-        # Let an approval panel become armed after its last frame.
+        # Let a decision panel arm after 500 ms of quiet following its frame.
         deadline = time.monotonic() + 4
-        while self.pump(0.15):
+        while self.pump(0.6):
             assert time.monotonic() < deadline, self.text()
 
     def send(self, text):

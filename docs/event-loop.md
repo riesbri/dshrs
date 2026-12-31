@@ -36,7 +36,7 @@ Timers are deadlines, computed each turn and passed to the wait. With none activ
 | Leaving the subagent list, 5 s after finishing or 30 s after failing or being stopped (`AgentList::deadline`) | such a row is listed |
 | Voice hold (350 ms) | Space is held |
 | Selection auto-scroll (60 ms) | a drag is at the edge |
-| Approval input idle (20 ms) | an approval is visible but not armed |
+| Decision panel input idle (500 ms) | an approval, question or plan review is visible but not armed |
 | History replay (5 s), bridge calls and SDK requests (`Transport::deadline`) | one is outstanding |
 | Redraw retry (20 ms) | a frame could not be written |
 
@@ -101,17 +101,17 @@ Live text comes from the bridge, and committed messages from the SDK. The two ca
 - Only the transport emits `Stream::Clear`. `Stream::Owned` and `Stream::Commit` say which message a preview became, so a thought expanded while streaming stays expanded.
 - After a failed replay, previews stay off until a new turn starts.
 
-## Approvals
+## Approvals and questions
 
-An approval preselects **Yes** when its call details are shown and **No** when they are missing, so a fresh Enter never allows a call blind. A subagent's call arguments are carried by the SDK when available, because child calls are not in the root transcript; if they are unavailable or were evicted, the panel warns that details are missing and preselects **No**. Either way a new approval accepts no key until the loop has seen input go idle, so that an Enter or paste already on its way cannot approve it. It arms when:
+An approval preselects **Yes** when its call details are shown and **No** when they are missing, so a fresh Enter never allows a call blind. A subagent's call arguments are carried by the SDK when available, because child calls are not in the root transcript; if they are unavailable or were evicted, the panel warns that details are missing and preselects **No**. Approvals, questions and plan reviews accept no answer until the loop has seen input go idle, so that typing a follow-up or an Enter or paste already on its way cannot approve or answer one. A new panel, and the next question of a multi-question ask, arms when:
 
 - there are no more updates or input to process;
 - the frame that shows the request has been written;
 - no key is held;
-- 20 ms have passed since the last input and since that frame.
+- 500 ms have passed since the last input and since that frame.
 
-Then one unmodified Enter decides. Repeats, releases, modified Enter, paste and text never do.
+Input during the wait restarts it and is discarded, including paste, and is not replayed as an answer afterwards. Escape and Ctrl+C still cancel or dismiss the panel while it is unarmed. Once armed, one unmodified Enter decides an approval; repeats, releases, modified Enter, paste and text never do.
 
-A click also needs the panel to have looked the same, in the same place, for 200 ms (`mouse::GUARD`). A resize, another choice or scrolling restarts that wait.
+A click cannot bypass the gate: it only answers an armed panel and also needs the panel to have looked the same, in the same place, for 200 ms (`mouse::GUARD`). A resize, another choice or scrolling restarts that wait.
 
-If a frame cannot be written while an approval or question is visible, keys wait until one is, and are dropped if the request is gone by then. Mouse input is ignored in the meantime.
+If a frame cannot be written while a decision panel is visible, keys wait until one is, and are dropped if the request is gone by then. Mouse input is ignored in the meantime.

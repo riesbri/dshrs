@@ -88,12 +88,27 @@ def approvals(home):
     tui.shows("rm -rf important")
     tui.shows("–41 of 41")
     assert "❯ Yes" in tui.text() and "Allow bash?" in tui.text(), tui.text()
+    tui.pump(0.6)  # Let the panel arm after 500 ms of quiet input.
     tui.send("\x1b[B")
     tui.shows("❯ No")
     tui.send("\r")
     tui.wait(lambda: len(tui.log()) == 2, "the answer")
     assert tui.log() == [{"prompt": "clean up"}, {"answer": {"outcome": {"kind": "rejected"}}}] \
         or "reject" in json.dumps(tui.log()[1]), tui.log()
+    tui.close()
+
+
+def typing_gap_approval(home):
+    tui = dshrs(home, "clean up")
+    tui.shows("Allow bash?")
+    for key in ("h", "i", "\r"):
+        tui.send(key)
+        time.sleep(0.1)
+    tui.pump(0.2)
+    assert tui.log() == [{"prompt": "clean up"}], tui.log()
+    assert "Allow bash?" in tui.text(), tui.text()
+    tui.send("\x1b")
+    tui.wait(lambda: "Allow bash?" not in tui.text(), "cancel after ignored typing")
     tui.close()
 
 
@@ -205,7 +220,15 @@ def prompt_history(home):
     assert [json.loads(line)["text"] for line in saved.read_text().splitlines()] == ["clean up", "/enter queue"]
 
 
-for case in (approvals, edit_approval, editor, suspend, preferences, prompt_history):
+for case in (
+    approvals,
+    typing_gap_approval,
+    edit_approval,
+    editor,
+    suspend,
+    preferences,
+    prompt_history,
+):
     with tempfile.TemporaryDirectory(prefix="dshrs-keys-") as home:
         case(home)
         print("ok", case.__name__)

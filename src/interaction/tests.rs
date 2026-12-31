@@ -38,12 +38,12 @@ fn question(id: &str, multi: bool) -> Question {
 fn approval_defaults_to_yes_and_one_fresh_enter_allows_once() {
     let mut panel = approval();
     let stay = |panel: &mut Interaction, event| assert!(matches!(panel.key(event), Step::Stay));
-    assert!(panel.approval_waiting_for_idle());
+    assert!(panel.decision_waiting_for_idle());
 
     // An Enter already queued with the request cannot decide it.
     stay(&mut panel, key(KeyCode::Enter));
-    assert!(panel.approval_input_idle());
-    assert!(!panel.approval_waiting_for_idle());
+    assert!(panel.decision_input_idle());
+    assert!(!panel.decision_waiting_for_idle());
     for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
         stay(
             &mut panel,
@@ -118,7 +118,7 @@ fn approval_without_details_defaults_to_no() {
     );
     assert!(rows.contains(&"❯ No".to_owned()));
     assert!(!rows.contains(&"❯ Yes".to_owned()));
-    panel.approval_input_idle();
+    panel.decision_input_idle();
     assert!(matches!(
         panel.key(key(KeyCode::Enter)),
         Step::Done(Reply::Approval(Outcome::Reject), _)
@@ -207,7 +207,7 @@ fn approval_arrows_select_and_escape_cancels() {
         KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
     ] {
         let mut panel = approval();
-        panel.approval_input_idle();
+        panel.decision_input_idle();
         assert!(matches!(
             panel.key(gesture),
             Step::Done(Reply::Approval(Outcome::Cancel), _)
@@ -216,7 +216,7 @@ fn approval_arrows_select_and_escape_cancels() {
 
     let mut panel = approval();
     assert!(matches!(panel.key(key(KeyCode::Down)), Step::Stay));
-    panel.approval_input_idle();
+    panel.decision_input_idle();
     panel.key(key(KeyCode::Down));
     assert!(matches!(
         panel.key(key(KeyCode::Enter)),
@@ -224,7 +224,7 @@ fn approval_arrows_select_and_escape_cancels() {
     ));
 
     let mut panel = approval();
-    panel.approval_input_idle();
+    panel.decision_input_idle();
     panel.key(key(KeyCode::Down));
     panel.key(key(KeyCode::Up));
     assert!(matches!(
@@ -244,7 +244,12 @@ fn questions_step_through_options_custom_text_and_multi_select() {
             question("c", true),
         ],
     });
+    assert!(panel.decision_waiting_for_idle());
+    assert!(panel.decision_input_idle());
     assert!(matches!(panel.key(key(KeyCode::Char('2'))), Step::Stay));
+    // Each next question is a fresh panel and waits again.
+    assert!(panel.decision_waiting_for_idle());
+    assert!(panel.decision_input_idle());
     panel.key(key(KeyCode::Down));
     panel.key(key(KeyCode::Down));
     panel.key(key(KeyCode::Enter));
@@ -252,9 +257,13 @@ fn questions_step_through_options_custom_text_and_multi_select() {
         panel.key(key(KeyCode::Char(ch)));
     }
     assert!(matches!(panel.key(key(KeyCode::Enter)), Step::Stay));
+    assert!(panel.decision_waiting_for_idle());
+    assert!(panel.decision_input_idle());
     panel.key(key(KeyCode::Char(' ')));
     panel.key(key(KeyCode::Down));
     panel.key(key(KeyCode::Char(' ')));
+    // Multi-select ticks do not advance the question, so the gate stays open.
+    assert!(!panel.decision_waiting_for_idle());
     let Step::Done(Reply::Answers(answers), summary) = panel.key(key(KeyCode::Enter)) else {
         panic!("expected answers");
     };
@@ -277,6 +286,10 @@ fn free_text_questions_start_typing_and_esc_dismisses() {
         request: "r".into(),
         items: vec![item],
     });
+    panel.paste("ignored while waiting");
+    assert!(matches!(panel.key(key(KeyCode::Enter)), Step::Stay));
+    assert!(panel.decision_input_idle());
+    assert!(matches!(panel.key(key(KeyCode::Enter)), Step::Stay));
     panel.paste("why");
     assert!(matches!(
         panel.key(key(KeyCode::Enter)),
@@ -287,10 +300,47 @@ fn free_text_questions_start_typing_and_esc_dismisses() {
         request: "r".into(),
         items: vec![question("a", false)],
     });
+    assert!(panel.decision_waiting_for_idle());
     assert!(matches!(
         panel.key(key(KeyCode::Esc)),
         Step::Done(Reply::Dismissed, _)
     ));
+}
+
+#[test]
+fn decision_panels_ignore_answers_until_idle_and_clicks_cannot_bypass_it() {
+    let mut panel = approval();
+    assert!(matches!(panel.click(0), Step::Stay));
+    assert!(panel.decision_waiting_for_idle());
+    assert!(panel.decision_input_idle());
+    assert!(matches!(
+        panel.click(0),
+        Step::Done(Reply::Approval(Outcome::AllowOnce), _)
+    ));
+
+    let mut panel = Interaction::questions(Questions {
+        ticket: 1,
+        request: "r".into(),
+        items: vec![question("a", false)],
+    });
+    assert!(matches!(panel.key(key(KeyCode::Char('2'))), Step::Stay));
+    assert!(matches!(panel.key(key(KeyCode::Enter)), Step::Stay));
+    assert!(matches!(panel.click(0), Step::Stay));
+    assert!(panel.decision_waiting_for_idle());
+    assert!(panel.decision_input_idle());
+    let Step::Done(Reply::Answers(answers), _) = panel.key(key(KeyCode::Enter)) else {
+        panic!("expected the default choice");
+    };
+    assert_eq!(answers[0].selected, ["Approve"]);
+
+    // A click cannot arm the panel either.
+    let mut panel = Interaction::questions(Questions {
+        ticket: 1,
+        request: "r".into(),
+        items: vec![question("a", false)],
+    });
+    assert!(matches!(panel.click(1), Step::Stay));
+    assert!(panel.decision_waiting_for_idle());
 }
 
 /// The model can write the reason: it must not reorder or hide text.

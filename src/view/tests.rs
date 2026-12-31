@@ -2629,7 +2629,7 @@ fn approval_panel_replaces_the_composer_with_yes_and_no() {
         arguments: None,
     }));
     assert!(screen(&mut app, 70, 20).contains("Allow fixture-write?"));
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     let text = screen(&mut app, 70, 20);
     assert!(text.contains("Permission"), "{text}");
     assert!(text.contains("Allow fixture-write?"), "{text}");
@@ -2666,7 +2666,7 @@ fn approval_panel_prioritizes_context_and_choices_at_small_sizes() {
         child_session: None,
         arguments: None,
     }));
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     for (width, height) in [(80, 24), (44, 10), (36, 6)] {
         let text = screen(&mut app, width, height);
         assert!(text.contains("Allow write_file?"), "{text}");
@@ -2701,7 +2701,7 @@ fn subagent_approval_renders_the_full_child_command_without_a_transcript() {
         child_session: Some("child".into()),
         arguments: Some(serde_json::json!({"command": command}).to_string()),
     }));
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     let text = screen(&mut app, 120, 30);
     assert!(text.contains("Allow bash?"), "{text}");
     assert!(text.contains("(from a subagent)"), "{text}");
@@ -2783,7 +2783,7 @@ fn root_and_subagent_approvals_with_the_same_call_id_do_not_mix() {
         missing.contains("❯ No") && missing.contains("  Yes"),
         "{missing}"
     );
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     assert_eq!(
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
         Some(crate::app::Effect::Respond(
@@ -4657,6 +4657,7 @@ fn plan_review_selection_stays_in_the_transcript_and_keys_still_answer() {
             && narrow.contains("Esc cancel selection"),
         "the short label leaves room for the cue: {narrow}"
     );
+    assert!(app.decision_input_idle());
     app.key_at(
         KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
         now + Duration::from_millis(20),

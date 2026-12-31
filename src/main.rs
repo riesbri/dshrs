@@ -663,17 +663,17 @@ struct Wiring<'a> {
 
 /// A dropped frame is retried after this long.
 const REDRAW_RETRY: Duration = Duration::from_millis(20);
-/// How long input must stay quiet, after the approval's frame is submitted,
-/// before approval input counts as idle.
-const APPROVAL_QUIET: Duration = Duration::from_millis(20);
+/// How long input must stay quiet, after a decision panel's frame is
+/// submitted, before its input counts as idle.
+const DECISION_QUIET: Duration = Duration::from_millis(500);
 
-/// When approval input counts as idle, if it can: only while the front
-/// approval waits for idle input, everything has been drawn (`redraw` is
+/// When decision input counts as idle, if it can: only while the front
+/// panel waits for idle input, everything has been drawn (`redraw` is
 /// false, so the frame showing its current state was submitted) and no held
-/// key remains; then `APPROVAL_QUIET` after the later of the last input taken
+/// key remains; then `DECISION_QUIET` after the later of the last input taken
 /// and the frame that first showed the panel as it is. The loop also requires that its wait ran
 /// out with nothing queued.
-fn approval_idle_at(
+fn decision_idle_at(
     waiting: bool,
     redraw: bool,
     backlog: bool,
@@ -684,7 +684,7 @@ fn approval_idle_at(
     if !waiting || redraw || backlog || held > 0 {
         return None;
     }
-    Some(input_at.max(presented_at?) + APPROVAL_QUIET)
+    Some(input_at.max(presented_at?) + DECISION_QUIET)
 }
 
 fn hold_input_for_repaint(app: &App, retry_at: Option<Instant>, already_held: bool) -> bool {
@@ -973,8 +973,8 @@ fn run(
         }
         // Sleep until there is work: a message, or the nearest deadline.
         let now = Instant::now();
-        let approval_idle = approval_idle_at(
-            app.approval_waiting_for_idle(),
+        let decision_idle = decision_idle_at(
+            app.decision_waiting_for_idle(),
             redraw || retry_at.is_some(),
             backlog,
             held.len(),
@@ -992,7 +992,7 @@ fn run(
                 app.voice_deadline(),
                 app.selection_deadline(),
                 transport.deadline(),
-                approval_idle,
+                decision_idle,
             ]
             .into_iter()
             .flatten()
@@ -1057,8 +1057,8 @@ fn run(
                 {
                     redraw |= app.selection_tick(Instant::now());
                 }
-                if approval_idle.is_some_and(|at| Instant::now() >= at) {
-                    redraw |= app.approval_input_idle();
+                if decision_idle.is_some_and(|at| Instant::now() >= at) {
+                    redraw |= app.decision_input_idle();
                 }
                 continue;
             }
