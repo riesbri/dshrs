@@ -111,4 +111,4 @@ The provider editor has [its own keys](custom-providers.md#keys).
 | Shift+drag | Your terminal's own selection |
 | Wheel | Scroll what is under the pointer |
 
-`/settings` → **Interface** limits the mouse to the wheel or turns it off. An approval ignores clicks for the first 200 ms, so a click meant for something else cannot answer it.
+`/settings` → **Interface** limits the mouse to the wheel or turns it off. An approval ignores clicks until it has armed after 500 ms of quiet input, and for 200 ms after its view settles, so a click meant for something else cannot answer it.

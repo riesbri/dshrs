@@ -969,15 +969,19 @@ def select_approval(tui, value):
     """Move the highlight; retry until the panel's freshness gate has armed.
 
     The UI intentionally shows no extra readiness cue, so a test cannot read one
-    from the screen. Keys before the 20 ms idle gate are ignored; retrying with
-    a pause lets the gate fire without queueing a decision. Only a highlight
-    that moves proves the gate, so one already on `value` leaves it first."""
+    from the screen. Keys before the 500 ms idle gate are ignored, and input
+    restarts the wait, so each attempt waits out the quiet period without
+    sending anything before pressing the arrow. Only a highlight that moves
+    proves the gate, so one already on `value` leaves it first."""
     if f"❯ {value}" in tui.text():
         select_approval(tui, "Yes" if value == "No" else "No")
     key = DOWN if value == "No" else UP
-    for _ in range(40):
+    for _ in range(20):
+        quiet_until = time.monotonic() + 0.65
+        while time.monotonic() < quiet_until:
+            tui.pump(min(0.05, quiet_until - time.monotonic()))
         tui.send(key)
-        deadline = time.monotonic() + 0.2
+        deadline = time.monotonic() + 1.0
         while time.monotonic() < deadline:
             if f"❯ {value}" in tui.text():
                 return

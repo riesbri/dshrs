@@ -128,6 +128,7 @@ def permissions(binary):
         term.mouse(0, no, "m")
         term.settle(0.3)
         assert term.answers() == [], "a drag answered"
+        term.settle(0.6)  # Let the panel arm after 500 ms of quiet input.
         term.click(yes)
         term.wait(lambda: len(term.answers()) == 1, "the click's answer")
         # The second half of a double-click reaches nothing.
@@ -175,6 +176,7 @@ def scrolled_permission(binary):
         term.mouse(0, yes, "m")
         term.settle(0.3)
         assert term.answers() == [], "a press outlived the command it was aimed at"
+        term.settle(0.6)  # Let the panel arm after 500 ms of quiet input.
         term.click(yes)
         term.wait(lambda: len(term.answers()) == 1, "a settled click's answer")
 
@@ -185,8 +187,11 @@ def hover_then_enter(binary):
         term.child.send("first\r")
         approval_shown(term)
         targets = term.find("Yes"), term.find("No")
-        for report in range(24):
+        deadline = time.monotonic() + 0.7  # Past the 500 ms quiet gate.
+        report = 0
+        while time.monotonic() < deadline:
             term.mouse(35, targets[report % 2])
+            report += 1
             time.sleep(0.007)
         term.child.send("\r")
         term.wait(lambda: len(term.answers()) == 1, "Enter while hovering the choices", 3)

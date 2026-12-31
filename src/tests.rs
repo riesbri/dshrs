@@ -113,42 +113,184 @@ fn finished_worker_drains_late_error_before_fallback() {
 }
 
 #[test]
-fn the_approval_gate_waits_for_a_submitted_frame_and_quiet_input() {
+fn the_decision_gate_waits_for_a_submitted_frame_and_quiet_input() {
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
-    // Due 20 ms after the later of the last input and the last frame.
+    // Due 500 ms after the later of the last input and the last frame.
     assert_eq!(
-        approval_idle_at(true, false, false, 0, at(5), Some(at(10))),
-        Some(at(30))
+        decision_idle_at(true, false, false, 0, at(5), Some(at(10))),
+        Some(at(510))
     );
     assert_eq!(
-        approval_idle_at(true, false, false, 0, at(50), Some(at(10))),
-        Some(at(70))
+        decision_idle_at(true, false, false, 0, at(50), Some(at(10))),
+        Some(at(550))
     );
     // Never while something is left to draw: the cue must be on screen.
     assert_eq!(
-        approval_idle_at(true, true, false, 0, at(5), Some(at(10))),
+        decision_idle_at(true, true, false, 0, at(5), Some(at(10))),
         None
     );
     // A zero-time wait after budget exhaustion is not a quiet observation:
     // the queued frames can still withdraw or replace this approval.
     assert_eq!(
-        approval_idle_at(true, false, true, 0, at(5), Some(at(10))),
+        decision_idle_at(true, false, true, 0, at(5), Some(at(10))),
         None
     );
     // Never before any frame has been submitted.
-    assert_eq!(approval_idle_at(true, false, false, 0, at(5), None), None);
+    assert_eq!(decision_idle_at(true, false, false, 0, at(5), None), None);
     // Never while keys are held behind a failed frame.
     assert_eq!(
-        approval_idle_at(true, false, false, 3, at(5), Some(at(10))),
+        decision_idle_at(true, false, false, 3, at(5), Some(at(10))),
         None
     );
     // And no deadline at all when no approval waits for idle input,
     // so an ordinary idle loop is not woken.
     assert_eq!(
-        approval_idle_at(false, false, false, 0, at(5), Some(at(10))),
+        decision_idle_at(false, false, false, 0, at(5), Some(at(10))),
         None
     );
+}
+
+#[test]
+fn typing_while_an_approval_appears_does_not_answer_it() {
+    use crate::transport::{Approval, Outcome, Reply, Update};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut app = ready_app();
+    app.apply_at(Update::Running(true), start);
+    app.apply_at(
+        Update::ToolCall {
+            id: "call".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({ "command": "echo hi" }).to_string(),
+        },
+        start,
+    );
+    app.apply_at(
+        Update::Approval(Approval {
+            ticket: 7,
+            tool: "bash".into(),
+            call: Some("call".into()),
+            reason: None,
+            child_session: None,
+            arguments: None,
+        }),
+        at(0),
+    );
+    let presented_at = Some(at(0));
+    let mut input_at = at(0);
+    // The event loop's quiet gate: when its deadline falls due before the
+    // next key, it arms the panel; input restarts the wait.
+    let arm_before = |app: &mut App, input_at: Instant, until: Instant| {
+        if let Some(deadline) = decision_idle_at(
+            app.decision_waiting_for_idle(),
+            false,
+            false,
+            0,
+            input_at,
+            presented_at,
+        ) && deadline <= until
+        {
+            assert!(app.decision_input_idle());
+        }
+    };
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    // Normal typing: keys and then Enter, each about 100 ms apart.
+    let mut when = 0;
+    for code in [KeyCode::Char('h'), KeyCode::Char('i'), KeyCode::Enter] {
+        when += 100;
+        arm_before(&mut app, input_at, at(when));
+        input_at = at(when);
+        let effect = app.key_at(key(code), at(when));
+        if code == KeyCode::Enter {
+            assert_eq!(
+                effect, None,
+                "typing in progress must not approve the tool call"
+            );
+        }
+    }
+    assert_eq!(app.interactions.len(), 1, "the approval is still pending");
+    assert!(app.decision_waiting_for_idle());
+
+    // Once typing stops for good, a deliberate Enter still answers once.
+    when += 1_000;
+    arm_before(&mut app, input_at, at(when));
+    assert_eq!(
+        app.key_at(key(KeyCode::Enter), at(when)),
+        Some(Effect::Respond(7, Reply::Approval(Outcome::AllowOnce)))
+    );
+}
+
+#[test]
+fn typing_while_a_question_appears_does_not_answer_or_replay() {
+    use crate::transport::{Question, Questions, Reply, Update};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    for plan_review in [false, true] {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut app = ready_app();
+        app.apply_at(Update::Running(true), start);
+        app.apply_at(
+            Update::Questions(Questions {
+                ticket: 9,
+                request: "q".into(),
+                items: vec![Question {
+                    id: "pick".into(),
+                    header: Some("Plan review".into()),
+                    question: "Approve?".into(),
+                    detail: None,
+                    options: vec![("One".into(), None), ("Two".into(), None)],
+                    multi: false,
+                    plan_review,
+                }],
+            }),
+            at(0),
+        );
+        let presented_at = Some(at(0));
+        let mut input_at = at(0);
+        let arm_before = |app: &mut App, input_at: Instant, until: Instant| {
+            if let Some(deadline) = decision_idle_at(
+                app.decision_waiting_for_idle(),
+                false,
+                false,
+                0,
+                input_at,
+                presented_at,
+            ) && deadline <= until
+            {
+                assert!(app.decision_input_idle());
+            }
+        };
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut when = 0;
+        for code in [KeyCode::Char('2'), KeyCode::Char('h'), KeyCode::Enter] {
+            when += 100;
+            arm_before(&mut app, input_at, at(when));
+            input_at = at(when);
+            assert_eq!(
+                app.key_at(key(code), at(when)),
+                None,
+                "plan_review={plan_review}: typing must not answer"
+            );
+        }
+        assert_eq!(app.interactions.len(), 1);
+        assert!(app.decision_waiting_for_idle());
+        assert!(app.take_effects().is_empty());
+
+        when += 1_000;
+        arm_before(&mut app, input_at, at(when));
+        let Some(Effect::Respond(9, Reply::Answers(answers))) =
+            app.key_at(key(KeyCode::Enter), at(when))
+        else {
+            panic!("plan_review={plan_review}: a deliberate Enter did not answer");
+        };
+        assert_eq!(
+            answers[0].selected,
+            ["One"],
+            "plan_review={plan_review}: the ignored '2' must not be replayed"
+        );
+    }
 }
 
 /// A Harness whose input pipe is gone: every write fails.
@@ -1017,7 +1159,7 @@ fn continuous_frames_retarget_output_tokens_from_the_drawn_value() {
 }
 
 #[test]
-fn hover_repaints_do_not_postpone_the_approval_gate() {
+fn hover_repaints_do_not_postpone_the_decision_gate() {
     use crate::transport::{Approval, Update};
     use ratatui::{Terminal, backend::TestBackend};
     let start = Instant::now();
@@ -1049,23 +1191,23 @@ fn hover_repaints_do_not_postpone_the_approval_gate() {
             })
             .unwrap();
         app.mouse.submitted(at(ms));
-        approval_idle_at(true, false, false, 0, at(5), app.mouse.decision_at())
+        decision_idle_at(true, false, false, 0, at(5), app.mouse.decision_at())
     };
-    assert_eq!(submit(&mut app, 10), Some(at(30)));
+    assert_eq!(submit(&mut app, 10), Some(at(510)));
     // Every report crosses into the other choice and repaints.
     let mut repaints = 0;
     for report in 1..24 {
         let row = 18 + (report % 6) as u16;
         repaints += usize::from(app.mouse.moved(4, row));
-        assert_eq!(submit(&mut app, 10 + 7 * report), Some(at(30)));
+        assert_eq!(submit(&mut app, 10 + 7 * report), Some(at(510)));
     }
     assert!(repaints > 3, "the pointer never crossed a choice");
     // A different view of the command, or another request, is a new one.
     assert!(app.wheel(4, 20, true, at(200)));
-    assert_eq!(submit(&mut app, 200), Some(at(220)));
+    assert_eq!(submit(&mut app, 200), Some(at(700)));
     app.apply(Update::ApprovalSettled { ticket: 1 });
     app.apply(ask(2));
-    assert_eq!(submit(&mut app, 300), Some(at(320)));
+    assert_eq!(submit(&mut app, 300), Some(at(800)));
     // A frame the terminal never got does not count as presented.
     app.mouse.forget();
     assert_eq!(app.mouse.decision_at(), None);
@@ -1108,7 +1250,7 @@ fn a_slow_write_does_not_use_up_the_click_guard() {
         (frame.at, yes)
     };
     submit(&mut app);
-    assert!(app.approval_input_idle());
+    assert!(app.decision_input_idle());
     submit(&mut app);
     assert!(app.wheel(6, 12, true, Instant::now()));
     let (shown, yes) = submit(&mut app);

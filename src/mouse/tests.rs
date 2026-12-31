@@ -148,11 +148,11 @@ impl Ui {
             arguments: None,
         }));
         self.draw();
-        assert!(self.app.approval_input_idle());
+        assert!(self.app.decision_input_idle());
         self.draw();
     }
 
-    fn question(&mut self, multi: bool) {
+    fn question_pending(&mut self, multi: bool) {
         self.app.apply(Update::Questions(Questions {
             ticket: 3,
             request: "q".into(),
@@ -166,6 +166,12 @@ impl Ui {
                 plan_review: false,
             }],
         }));
+        self.draw();
+    }
+
+    fn question(&mut self, multi: bool) {
+        self.question_pending(multi);
+        assert!(self.app.decision_input_idle());
         self.draw();
     }
 }
@@ -221,7 +227,7 @@ fn a_double_click_cannot_answer_the_next_permission_too() {
     let yes = ui.find("Yes");
     assert!(ui.click_at(yes).is_some());
     assert!(ui.app.approval_active(), "the next request is up");
-    ui.app.approval_input_idle();
+    ui.app.decision_input_idle();
     ui.wait(100);
     assert_eq!(ui.click_at(yes), None, "second half of the double click");
     assert!(ui.app.approval_active());
@@ -286,6 +292,21 @@ fn clicking_an_option_answers_and_a_multiple_choice_toggles() {
     assert_ne!(ui.text(), before, "Beta is ticked");
     assert_eq!(ui.click("Beta"), None);
     assert!(!ui.app.interactions.is_empty());
+}
+
+#[test]
+fn a_question_click_cannot_answer_before_the_panel_is_armed() {
+    let mut ui = Ui::new(80, 24);
+    ui.question_pending(false);
+    let beta = ui.find("Beta");
+    ui.wait(1_000);
+    assert_eq!(ui.click_at(beta), None);
+    assert!(ui.app.decision_waiting_for_idle());
+    assert_eq!(ui.app.interactions.len(), 1);
+    assert!(ui.app.decision_input_idle());
+    ui.wait(1_000);
+    assert!(ui.click_at(beta).is_some());
+    assert!(ui.app.interactions.is_empty());
 }
 
 // Lists.

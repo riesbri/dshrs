@@ -188,8 +188,8 @@ fn copying_from_an_approval_does_not_answer_it() {
     assert_eq!(select(&mut app, "make deploy"), copy("make deploy"));
     assert_eq!(control(&mut app, 'c'), copy("make deploy"));
     assert_eq!(app.interactions.len(), 1);
-    while app.approval_waiting_for_idle() {
-        app.approval_input_idle();
+    while app.decision_waiting_for_idle() {
+        app.decision_input_idle();
     }
     assert!(matches!(
         control(&mut app, 'c'),
