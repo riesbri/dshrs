@@ -45,7 +45,7 @@ Open windows keep running the version they started with. `dshrs rollback` return
 Release archives carry GitHub build-provenance attestations, which you can check with the GitHub CLI:
 
 ```sh
-gh attestation verify dshrs-0.1.0-aarch64-apple-darwin.tar.gz --repo riesbri/dshrs
+gh attestation verify dshrs-0.1.1-aarch64-apple-darwin.tar.gz --repo riesbri/dshrs
 ```
 
 `/update-catalog` is separate: it updates the list of models, not dshrs or Harness. See [new models](guide.md#models-and-providers).
