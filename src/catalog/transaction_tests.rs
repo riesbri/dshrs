@@ -73,6 +73,13 @@ case "$1" in
             adapter) adapter=0.2.2-rc.6 ;;
             cli) cli=0.2.2-rc.6 ;;
             drift) printf 'changed during install\n' > "$root/runtime/pnpm-lock.yaml" ;;
+            cancel)
+                /bin/sleep 30 &
+                child=$!
+                printf '%s\n' "$$" > "$root/cancel-parent.pid"
+                printf '%s\n' "$child" > "$root/cancel-child.pid"
+                wait "$child"
+                ;;
             *) exit 95 ;;
         esac
         /bin/mkdir -p node_modules/.bin
@@ -93,6 +100,13 @@ IFS= read -r version < cli-version
 printf '%s\n' "$version"
 "#;
 
+// The updater must signal its child group through libc, not by starting a
+// `kill` process: procps-ng parses `kill -KILL -<pid>` as a signal to pid -1.
+const FAKE_KILL: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$DSHRS_CATALOG_TEST_ROOT/kill-called"
+exit 127
+"#;
+
 struct Fixture {
     root: PathBuf,
     runtime: Runtime,
@@ -110,6 +124,7 @@ impl Fixture {
         fs::create_dir_all(shim.parent().unwrap()).unwrap();
         executable(&bin.join("pnpm"), PNPM);
         executable(&bin.join("node"), NODE);
+        executable(&bin.join("kill"), FAKE_KILL);
         executable(&shim, SHIM);
         fs::write(source.join(MANIFEST), BASE_MANIFEST).unwrap();
         fs::write(source.join(LOCK), BASE_LOCK).unwrap();
@@ -224,6 +239,37 @@ fn isolated(test: &str, run: impl FnOnce(Fixture)) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn wait_for_pid(path: &Path, deadline: Instant) -> i32 {
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<i32>()
+        {
+            return pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {}",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn process_gone(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks whether the process exists.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some((_, fields)) = stat.rsplit_once(')')
+    {
+        // A killed orphan can wait as a zombie under an init that does not reap.
+        return fields.trim_start().starts_with('Z');
+    }
+    false
 }
 
 #[test]
@@ -412,4 +458,69 @@ fn refuses_unsupported_or_locked_catalog_updates() {
         f.run(false).unwrap();
         assert!(f.selected().is_some());
     });
+}
+
+#[test]
+fn canceling_an_update_kills_its_process_group_without_external_kill() {
+    use std::os::unix::process::CommandExt;
+    isolated(
+        "canceling_an_update_kills_its_process_group_without_external_kill",
+        |f| {
+            struct KillOnDrop(std::process::Child);
+            impl Drop for KillOnDrop {
+                fn drop(&mut self) {
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+            f.registry(json!("1.10.0"));
+            fs::write(f.root.join("scenario"), "cancel\n").unwrap();
+            fs::write(f.root.join("calls"), "").unwrap();
+
+            let survivor = Command::new("/bin/sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let survivor_pid = survivor.id() as i32;
+            let _survivor = KillOnDrop(survivor);
+
+            let base = f.runtime.source.join(DSH);
+            let job = Job::start(
+                base.to_str().unwrap(),
+                false,
+                crate::wake::Waker::detached(),
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let parent = wait_for_pid(&f.root.join("cancel-parent.pid"), deadline);
+            let child = wait_for_pid(&f.root.join("cancel-child.pid"), deadline);
+            // The operation's shell is its own group leader and its child is
+            // in that same group, away from the unrelated survivor.
+            assert_eq!(unsafe { libc::getpgid(parent) }, parent);
+            assert_eq!(unsafe { libc::getpgid(child) }, parent);
+            assert_eq!(unsafe { libc::getpgid(survivor_pid) }, survivor_pid);
+
+            drop(job);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !(process_gone(parent) && process_gone(child)) {
+                assert!(
+                    Instant::now() < deadline,
+                    "canceling the update left processes behind: parent={parent}, child={child}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                unsafe { libc::kill(survivor_pid, 0) },
+                0,
+                "an unrelated process group was killed"
+            );
+            assert!(
+                !f.root.join("kill-called").exists(),
+                "catalog cancellation started an external kill"
+            );
+            assert_eq!(f.selected(), None);
+            assert!(f.generations().is_empty());
+        },
+    );
 }
