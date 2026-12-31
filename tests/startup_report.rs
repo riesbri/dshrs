@@ -54,10 +54,10 @@ fn early_exit_report_is_private_safe_and_does_not_touch_streams() {
     let report = TempFile::new("version");
     let output = run(report.path(), &["--version"]);
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "dshrs 0.1.0\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "dshrs 0.1.1\n");
     assert!(output.stderr.is_empty(), "{output:?}");
     let text = fs::read_to_string(report.path()).expect("report written");
-    assert!(text.starts_with("dshrs startup report (schema 1; dshrs 0.1.0)\n"));
+    assert!(text.starts_with("dshrs startup report (schema 1; dshrs 0.1.1)\n"));
     assert!(text.contains("result=early_exit"));
     assert!(text.contains("main_start"));
     let path_text = report.path().to_string_lossy();
